@@ -1,0 +1,6 @@
+{
+  "name": "Messy Inspiration",
+  "description": "你的想像力，不需要先整理好。專為世界觀建構、原創角色與自由靈感探索打造的創作空間。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

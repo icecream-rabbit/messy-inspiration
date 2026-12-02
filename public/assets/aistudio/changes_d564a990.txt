@@ -1,0 +1,148 @@
+# Creative Preview — Two Distinct Modes
+
+Creative Preview must support two independent modes.
+
+## Mode 1: Original-Text Organisation
+
+This is the existing Creative Preview functionality.
+
+IMPORTANT: Do not redesign, remove, or modify its existing behaviour.
+
+It allows users to organise creative ideas into structured sections, including:
+
+- Current Creative Concepts
+- Character Fragments
+- Worldbuilding Fragments
+- Established Content
+- Undecided Content
+- Related Images and Materials
+- Questions Worth Exploring
+
+Users can add, edit, and remove content.
+
+This mode should preserve the user's original ideas and remain independent of AI-generated analysis.
+
+## Mode 2: AI Summary (NotebookLM-inspired)
+
+Add a separate AI-powered summary mode.
+
+Its purpose is to analyse selected creative materials and generate a structured, source-grounded summary.
+
+### A. Source Selection
+
+Allow users to explicitly select materials from supported sources, including:
+
+- Messy Space notes
+- Uploaded documents
+- Available image descriptions or OCR text
+- Chat with Buddies conversations (only when explicitly selected)
+- External AI conversation archives (only when explicitly authorised)
+
+Display selected source counts and allow users to add or remove sources before generating a summary.
+
+Never access unselected or unauthorised content.
+
+### B. Generated Summary
+
+Generate a structured summary that may include:
+
+- Overall Concept
+- Main Themes
+- Character Overview
+- Character Relationships
+- Worldbuilding Overview
+- Established Information
+- Undecided Information
+- Timeline
+- Potential Contradictions
+- Open Questions
+- Interesting Connections Between Sources
+
+The AI may identify patterns and connections across selected materials.
+
+However:
+
+- Never present speculation as established canon.
+- Never invent missing character backgrounds or worldbuilding details.
+- Clearly distinguish source facts from AI interpretations.
+- When information is insufficient, explicitly indicate that it is unknown or undetermined.
+
+### C. Source Citations
+
+Every important factual statement should be traceable to its original source.
+
+Provide clickable source references.
+
+Users should be able to inspect the original material, including its title and relevant text.
+
+Do not generate fake citations or references.
+
+If a statement is an AI interpretation rather than a directly supported fact, label it accordingly.
+
+### D. Editing and Versioning
+
+- AI-generated summaries must be stored separately from original source materials.
+- Users may edit their generated summaries.
+- Editing a summary must never modify its original sources.
+- Regenerating a summary must not silently overwrite a user-edited version.
+- Preserve summary generation history and source references where possible.
+
+### E. AI Configuration
+
+Use the user's configured AI connection from Settings.
+
+Do not assume a default AI provider.
+
+If no AI connection is configured, explain that an AI connection is required for this mode.
+
+### F. Responsive Design
+
+Both Creative Preview modes must work on desktop, tablet, and mobile.
+
+Mode switching, source selection, summary reading, source references, and editing must remain accessible on all supported screen sizes.
+
+### G. Data Separation
+
+Mode 1 and Mode 2 must remain independent.
+
+Mode 1 is the existing user-managed creative organisation workspace.
+
+Mode 2 is an AI-generated, source-grounded analysis workspace.
+
+Do not replace Mode 1 with AI-generated content.
+
+Do not modify the original database records when generating or editing summaries.
+
+--------------------------------------
+
+## AI Conversation Archive — Collapsible Secondary Sidebar
+
+In the AI Conversation Archive page, there are currently two separate sidebars:
+
+1. Main Application Sidebar (far left)
+2. Archive Sidebar (next to the Main Application Sidebar), containing filters such as All, Favourites, and Archived, as well as the conversation list.
+
+The Archive Sidebar must become independently collapsible.
+
+### Requirements
+
+- Add a clearly visible toggle button to the Archive Sidebar.
+- Allow users to collapse and expand it independently of the Main Application Sidebar.
+- When collapsed, the conversation reading area must automatically expand to use the available horizontal space.
+- Keep the Main Application Sidebar unchanged.
+- Preserve all existing archive filters, conversation lists, search functionality, and selection states.
+- Collapsing the sidebar must not delete, reset, or modify any conversation data.
+
+### Responsive Behaviour
+
+- Desktop: Allow independent manual collapsing and expanding.
+- Tablet: Allow the Archive Sidebar to collapse to provide more reading space.
+- Mobile: Present the Archive Sidebar as a drawer that can be opened when needed and closed after selecting a conversation.
+
+### Important
+
+Only modify the AI Conversation Archive layout.
+
+Do not redesign the Main Application Sidebar or unrelated pages.
+
+Preserve all existing functionality and database data.

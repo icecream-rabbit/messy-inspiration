@@ -1,0 +1,39 @@
+
+name: Automatic Version Backup
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  backup:
+    name: Save Previous Version
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create Backup Tag
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ -z "$BEFORE_SHA" ] || [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+            echo "No previous version found. Skipping backup."
+            exit 0
+          fi
+
+          SHORT_SHA=$(echo "$BEFORE_SHA" | cut -c1-7)
+          TIMESTAMP=$(date -u +%Y%m%d-%H%M%S)
+          TAG_NAME="backup-${TIMESTAMP}-${SHORT_SHA}"
+
+          git tag "$TAG_NAME" "$BEFORE_SHA"
+          git push origin "$TAG_NAME"
+
+          echo "Previous version saved as $TAG_NAME"

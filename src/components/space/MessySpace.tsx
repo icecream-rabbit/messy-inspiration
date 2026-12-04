@@ -12,6 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 import { CanvasItem, CanvasItemType } from '../../types/models';
 import { normalizeUrl } from '../../utils/formatters';
 import { CanvasItemCard } from './CanvasItemCard';
@@ -40,6 +41,9 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
   onDeleteItems,
   onSendItemsToChat,
 }) => {
+  const { t } = useI18n();
+  const s = t.space;
+
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [zoom, setZoom] = useState<number>(1);
   const [isDragOverFiles, setIsDragOverFiles] = useState(false);
@@ -62,11 +66,11 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
     if (!vp) {
       return { x: 120 + offsetStep * 24, y: 120 + offsetStep * 24 };
     }
-    const centerX = (vp.scrollLeft + vp.clientWidth * 0.28) / zoom;
-    const centerY = (vp.scrollTop + vp.clientHeight * 0.22) / zoom;
+    const centerX = (vp.scrollLeft + vp.clientWidth * 0.22) / zoom;
+    const centerY = (vp.scrollTop + vp.clientHeight * 0.2) / zoom;
     return {
-      x: Math.max(24, Math.round(centerX + offsetStep * 28)),
-      y: Math.max(24, Math.round(centerY + offsetStep * 28)),
+      x: Math.max(20, Math.round(centerX + offsetStep * 24)),
+      y: Math.max(20, Math.round(centerY + offsetStep * 24)),
     };
   };
 
@@ -76,7 +80,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
     const newItem: CanvasItem = {
       id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
       type,
-      title: type === 'long_note' ? '未命名的長篇筆記' : '隨手便條',
+      title: type === 'long_note' ? s.newLongNoteTitle : s.newNoteTitle,
       content: '',
       tone: type === 'long_note' ? 'paper' : 'sand',
       x: pos.x,
@@ -86,6 +90,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
       zIndex: getNextZIndex(),
       createdAt: now,
       updatedAt: now,
+      origin: 'user',
     };
     onCreateItem(newItem);
     setSelectedIds([newItem.id]);
@@ -127,7 +132,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
         id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
         type: isImage ? 'image' : 'document',
         title: file.name,
-        content: isImage ? '' : '已儲存於本機瀏覽器資料庫',
+        content: isImage ? '' : s.docSavedDefault,
         fileName: file.name,
         mimeType: file.type || (isImage ? 'image/png' : 'application/octet-stream'),
         fileSize: file.size,
@@ -141,6 +146,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
         zIndex: getNextZIndex() + i,
         createdAt: now,
         updatedAt: now,
+        origin: 'user',
       };
       onCreateItem(newItem);
       setSelectedIds([newItem.id]);
@@ -167,6 +173,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
       zIndex: getNextZIndex(),
       createdAt: now,
       updatedAt: now,
+      origin: 'user',
     };
     onCreateItem(newItem);
     setSelectedIds([newItem.id]);
@@ -194,6 +201,15 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
+    // Allow single-finger touch panning on canvas background; use marquee with mouse or non-touch
+    if (e.pointerType === 'touch') {
+      const target = e.target as HTMLElement;
+      if (!target.closest('[data-canvas-item="true"]')) {
+        setSelectedIds([]);
+      }
+      return;
+    }
+
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
     if (target.closest('[data-canvas-item="true"]')) return;
@@ -274,7 +290,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
       const newItem: CanvasItem = {
         id: `canvas_${now}`,
         type: isLink ? 'url' : 'note',
-        title: isLink ? '拖入的網址靈感' : '拖入的文字片段',
+        title: isLink ? s.droppedUrlTitle : s.droppedTextTitle,
         content: isLink ? '' : droppedText.trim(),
         url: isLink ? droppedText.trim() : undefined,
         tone: isLink ? 'clay' : 'sand',
@@ -325,13 +341,13 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
       />
 
       {/* Top Workspace Action Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
+      <header className="flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <h2 className="text-[15px] font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] whitespace-nowrap">
-            Messy Space
+            {s.title}
           </h2>
           <span className="text-xs text-[#75726B] dark:text-[#9D9A93] hidden sm:inline truncate">
-            自由擺放零散靈感 · 雙擊文字即可修改 · 可拖曳圖片或文件至此處
+            {s.subtitle}
           </span>
         </div>
 
@@ -342,7 +358,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors whitespace-nowrap cursor-pointer"
           >
             <StickyNote className="w-3.5 h-3.5 text-[#8C6D3F]" />
-            <span>便條</span>
+            <span>{s.btnNote}</span>
           </button>
           <button
             type="button"
@@ -350,7 +366,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors whitespace-nowrap cursor-pointer"
           >
             <FileText className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#6BAF96]" />
-            <span>長篇筆記</span>
+            <span>{s.btnLongNote}</span>
           </button>
           <button
             type="button"
@@ -358,7 +374,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors whitespace-nowrap cursor-pointer"
           >
             <ImageIcon className="w-3.5 h-3.5 text-[#4C6473] dark:text-[#7DA4B8]" />
-            <span>上傳圖片</span>
+            <span>{s.btnImage}</span>
           </button>
           <button
             type="button"
@@ -366,7 +382,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5 text-[#6B5B53] dark:text-[#A8948A]" />
-            <span>上傳文件</span>
+            <span>{s.btnDocument}</span>
           </button>
           <button
             type="button"
@@ -378,7 +394,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             }`}
           >
             <Link2 className="w-3.5 h-3.5" />
-            <span>加入網址</span>
+            <span>{s.btnUrl}</span>
           </button>
 
           <div className="h-4 w-px bg-[#1E1F1C]/12 dark:bg-white/15 mx-1 hidden md:block" />
@@ -388,8 +404,8 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.1).toFixed(2))))}
-              title="縮小畫布"
-              aria-label="縮小畫布"
+              title={s.zoomOut}
+              aria-label={s.zoomOut}
               className="p-1.5 text-[#5D5B55] dark:text-[#A8A49B] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
             >
               <Minus className="w-3.5 h-3.5" />
@@ -400,8 +416,8 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))}
-              title="放大畫布"
-              aria-label="放大畫布"
+              title={s.zoomIn}
+              aria-label={s.zoomIn}
               className="p-1.5 text-[#5D5B55] dark:text-[#A8A49B] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -412,8 +428,8 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
                 setZoom(1);
                 viewportRef.current?.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
               }}
-              title="重設縮放與視角"
-              aria-label="重設縮放與視角"
+              title={s.resetView}
+              aria-label={s.resetView}
               className="p-1.5 border-l border-[#1E1F1C]/10 dark:border-white/12 text-[#5D5B55] dark:text-[#A8A49B] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -426,35 +442,35 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
       {urlBarOpen && (
         <form
           onSubmit={handleSubmitUrl}
-          className="flex flex-wrap items-center gap-2 px-5 py-2.5 bg-[#EFECE5] dark:bg-[#232421] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0"
+          className="flex flex-wrap items-center gap-2 px-4 sm:px-5 py-2.5 bg-[#EFECE5] dark:bg-[#232421] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0"
         >
           <input
             type="text"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="貼上參考網址，例如 https://..."
-            aria-label="參考網址"
+            placeholder={s.urlPlaceholder}
+            aria-label={s.urlAria}
             autoFocus
-            className="flex-1 min-w-[220px] px-3 py-1.5 text-xs rounded-md bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
+            className="w-full min-w-0 sm:flex-1 sm:min-w-[180px] px-3 py-1.5 text-xs rounded-md bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
           />
           <input
             type="text"
             value={urlTitle}
             onChange={(e) => setUrlTitle(e.target.value)}
-            placeholder="簡短標題（選填）"
-            aria-label="網址標題"
-            className="w-48 px-3 py-1.5 text-xs rounded-md bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
+            placeholder={s.urlTitlePlaceholder}
+            aria-label={s.urlTitleAria}
+            className="w-full sm:w-48 px-3 py-1.5 text-xs rounded-md bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
           />
           <button
             type="submit"
             className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] text-white hover:bg-[#264D40] cursor-pointer"
           >
-            放到畫布上
+            {s.addToCanvas}
           </button>
           <button
             type="button"
             onClick={() => setUrlBarOpen(false)}
-            aria-label="取消加入網址"
+            aria-label={s.cancelAddUrlAria}
             className="p-1.5 text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -464,18 +480,18 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
 
       {/* Multi-select Contextual Bar */}
       {selectedItems.length > 0 && (
-        <div className="flex items-center justify-between gap-3 px-5 py-2 bg-[#EBF2EF] dark:bg-[#22352E] border-b border-[#2F5E4E]/20 text-xs shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2 bg-[#EBF2EF] dark:bg-[#22352E] border-b border-[#2F5E4E]/20 text-xs shrink-0">
           <span className="text-[#1E1F1C] dark:text-[#ECEAE4] font-medium font-tabular">
-            已選取 {selectedItems.length} 個素材（按住 Shift 點擊或框選空白處可多選）
+            {s.selectedCountBanner(selectedItems.length)}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => onSendItemsToChat(selectedItems)}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#2F5E4E] text-white hover:bg-[#264D40] transition-colors cursor-pointer"
             >
               <MessageSquarePlus className="w-3.5 h-3.5" />
-              <span>帶入與夥伴聊天</span>
+              <span>{s.sendSelectedToChat}</span>
             </button>
             <button
               type="button"
@@ -486,14 +502,14 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
               className="flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-[#1C1D1B] border border-red-700/25 dark:border-red-500/40 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>刪除已選</span>
+              <span>{s.deleteSelected}</span>
             </button>
             <button
               type="button"
               onClick={() => setSelectedIds([])}
               className="px-2 py-1 text-[#5D5B55] dark:text-[#C2BEB5] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
             >
-              取消選取
+              {s.clearSelection}
             </button>
           </div>
         </div>
@@ -514,7 +530,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
         {isDragOverFiles && (
           <div className="sticky inset-0 z-50 pointer-events-none flex items-center justify-center bg-[#2F5E4E]/15 border-2 border-dashed border-[#2F5E4E] m-4 rounded-xl h-[calc(100%-2rem)]">
             <div className="bg-white/95 dark:bg-[#232421] px-5 py-3 rounded-lg shadow-sm border border-[#2F5E4E]/25 text-sm font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-              放開滑鼠即可將圖片、文件或文字加入 Messy Space
+              {s.dropHint}
             </div>
           </div>
         )}
@@ -536,12 +552,12 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             className="relative"
           >
             {items.length === 0 && (
-              <div className="absolute left-12 top-12 max-w-md rounded-xl bg-white/85 dark:bg-[#232421]/95 border border-[#1E1F1C]/10 dark:border-white/10 p-6">
+              <div className="absolute left-6 sm:left-12 top-6 sm:top-12 max-w-md rounded-xl bg-white/85 dark:bg-[#232421]/95 border border-[#1E1F1C]/10 dark:border-white/10 p-6">
                 <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-                  這是一塊不需要先整理好的自由畫布
+                  {s.emptyTitle}
                 </h3>
                 <p className="text-sm text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed mt-2">
-                  你可以先丟下一句話、一張截圖、一份舊文件或一段旋律聯想。點擊上方按鈕，或直接把檔案拖進來即可開始。
+                  {s.emptyDesc}
                 </p>
               </div>
             )}

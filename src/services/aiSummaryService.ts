@@ -3,6 +3,7 @@ import {
   AiFeatureRouting,
   AiSummaryRecord,
   AiSummarySections,
+  AppLanguage,
   ArchiveRecord,
   CanvasItem,
   ChatThread,
@@ -13,7 +14,8 @@ import {
   SummarySourceSnapshot,
   SummaryStatement,
 } from '../types/models';
-import { EXTERNAL_PLATFORM_LABELS } from './archiveImporter';
+import { getTranslations } from '../i18n/I18nContext';
+import { getExternalPlatformLabels } from './archiveImporter';
 
 export interface SummarySectionMeta {
   key: SummarySectionKey;
@@ -22,74 +24,35 @@ export interface SummarySectionMeta {
   description: string;
 }
 
-export const SUMMARY_SECTION_META: SummarySectionMeta[] = [
-  {
-    key: 'overall_concept',
-    title: '整體概念',
-    englishLabel: 'Overall Concept',
-    description: '綜合已選來源的核心故事方向、基調與核心懸念。',
-  },
-  {
-    key: 'main_themes',
-    title: '主要主題與氛圍',
-    englishLabel: 'Main Themes',
-    description: '反覆出現的意象、情感張力與創作母題。',
-  },
-  {
-    key: 'character_overview',
-    title: '角色總覽',
-    englishLabel: 'Character Overview',
-    description: '各來源提及的角色特徵、行為線索與待補充空白。',
-  },
-  {
-    key: 'character_relationships',
-    title: '角色關係',
-    englishLabel: 'Character Relationships',
-    description: '角色之間的互動、羈絆、對立或尚未明朗的連結。',
-  },
-  {
-    key: 'worldbuilding_overview',
-    title: '世界觀總覽',
-    englishLabel: 'Worldbuilding Overview',
-    description: '地點、規則、社會氛圍與時代背景線索。',
-  },
-  {
-    key: 'established_info',
-    title: '已確立的資訊',
-    englishLabel: 'Established Information',
-    description: '來源中明確寫下且彼此一致的設定重點。',
-  },
-  {
-    key: 'undecided_info',
-    title: '尚未確定的資訊',
-    englishLabel: 'Undecided Information',
-    description: '來源中仍處於保留、草稿或資料不足的設定空白。',
-  },
-  {
-    key: 'timeline',
-    title: '時間軸與事件脈絡',
-    englishLabel: 'Timeline',
-    description: '目前能辨識的事件先後順序或時間線缺口。',
-  },
-  {
-    key: 'potential_contradictions',
-    title: '潛在矛盾點',
-    englishLabel: 'Potential Contradictions',
-    description: '不同筆記或對話之間可能互相衝突的設定細節。',
-  },
-  {
-    key: 'open_questions',
-    title: '開放問題',
-    englishLabel: 'Open Questions',
-    description: '後續值得深入追問或釐清的創作問題。',
-  },
-  {
-    key: 'interesting_connections',
-    title: '跨來源的有趣連結',
-    englishLabel: 'Interesting Connections Between Sources',
-    description: '散落於不同筆記、圖片備註或對話中意外呼應的線索。',
-  },
+const SECTION_KEYS: SummarySectionKey[] = [
+  'overall_concept',
+  'main_themes',
+  'character_overview',
+  'character_relationships',
+  'worldbuilding_overview',
+  'established_info',
+  'undecided_info',
+  'timeline',
+  'potential_contradictions',
+  'open_questions',
+  'interesting_connections',
 ];
+
+export function getSummarySectionMeta(
+  language: AppLanguage = 'zh-TW'
+): SummarySectionMeta[] {
+  const sections = getTranslations(language).preview.mode2.sections;
+  const enSections = getTranslations('en').preview.mode2.sections;
+  return SECTION_KEYS.map((key) => ({
+    key,
+    title: sections[key].title,
+    englishLabel: enSections[key].title,
+    description: sections[key].description,
+  }));
+}
+
+export const SUMMARY_SECTION_META: SummarySectionMeta[] =
+  getSummarySectionMeta('zh-TW');
 
 export function createEmptySummarySections(): AiSummarySections {
   return {
@@ -114,8 +77,12 @@ export function createEmptySummarySections(): AiSummarySections {
 export function collectSelectableSummarySources(
   canvasItems: CanvasItem[],
   chatThreads: ChatThread[],
-  archiveRecords: ArchiveRecord[]
+  archiveRecords: ArchiveRecord[],
+  language: AppLanguage = 'zh-TW'
 ): SelectableSummarySource[] {
+  const t = getTranslations(language);
+  const svc = t.services;
+  const platformLabels = getExternalPlatformLabels(language);
   const sources: SelectableSummarySource[] = [];
 
   // 1. Messy Space items (notes, long notes, urls, documents, image descriptions/OCR)
@@ -123,20 +90,22 @@ export function collectSelectableSummarySources(
     if (item.type === 'note' || item.type === 'long_note' || item.type === 'url') {
       const bodyParts = [
         item.content?.trim(),
-        item.url ? `參考網址：${item.url}` : '',
+        item.url ? svc.sourceReferenceUrlPrefix(item.url) : '',
       ].filter(Boolean);
-      const excerpt = bodyParts.join('\n') || '（目前尚無內文）';
+      const excerpt = bodyParts.join('\n') || svc.sourceEmptyNoteExcerpt;
       sources.push({
         sourceId: `canvas_${item.id}`,
         originalItemId: item.id,
         kind: 'canvas_note',
-        title: item.title?.trim() || (item.type === 'url' ? '未命名網址靈感' : '未命名便條'),
+        title:
+          item.title?.trim() ||
+          (item.type === 'url' ? t.app.quickAddUrlTitle : t.app.unnamedItem),
         subtitle:
           item.type === 'long_note'
-            ? '長篇筆記'
+            ? svc.sourceLongNoteSubtitle
             : item.type === 'url'
-              ? '網址靈感'
-              : '文字便條',
+              ? svc.sourceUrlSubtitle
+              : svc.sourceNoteSubtitle,
         excerptText: excerpt,
         charCount: excerpt.length,
         isAuthorised: true,
@@ -144,35 +113,41 @@ export function collectSelectableSummarySources(
     } else if (item.type === 'document') {
       const docBody = [
         item.textPreview?.trim(),
-        item.content && item.content !== '已保存於本機瀏覽器資料庫'
+        item.content &&
+        item.content !== '已保存於本機瀏覽器資料庫' &&
+        item.content !== '已儲存於本機瀏覽器資料庫' &&
+        item.content !== t.space.docSavedDefault
           ? item.content.trim()
           : '',
       ]
         .filter(Boolean)
         .join('\n');
       const excerpt =
-        docBody || `檔案名稱：${item.fileName || item.title}（此文件未提供純文字預覽內容）`;
+        docBody || svc.sourceDocNoPreview(item.fileName || item.title || t.app.unnamedItem);
       sources.push({
         sourceId: `canvas_${item.id}`,
         originalItemId: item.id,
         kind: 'canvas_document',
-        title: item.title?.trim() || item.fileName || '未命名文件',
-        subtitle: item.fileName ? `文件 · ${item.fileName}` : '上傳文件',
+        title: item.title?.trim() || item.fileName || t.app.unnamedItem,
+        subtitle: item.fileName
+          ? svc.sourceDocSubtitle(item.fileName)
+          : svc.sourceDocDefaultSubtitle,
         excerptText: excerpt,
         charCount: excerpt.length,
         isAuthorised: true,
       });
     } else if (item.type === 'image') {
       const imgText = item.content?.trim();
+      const displayTitle = item.title?.trim() || item.fileName || t.app.unnamedItem;
       const excerpt = imgText
-        ? `圖片標題：${item.title || item.fileName || '未命名圖片'}\n圖片描述／辨識文字：\n${imgText}`
-        : `圖片標題：${item.title || item.fileName || '未命名圖片'}（尚未填寫圖片說明或 OCR 文字）`;
+        ? svc.sourceImageWithDescExcerpt(displayTitle, imgText)
+        : svc.sourceImageNoDescExcerpt(displayTitle);
       sources.push({
         sourceId: `canvas_${item.id}`,
         originalItemId: item.id,
         kind: 'canvas_image',
-        title: item.title?.trim() || item.fileName || '未命名圖片',
-        subtitle: imgText ? '圖片與描述文字' : '圖片（僅檔名／無描述）',
+        title: displayTitle,
+        subtitle: imgText ? svc.sourceImageWithDescSubtitle : svc.sourceImageNoDescSubtitle,
         excerptText: excerpt,
         charCount: excerpt.length,
         isAuthorised: true,
@@ -185,12 +160,21 @@ export function collectSelectableSummarySources(
     if (!thread.messages || thread.messages.length === 0) continue;
     const transcript = thread.messages
       .map((m) => {
-        const speaker = m.role === 'user' ? '創作者' : '創作夥伴';
+        const speaker =
+          m.role === 'user'
+            ? language === 'en'
+              ? 'Creator'
+              : '創作者'
+            : language === 'en'
+              ? 'Creative Buddy'
+              : '創作夥伴';
         const attNote =
           m.attachments && m.attachments.length > 0
-            ? ` [附件：${m.attachments.map((a) => a.name).join('、')}]`
+            ? language === 'en'
+              ? ` [Attachments: ${m.attachments.map((a) => a.name).join(', ')}]`
+              : ` [附件：${m.attachments.map((a) => a.name).join('、')}]`
             : '';
-        return `${speaker}${attNote}：${m.content}`;
+        return `${speaker}${attNote}: ${m.content}`;
       })
       .join('\n\n');
 
@@ -199,7 +183,10 @@ export function collectSelectableSummarySources(
       originalItemId: thread.id,
       kind: 'buddy_chat',
       title: thread.title,
-      subtitle: `夥伴對話 · ${thread.messages.length} 則訊息${thread.isArchived ? ' · 已封存' : ''}`,
+      subtitle: svc.sourceBuddyChatSubtitle(
+        thread.messages.length,
+        Boolean(thread.isArchived)
+      ),
       excerptText: transcript,
       charCount: transcript.length,
       isAuthorised: true,
@@ -216,8 +203,7 @@ export function collectSelectableSummarySources(
         ? baseMessages
         : baseMessages.filter((msg) => Boolean(access.messagePermissions[msg.id]));
 
-    const platformLabel =
-      EXTERNAL_PLATFORM_LABELS[record.sourcePlatform ?? 'other'];
+    const platformLabel = platformLabels[record.sourcePlatform ?? 'other'];
 
     if (authorisedMessages.length === 0) {
       // Physically keep excerptText empty so unauthorised content is NEVER sent to AI
@@ -226,24 +212,36 @@ export function collectSelectableSummarySources(
         originalItemId: record.id,
         kind: 'external_archive',
         title: record.editedTitle ?? record.title,
-        subtitle: `${platformLabel} · 未授權`,
+        subtitle: svc.sourceArchiveUnauthorisedSubtitle(platformLabel),
         excerptText: '',
         charCount: 0,
         authorisedMessageCount: 0,
         isAuthorised: false,
-        lockReason: '尚未於「AI 對話紀錄庫」授權讀取，無法納入分析',
+        lockReason: svc.sourceArchiveLockReason,
       });
       continue;
     }
 
     const transcriptParts: string[] = [];
     if (record.userNotes?.trim()) {
-      transcriptParts.push(`個人備註：${record.userNotes.trim()}`);
+      transcriptParts.push(
+        language === 'en'
+          ? `Personal Notes: ${record.userNotes.trim()}`
+          : `個人備註：${record.userNotes.trim()}`
+      );
     }
     transcriptParts.push(
       ...authorisedMessages.map((m) => {
-        const speaker = m.speakerName ?? (m.role === 'user' ? '使用者' : '外部 AI');
-        return `${speaker}：${m.content}`;
+        const speaker =
+          m.speakerName ??
+          (m.role === 'user'
+            ? language === 'en'
+              ? 'User'
+              : '使用者'
+            : language === 'en'
+              ? 'External AI'
+              : '外部 AI');
+        return `${speaker}: ${m.content}`;
       })
     );
     const excerpt = transcriptParts.join('\n\n');
@@ -253,7 +251,10 @@ export function collectSelectableSummarySources(
       originalItemId: record.id,
       kind: 'external_archive',
       title: record.editedTitle ?? record.title,
-      subtitle: `${platformLabel} · 已授權 ${authorisedMessages.length} 則訊息`,
+      subtitle: svc.sourceArchiveAuthorisedSubtitle(
+        platformLabel,
+        authorisedMessages.length
+      ),
       excerptText: excerpt,
       charCount: excerpt.length,
       authorisedMessageCount: authorisedMessages.length,
@@ -291,7 +292,7 @@ export function getPreferredSummaryConnection(
   return configured[0] ?? null;
 }
 
-function extractJsonObject(rawText: string): unknown {
+function extractJsonObject(rawText: string, invalidJsonMessage: string): unknown {
   const trimmed = rawText.trim();
   // Strip optional markdown code fences
   const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -305,7 +306,7 @@ function extractJsonObject(rawText: string): unknown {
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
     }
-    throw new Error('模型回傳內容不是有效的 JSON 結構。');
+    throw new Error(invalidJsonMessage);
   }
 }
 
@@ -326,8 +327,8 @@ function sanitizeGeneratedSections(
       ? (rawObj.sections as Record<string, unknown>)
       : rawObj;
 
-  for (const meta of SUMMARY_SECTION_META) {
-    const arr = root[meta.key];
+  for (const key of SECTION_KEYS) {
+    const arr = root[key];
     if (!Array.isArray(arr)) continue;
 
     const cleaned: SummaryStatement[] = [];
@@ -356,7 +357,7 @@ function sanitizeGeneratedSections(
       }
 
       cleaned.push({
-        id: `stmt_${meta.key}_${Date.now()}_${idx}_${Math.random()
+        id: `stmt_${key}_${Date.now()}_${idx}_${Math.random()
           .toString(36)
           .slice(2, 5)}`,
         text,
@@ -365,7 +366,7 @@ function sanitizeGeneratedSections(
       });
     });
 
-    sections[meta.key] = cleaned;
+    sections[key] = cleaned;
   }
 
   return sections;
@@ -377,6 +378,7 @@ export async function generateGroundedAiSummary(params: {
   existingSummaries: AiSummaryRecord[];
   parentSummaryId?: string;
   customTitle?: string;
+  language?: AppLanguage;
 }): Promise<AiSummaryRecord> {
   const {
     selectedSources,
@@ -384,14 +386,17 @@ export async function generateGroundedAiSummary(params: {
     existingSummaries,
     parentSummaryId,
     customTitle,
+    language = 'zh-TW',
   } = params;
+
+  const svc = getTranslations(language).services;
 
   const authorisedSources = selectedSources.filter(
     (s) => s.isAuthorised && s.excerptText.trim().length > 0
   );
 
   if (authorisedSources.length === 0) {
-    throw new Error('請至少選取一項具有可讀取內容的已授權來源。');
+    throw new Error(svc.summaryNeedSource);
   }
 
   if (
@@ -399,7 +404,7 @@ export async function generateGroundedAiSummary(params: {
     connection.category === 'simulated' ||
     !connection.endpointUrl.trim()
   ) {
-    throw new Error('所選 AI 連線尚未完成設定或已停用，請先至「設定 -> AI 連線設定」完成配置。');
+    throw new Error(svc.summaryNeedConnection);
   }
 
   const snapshots: SummarySourceSnapshot[] = authorisedSources.map(
@@ -415,44 +420,85 @@ export async function generateGroundedAiSummary(params: {
     )
     .join('\n\n');
 
-  const systemPrompt = [
-    '你是 Messy Inspiration 的結構化創作整理分析助手（非故事續寫工具）。',
-    '請僅根據使用者提供的「已選取來源（SOURCE_ID 區塊）」整理創作摘要，必須嚴格遵守以下準則：',
-    '1. 嚴禁捏造不存在的角色背景、世界觀規則、時間線或設定細節；不可把推測當成既定事實。',
-    '2. 若來源資料不足以確定某項細節，必須明確標記 epistemicType 為 "unknown"，並在文字中說明資料不足或尚未確定。',
-    '3. 區分「來源事實（epistemicType: "fact"）」、「AI 推論與解讀（epistemicType: "ai_interpretation"）」與「資料不足／尚未確定（epistemicType: "unknown"）」。',
-    '4. 每一則 fact 條目都必須附上至少一筆來自上方來源的真實 citations（sourceId 必須完全相符，quote 必須為該來源中的相關原句或片段）。禁止偽造 sourceId。',
-    '5. 全數使用繁體中文（不得使用簡體中文）。',
-    '6. 必須僅輸出單一合法 JSON 物件，不要包含任何額外說明文字。JSON 格式如下：',
-    JSON.stringify(
-      {
-        suggestedTitle: '為這份整合摘要取一個簡潔標題',
-        sections: {
-          overall_concept: [
+  const systemPrompt =
+    language === 'en'
+      ? [
+          'You are a structured creative synthesis assistant in Messy Inspiration (NOT a story continuation generator).',
+          'Synthesise a grounded summary strictly from the provided SOURCE_ID blocks and obey these rules:',
+          '1. Never invent missing character backstories, world rules, timelines, or details; never state speculation as established fact.',
+          '2. When sources do not contain enough evidence for a detail, explicitly mark epistemicType as "unknown" and note that it is undecided or lacks evidence.',
+          '3. Distinguish source facts ("fact"), AI interpretations ("ai_interpretation"), and open gaps ("unknown").',
+          '4. Every "fact" statement MUST include at least one genuine citation whose sourceId matches one of the provided sources and whose quote excerpts the source.',
+          '5. Write clearly in English matching the UI, without altering quotes from the sources.',
+          '6. Output ONLY a single valid JSON object matching this schema:',
+          JSON.stringify(
             {
-              text: '條目內容',
-              epistemicType: 'fact | ai_interpretation | unknown',
-              citations: [{ sourceId: '提供的SOURCE_ID', quote: '來源原文節錄' }],
+              suggestedTitle: 'Concise title for this summary',
+              sections: {
+                overall_concept: [
+                  {
+                    text: 'Statement text',
+                    epistemicType: 'fact | ai_interpretation | unknown',
+                    citations: [{ sourceId: 'provided SOURCE_ID', quote: 'Source quote' }],
+                  },
+                ],
+                main_themes: [],
+                character_overview: [],
+                character_relationships: [],
+                worldbuilding_overview: [],
+                established_info: [],
+                undecided_info: [],
+                timeline: [],
+                potential_contradictions: [],
+                open_questions: [],
+                interesting_connections: [],
+              },
             },
-          ],
-          main_themes: [],
-          character_overview: [],
-          character_relationships: [],
-          worldbuilding_overview: [],
-          established_info: [],
-          undecided_info: [],
-          timeline: [],
-          potential_contradictions: [],
-          open_questions: [],
-          interesting_connections: [],
-        },
-      },
-      null,
-      2
-    ),
-  ].join('\n');
+            null,
+            2
+          ),
+        ].join('\n')
+      : [
+          '你是 Messy Inspiration 的結構化創作整理分析助手（非故事續寫工具）。',
+          '請僅根據使用者提供的「已選取來源（SOURCE_ID 區塊）」整理創作摘要，必須嚴格遵守以下準則：',
+          '1. 嚴禁捏造不存在的角色背景、世界觀規則、時間線或設定細節；不可把推測當成既定事實。',
+          '2. 若來源資料不足以確定某項細節，必須明確標記 epistemicType 為 "unknown"，並在文字中說明資料不足或尚未確定。',
+          '3. 區分「來源事實（epistemicType: "fact"）」、「AI 推論與解讀（epistemicType: "ai_interpretation"）」與「資料不足／尚未確定（epistemicType: "unknown"）」。',
+          '4. 每一則 fact 條目都必須附上至少一筆來自上方來源的真實 citations（sourceId 必須完全相符，quote 必須為該來源中的相關原句或片段）。禁止偽造 sourceId。',
+          '5. 全數使用繁體中文（不得使用簡體中文）。',
+          '6. 必須僅輸出單一合法 JSON 物件，不要包含任何額外說明文字。JSON 格式如下：',
+          JSON.stringify(
+            {
+              suggestedTitle: '為這份整合摘要取一個簡潔標題',
+              sections: {
+                overall_concept: [
+                  {
+                    text: '條目內容',
+                    epistemicType: 'fact | ai_interpretation | unknown',
+                    citations: [{ sourceId: '提供的SOURCE_ID', quote: '來源原文節錄' }],
+                  },
+                ],
+                main_themes: [],
+                character_overview: [],
+                character_relationships: [],
+                worldbuilding_overview: [],
+                established_info: [],
+                undecided_info: [],
+                timeline: [],
+                potential_contradictions: [],
+                open_questions: [],
+                interesting_connections: [],
+              },
+            },
+            null,
+            2
+          ),
+        ].join('\n');
 
-  const userPrompt = `以下為本次選取的 ${snapshots.length} 項來源資料，請進行忠於原文的結構化整理：\n\n${sourcePayloadText}`;
+  const userPrompt =
+    language === 'en'
+      ? `Here are the ${snapshots.length} selected sources for faithful structured synthesis:\n\n${sourcePayloadText}`
+      : `以下為本次選取的 ${snapshots.length} 項來源資料，請進行忠於原文的結構化整理：\n\n${sourcePayloadText}`;
 
   const base = connection.endpointUrl.trim().replace(/\/+$/, '');
   const endpoint = base.endsWith('/chat/completions')
@@ -483,15 +529,11 @@ export async function generateGroundedAiSummary(params: {
       }),
     });
   } catch {
-    throw new Error(
-      `無法連線至設定的 AI 端點（${connection.displayName}），請確認本機服務是否啟動或網路／CORS 設定是否正確。`
-    );
+    throw new Error(svc.summaryNetworkError(connection.displayName));
   }
 
   if (!response.ok) {
-    throw new Error(
-      `AI 端點回傳錯誤（HTTP ${response.status}），請至「設定 -> AI 連線設定」確認端點、模型名稱與 API Key。`
-    );
+    throw new Error(svc.summaryHttpError(response.status));
   }
 
   const data = (await response.json()) as {
@@ -499,10 +541,13 @@ export async function generateGroundedAiSummary(params: {
   };
   const rawContent = data.choices?.[0]?.message?.content;
   if (!rawContent || !rawContent.trim()) {
-    throw new Error('AI 服務未回傳任何內容，請確認模型設定後重試。');
+    throw new Error(svc.summaryEmptyResponse);
   }
 
-  const parsed = extractJsonObject(rawContent) as Record<string, unknown>;
+  const parsed = extractJsonObject(
+    rawContent,
+    svc.summaryInvalidJson
+  ) as Record<string, unknown>;
   const validSourceIds = new Set(snapshots.map((s) => s.sourceId));
   const sections = sanitizeGeneratedSections(parsed, validSourceIds);
 
@@ -521,7 +566,7 @@ export async function generateGroundedAiSummary(params: {
     title:
       customTitle?.trim() ||
       modelTitle ||
-      `AI 摘要整理 v${maxVersion + 1}`,
+      svc.summaryDefaultTitle(maxVersion + 1),
     versionNumber: maxVersion + 1,
     parentSummaryId,
     createdAt: now,

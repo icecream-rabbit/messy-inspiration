@@ -12,8 +12,15 @@
   body,
   #root {
     height: 100%;
+    max-width: 100%;
+    overflow-x: clip;
     font-family: var(--font-sans);
   }
+}
+
+.wrap-anywhere {
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .font-editorial {

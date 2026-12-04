@@ -1,11 +1,16 @@
 export type NavigationView =
   | 'messy_space'
+  | 'creative_canvas'
   | 'chat'
   | 'archive'
   | 'preview'
   | 'settings';
 
 export type AppearanceMode = 'light' | 'dark' | 'system';
+
+export type AppLanguage = 'zh-TW' | 'en';
+
+export type RecordOrigin = 'demo' | 'user' | 'imported';
 
 export type SettingsSection =
   | 'appearance'
@@ -36,6 +41,7 @@ export interface CanvasItem {
   zIndex: number;
   createdAt: number;
   updatedAt: number;
+  origin?: RecordOrigin;
 }
 
 export interface ChatAttachment {
@@ -57,6 +63,8 @@ export interface ChatMessage {
   isSimulated?: boolean;
   responseMode?: 'mock' | 'connected';
   modelLabel?: string;
+  deliveryStatus?: 'sent' | 'queued_offline' | 'failed_offline';
+  origin?: RecordOrigin;
 }
 
 export interface ChatThread {
@@ -67,6 +75,8 @@ export interface ChatThread {
   updatedAt: number;
   isArchived?: boolean;
   archivedAt?: number;
+  origin?: RecordOrigin;
+  isTitleEdited?: boolean;
 }
 
 export type AiProviderCategory =
@@ -101,6 +111,7 @@ export interface ArchiveRecord {
   importedAt?: number;
   sourcePlatform?: ExternalAiPlatform;
   originalFormat?: 'json' | 'txt' | 'seed';
+  origin?: RecordOrigin;
   isStarred: boolean;
   isArchived?: boolean;
   archivedAt?: number;
@@ -137,11 +148,13 @@ export interface CreativeFragment {
   kind: 'character' | 'world' | 'other';
   name: string;
   summary: string;
+  origin?: RecordOrigin;
 }
 
 export interface PreviewTextItem {
   id: string;
   text: string;
+  origin?: RecordOrigin;
 }
 
 export interface CreativePreviewData {
@@ -154,6 +167,8 @@ export interface CreativePreviewData {
   openQuestions: PreviewTextItem[];
   linkedCanvasItemIds: string[];
   updatedAt: number;
+  origin?: RecordOrigin;
+  userEditedFields?: Array<'conceptTitle' | 'conceptSummary'>;
 }
 
 export interface AiConnectionProfile {
@@ -174,6 +189,7 @@ export interface AiConnectionProfile {
   lastTestMessage?: string;
   notes: string;
   createdAt: number;
+  origin?: RecordOrigin;
 }
 
 export type AiFeatureSlot =
@@ -208,20 +224,256 @@ export interface SearchHit {
 }
 
 export interface SerializedBlobPayload {
-  id: string;
+  id?: string;
   mimeType: string;
+  fileName?: string;
   base64: string;
 }
 
 export type ExportScope = 'single' | 'selected' | 'category' | 'full';
 export type ExportCategory =
   | 'canvas'
+  | 'creative_canvas'
   | 'chat'
   | 'archive'
   | 'preview'
   | 'settings';
 export type ExportFormat = 'json' | 'txt' | 'zip';
 export type ImportConflictStrategy = 'merge' | 'skip' | 'replace';
+
+// ---------------------------------------------------------------------------
+// Offline-First Sync, Queue & Storage Health Models
+// ---------------------------------------------------------------------------
+
+export type SyncState =
+  | 'saved_locally'
+  | 'syncing'
+  | 'synced'
+  | 'sync_failed'
+  | 'offline';
+
+export type SyncEntityType =
+  | 'canvas_item'
+  | 'creative_canvas'
+  | 'chat_thread'
+  | 'archive_record'
+  | 'creative_preview'
+  | 'ai_summary';
+
+export interface SyncQueueEntry {
+  id: string;
+  entityType: SyncEntityType;
+  entityId: string;
+  operation: 'upsert' | 'delete';
+  updatedAt: number;
+  attempts: number;
+  lastError?: string;
+}
+
+export interface SyncServiceConfig {
+  enabled: boolean;
+  endpointUrl: string;
+  authTokenSecret?: string;
+  hasAuthTokenConfigured: boolean;
+  autoSyncOnReconnect: boolean;
+  lastSyncedAt?: number;
+  lastSyncError?: string;
+}
+
+export interface SyncConflictItem {
+  id: string;
+  entityType: SyncEntityType;
+  entityId: string;
+  title: string;
+  localUpdatedAt: number;
+  remoteUpdatedAt: number;
+  localSnapshot: unknown;
+  remoteSnapshot: unknown;
+}
+
+export interface StorageHealthInfo {
+  usedBytes: number;
+  quotaBytes: number;
+  usageRatio: number;
+  isLowSpace: boolean;
+  persisted?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Creative Canvas Data Model (Infinite Canvas, Portable & Offline-First)
+// ---------------------------------------------------------------------------
+
+export type CreativeCanvasBackground =
+  | 'plain_white'
+  | 'warm_paper'
+  | 'dotted'
+  | 'grid'
+  | 'lined'
+  | 'dark'
+  | 'transparent';
+
+export type CreativeCanvasTool =
+  | 'select'
+  | 'hand'
+  | 'pen'
+  | 'pencil'
+  | 'highlighter'
+  | 'eraser'
+  | 'sticky'
+  | 'text'
+  | 'rect'
+  | 'ellipse'
+  | 'diamond'
+  | 'frame'
+  | 'line'
+  | 'arrow'
+  | 'connector';
+
+export interface CreativeCanvasViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface CreativeCanvasStrokePoint {
+  x: number;
+  y: number;
+  pressure?: number;
+}
+
+export interface CreativeCanvasStroke {
+  id: string;
+  tool: 'pen' | 'pencil' | 'highlighter';
+  color: string;
+  width: number;
+  opacity: number;
+  points: CreativeCanvasStrokePoint[];
+  zIndex: number;
+  groupId?: string;
+  rotation?: number;
+  locked?: boolean;
+}
+
+export type CreativeCanvasElementKind =
+  | 'sticky_note'
+  | 'text_box'
+  | 'image'
+  | 'file'
+  | 'shape'
+  | 'frame'
+  | 'linked_material';
+
+export type CreativeCanvasShapeType =
+  | 'rectangle'
+  | 'rounded_rect'
+  | 'ellipse'
+  | 'diamond';
+
+export type CreativeCanvasTextAlign = 'left' | 'center' | 'right';
+
+export type CreativeCanvasImageMask = 'rectangle' | 'rounded_rect' | 'circle';
+
+export interface CreativeCanvasImageCrop {
+  /** Normalized [0..1] crop coordinates relative to original uncropped image */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CreativeCanvasElement {
+  id: string;
+  kind: CreativeCanvasElementKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  zIndex: number;
+  groupId?: string;
+  locked?: boolean;
+  opacity?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  crop?: CreativeCanvasImageCrop;
+  imageMask?: CreativeCanvasImageMask;
+  title?: string;
+  text?: string;
+  fontSize?: number;
+  textColor?: string;
+  backgroundColor?: string;
+  borderColor?: string;
+  strokeWidth?: number;
+  textAlign?: CreativeCanvasTextAlign;
+  shapeType?: CreativeCanvasShapeType;
+  /**
+   * References original Messy Space item by ID (removing canvas item never deletes original).
+   */
+  linkedCanvasItemId?: string;
+  sourceCopyFromItemId?: string;
+  url?: string;
+  fileName?: string;
+  mimeType?: string;
+  fileSize?: number;
+  blob?: Blob;
+  textPreview?: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface CreativeCanvasConnection {
+  id: string;
+  kind: 'line' | 'arrow' | 'connector';
+  fromElementId?: string;
+  toElementId?: string;
+  startPoint: { x: number; y: number };
+  endPoint: { x: number; y: number };
+  color: string;
+  strokeWidth: number;
+  label?: string;
+  zIndex: number;
+  locked?: boolean;
+}
+
+export interface CreativeCanvasDoc {
+  id: string;
+  title: string;
+  background: CreativeCanvasBackground;
+  viewport: CreativeCanvasViewport;
+  elements: CreativeCanvasElement[];
+  strokes: CreativeCanvasStroke[];
+  connections: CreativeCanvasConnection[];
+  createdAt: number;
+  updatedAt: number;
+  isArchived?: boolean;
+  archivedAt?: number;
+  origin?: RecordOrigin;
+}
+
+export type SerializedCreativeCanvasElement = Omit<CreativeCanvasElement, 'blob'> & {
+  hasBinaryBlob?: boolean;
+  blobAssetKey?: string;
+};
+
+export interface SerializedCreativeCanvasDoc
+  extends Omit<CreativeCanvasDoc, 'elements'> {
+  elements: SerializedCreativeCanvasElement[];
+}
+
+export type CreativeCanvasExportArea =
+  | 'all'
+  | 'visible'
+  | 'selected'
+  | 'selected_frame'
+  | 'custom';
+
+export type CreativeCanvasExportFormat =
+  | 'png'
+  | 'jpeg'
+  | 'webp'
+  | 'svg'
+  | 'pdf'
+  | 'json';
 
 export type SummarySourceKind =
   | 'canvas_note'
@@ -314,6 +566,7 @@ export interface WorkspaceExportBundle {
     >;
   }>;
   archiveRecords: ArchiveRecord[];
+  creativeCanvases?: SerializedCreativeCanvasDoc[];
   creativePreview?: CreativePreviewData;
   aiSummaries?: AiSummaryRecord[];
   aiConnections?: Array<Omit<AiConnectionProfile, 'apiKeySecret'>>;

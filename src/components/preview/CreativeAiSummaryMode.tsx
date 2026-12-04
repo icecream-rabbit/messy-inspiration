@@ -20,6 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 import {
   AiConnectionProfile,
   AiFeatureRouting,
@@ -39,7 +40,7 @@ import {
   generateGroundedAiSummary,
   getConfiguredSummaryConnections,
   getPreferredSummaryConnection,
-  SUMMARY_SECTION_META,
+  getSummarySectionMeta,
 } from '../../services/aiSummaryService';
 import { formatFullDateTime, formatRelativeOrDate } from '../../utils/formatters';
 
@@ -55,34 +56,30 @@ interface CreativeAiSummaryModeProps {
   onNavigateToSettings: () => void;
 }
 
-const SOURCE_GROUP_META: Array<{
+const SOURCE_GROUP_ICONS: Array<{
   kind: SummarySourceKind;
-  label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { kind: 'canvas_note', label: 'Messy Space 筆記與網址', icon: FileText },
-  { kind: 'canvas_document', label: '已上傳文件', icon: Layers },
-  { kind: 'canvas_image', label: '圖片說明與文字', icon: ImageIcon },
-  { kind: 'buddy_chat', label: 'Chat with Buddies 對話', icon: MessageSquare },
-  { kind: 'external_archive', label: '外部 AI 對話紀錄庫（僅限已授權）', icon: BookOpen },
+  { kind: 'canvas_note', icon: FileText },
+  { kind: 'canvas_document', icon: Layers },
+  { kind: 'canvas_image', icon: ImageIcon },
+  { kind: 'buddy_chat', icon: MessageSquare },
+  { kind: 'external_archive', icon: BookOpen },
 ];
 
-const EPISTEMIC_LABELS: Record<
+const EPISTEMIC_STYLES: Record<
   SummaryEpistemicType,
-  { label: string; textClass: string; borderClass: string }
+  { textClass: string; borderClass: string }
 > = {
   fact: {
-    label: '來源事實依據',
     textClass: 'text-[#2F5E4E] dark:text-[#78C4A8]',
     borderClass: 'border-[#2F5E4E]/25 dark:border-[#78C4A8]/25',
   },
   ai_interpretation: {
-    label: 'AI 推論與解讀',
     textClass: 'text-[#8C6D3F] dark:text-[#D9B675]',
     borderClass: 'border-[#8C6D3F]/25 dark:border-[#D9B675]/25',
   },
   unknown: {
-    label: '資料不足／尚未確定',
     textClass: 'text-[#6E6C66] dark:text-[#9D9A93]',
     borderClass: 'border-[#1E1F1C]/15 dark:border-white/15',
   },
@@ -99,10 +96,23 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
   onDeleteSummary,
   onNavigateToSettings,
 }) => {
+  const { language, t } = useI18n();
+  const m2 = t.preview.mode2;
+
+  const sectionMeta = useMemo(
+    () => getSummarySectionMeta(language),
+    [language]
+  );
+
   const selectableSources = useMemo(
     () =>
-      collectSelectableSummarySources(canvasItems, chatThreads, archiveRecords),
-    [canvasItems, chatThreads, archiveRecords]
+      collectSelectableSummarySources(
+        canvasItems,
+        chatThreads,
+        archiveRecords,
+        language
+      ),
+    [canvasItems, chatThreads, archiveRecords, language]
   );
 
   const configuredConnections = useMemo(
@@ -250,6 +260,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
         connection: activeConnection,
         existingSummaries: aiSummaries,
         parentSummaryId: asRegeneration ? activeSummary?.id : undefined,
+        language,
       });
 
       onSaveSummary(newSummary);
@@ -260,17 +271,28 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
 
       if (hadEditedCurrent) {
         setVersionNotice(
-          `已完整保留你手動編輯的「${editedTitleSnapshot}」，本次重新整理已另存為新版本 v${newSummary.versionNumber}。`
+          m2.noticeRegeneratedEdited(
+            editedTitleSnapshot ?? '',
+            newSummary.versionNumber
+          )
         );
       } else {
         setVersionNotice(
-          `已根據 ${newSummary.sourceSnapshots.length} 項來源產生「${newSummary.title}」（v${newSummary.versionNumber}）。`
+          m2.noticeGenerated(
+            newSummary.sourceSnapshots.length,
+            newSummary.title,
+            newSummary.versionNumber
+          )
         );
       }
       window.setTimeout(() => setVersionNotice(null), 6000);
     } catch (err) {
       setGenerationError(
-        err instanceof Error ? err.message : '產生 AI 摘要時發生未知錯誤。'
+        err instanceof Error
+          ? err.message
+          : language === 'en'
+            ? 'An unexpected error occurred while generating the AI summary.'
+            : '產生 AI 摘要時發生未知錯誤。'
       );
     } finally {
       setIsGenerating(false);
@@ -293,7 +315,9 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
     const now = Date.now();
     const updated: AiSummaryRecord = {
       ...draftSummary,
-      title: draftSummary.title.trim() || `AI 摘要 v${draftSummary.versionNumber}`,
+      title:
+        draftSummary.title.trim() ||
+        t.services.summaryDefaultTitle(draftSummary.versionNumber),
       isUserEdited: true,
       userEditedAt: now,
       updatedAt: now,
@@ -301,7 +325,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
     onSaveSummary(updated);
     setIsEditingSummary(false);
     setDraftSummary(null);
-    setVersionNotice('已儲存你的手動修訂內容，原始筆記與對話資料完全未受影響。');
+    setVersionNotice(m2.noticeSavedRevision);
     window.setTimeout(() => setVersionNotice(null), 4000);
   };
 
@@ -369,7 +393,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
       <div className="p-3.5 border-b border-[#1E1F1C]/8 dark:border-white/10 space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-            選取整理來源（已選 {selectedSources.length} 項）
+            {m2.selectSourcesHeading(selectedSources.length)}
           </span>
           <div className="flex items-center gap-2 text-[11px]">
             <button
@@ -377,7 +401,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
               onClick={handleSelectAllAuthorised}
               className="text-[#2F5E4E] dark:text-[#78C4A8] hover:underline cursor-pointer"
             >
-              全選可用
+              {m2.selectAllAvailable}
             </button>
             <span className="text-[#1E1F1C]/20 dark:text-white/20">|</span>
             <button
@@ -385,18 +409,18 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
               onClick={handleClearSources}
               className="text-[#6E6C66] dark:text-[#9D9A93] hover:underline cursor-pointer"
             >
-              清空
+              {m2.clearSources}
             </button>
           </div>
         </div>
 
         <p className="text-[11px] leading-relaxed text-[#6E6C66] dark:text-[#9D9A93]">
-          僅會分析你明確勾選的內容。外部 AI 紀錄需先於「AI 對話紀錄庫」授權讀取才會開放選取。
+          {m2.sourcesPrivacyHint}
         </p>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-        {SOURCE_GROUP_META.map((group) => {
+        {SOURCE_GROUP_ICONS.map((group) => {
           const items = selectableSources.filter((s) => s.kind === group.kind);
           const Icon = group.icon;
           const isExpanded = expandedGroups[group.kind] ?? true;
@@ -427,7 +451,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                   )}
                   <Icon className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
                   <span className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
-                    {group.label}
+                    {m2.sourceGroups[group.kind]}
                   </span>
                 </div>
                 <span className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular shrink-0">
@@ -439,7 +463,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                 <div className="divide-y divide-[#1E1F1C]/6 dark:divide-white/8">
                   {items.length === 0 ? (
                     <div className="px-3 py-2.5 text-[11px] text-[#8A8780]">
-                      目前沒有此類來源
+                      {m2.noSourcesInGroup}
                     </div>
                   ) : (
                     items.map((src) => {
@@ -463,14 +487,14 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                           ) : (
                             <Lock
                               className="w-3.5 h-3.5 text-[#8A8780] mt-0.5 shrink-0"
-                              aria-label="未授權"
+                              aria-label={t.archive.detail.msgUnauthorised}
                             />
                           )}
                           <div className="min-w-0 flex-1">
-                            <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                            <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
                               {src.title}
                             </div>
-                            <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] truncate">
+                            <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] wrap-anywhere">
                               {src.isAuthorised ? src.subtitle : src.lockReason}
                             </div>
                           </div>
@@ -498,23 +522,23 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
           {isGenerating ? (
             <>
               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              <span>正在分析已選取來源⋯</span>
+              <span>{m2.generatingBtn}</span>
             </>
           ) : activeSummary ? (
             <>
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>重新產生新版本摘要（{selectedSources.length} 項來源）</span>
+              <span>{m2.regenerateBtn(selectedSources.length)}</span>
             </>
           ) : (
             <>
               <Sparkles className="w-3.5 h-3.5" />
-              <span>產生 AI 摘要（{selectedSources.length} 項來源）</span>
+              <span>{m2.generateBtn(selectedSources.length)}</span>
             </>
           )}
         </button>
         {activeSummary?.isUserEdited && (
           <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] leading-snug">
-            重新產生將會建立新版本，不會覆蓋你目前的編輯內容。
+            {m2.editedVersionRegenHint}
           </p>
         )}
       </div>
@@ -525,17 +549,17 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
     <div className="flex flex-col h-full min-h-0">
       <div className="p-3.5 border-b border-[#1E1F1C]/8 dark:border-white/10 shrink-0">
         <div className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-          摘要版本紀錄（共 {aiSummaries.length} 版）
+          {m2.versionsHeading(aiSummaries.length)}
         </div>
         <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
-          每次重新產生皆會保留舊版本與手動修訂內容，獨立儲存於本機。
+          {m2.versionsDesc}
         </p>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#1E1F1C]/6 dark:divide-white/8">
         {aiSummaries.length === 0 ? (
           <div className="p-6 text-center text-xs text-[#6E6C66] dark:text-[#9D9A93]">
-            尚未建立任何 AI 摘要版本。請先於「來源選取」勾選素材並產生摘要。
+            {m2.noVersionsYet}
           </div>
         ) : (
           aiSummaries.map((ver) => {
@@ -560,20 +584,23 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                     }}
                     className="flex-1 min-w-0 text-left cursor-pointer"
                   >
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-medium text-[#2F5E4E] dark:text-[#78C4A8] font-tabular shrink-0">
+                    <div className="flex items-start gap-1.5 min-w-0">
+                      <span className="text-[11px] font-medium text-[#2F5E4E] dark:text-[#78C4A8] font-tabular shrink-0 pt-0.5">
                         v{ver.versionNumber}
                       </span>
-                      <span className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                      <span className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
                         {ver.title}
                       </span>
                     </div>
-                    <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mt-1 font-tabular">
-                      {ver.sourceSnapshots.length} 項來源 · {ver.modelLabel}
+                    <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mt-1 font-tabular wrap-anywhere">
+                      {m2.versionSourcesAndModel(
+                        ver.sourceSnapshots.length,
+                        ver.modelLabel
+                      )}
                     </div>
-                    <div className="text-[11px] text-[#8A8780] mt-0.5 font-tabular">
-                      {formatFullDateTime(ver.updatedAt)}
-                      {ver.isUserEdited ? ' · 已手動編輯' : ''}
+                    <div className="text-[11px] text-[#8A8780] mt-0.5 font-tabular wrap-anywhere">
+                      {formatFullDateTime(ver.updatedAt, language)}
+                      {ver.isUserEdited ? m2.versionEditedTag : ''}
                     </div>
                   </button>
 
@@ -588,21 +615,21 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                           }}
                           className="px-2 py-0.5 rounded bg-red-700 text-white cursor-pointer"
                         >
-                          刪除
+                          {t.chat.delete}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
                           className="px-2 py-0.5 rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 cursor-pointer"
                         >
-                          取消
+                          {t.chat.cancel}
                         </button>
                       </div>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(ver.id)}
-                        aria-label="刪除此摘要版本"
+                        aria-label={m2.deleteVersionAria}
                         className="p-1 text-[#8A8780] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -621,7 +648,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                     }}
                     className="text-[11px] text-[#2F5E4E] dark:text-[#78C4A8] hover:underline cursor-pointer"
                   >
-                    帶入此版本的來源組合
+                    {m2.loadVersionSources}
                   </button>
                 </div>
               </div>
@@ -633,41 +660,41 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
   );
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[#F6F5F0] dark:bg-[#161715]">
+    <div className="flex-1 min-h-0 flex flex-col min-w-0 max-w-full bg-[#F6F5F0] dark:bg-[#161715]">
       {/* AI Connection Status & Picker Bar */}
       <div className="px-4 sm:px-6 py-3 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
         {configuredConnections.length === 0 ? (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg bg-[#EFECE5] dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 px-4 py-3">
-            <div className="flex items-start gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0">
               <Cpu className="w-4 h-4 text-[#8C6D3F] dark:text-[#D9B675] mt-0.5 shrink-0" />
-              <div className="text-xs leading-relaxed text-[#46443F] dark:text-[#C2BEB5]">
+              <div className="text-xs leading-relaxed text-[#46443F] dark:text-[#C2BEB5] min-w-0 wrap-anywhere">
                 <span className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-                  模式二需要已設定的 AI 連線：
+                  {m2.needConnectionTitle}{' '}
                 </span>
-                本系統不預設任何 AI 服務廠商，也不會以模擬文字偽裝成來源分析。請先至「設定 → AI 連線設定」填入端點並啟用服務後即可使用。
+                {m2.needConnectionDesc}
               </div>
             </div>
             <button
               type="button"
               onClick={onNavigateToSettings}
-              className="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer shrink-0"
+              className="flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer shrink-0"
             >
               <Settings className="w-3.5 h-3.5" />
-              <span>前往設定 AI 連線</span>
+              <span>{m2.goToSettingsBtn}</span>
             </button>
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs min-w-0 max-w-full">
               <Cpu className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
               <span className="text-[#5D5B55] dark:text-[#A8A49B]">
-                使用設定中的 AI 連線：
+                {m2.usingConnectionLabel}
               </span>
               <select
                 value={selectedConnectionId}
                 onChange={(e) => setSelectedConnectionId(e.target.value)}
-                aria-label="選擇 AI 連線設定"
-                className="px-2.5 py-1 text-xs rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4]"
+                aria-label={m2.connectionSelectAria}
+                className="px-2.5 py-1.5 text-xs rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] max-w-full min-w-0"
               >
                 {configuredConnections.map((conn) => (
                   <option key={conn.id} value={conn.id}>
@@ -683,7 +710,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
               onClick={onNavigateToSettings}
               className="text-xs text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white underline cursor-pointer"
             >
-              管理 AI 連線設定
+              {m2.manageConnectionsBtn}
             </button>
           </div>
         )}
@@ -700,7 +727,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
               : 'bg-[#EFECE5] dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5]'
           }`}
         >
-          來源選取 ({selectedSources.length})
+          {m2.mobileSourcesTab(selectedSources.length)}
         </button>
         <button
           type="button"
@@ -711,7 +738,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
               : 'bg-[#EFECE5] dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5]'
           }`}
         >
-          摘要內容
+          {m2.mobileSummaryTab}
         </button>
         <button
           type="button"
@@ -722,13 +749,13 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
               : 'bg-[#EFECE5] dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5]'
           }`}
         >
-          版本紀錄 ({aiSummaries.length})
+          {m2.mobileVersionsTab(aiSummaries.length)}
         </button>
       </div>
 
       {/* Alerts */}
       {generationError && (
-        <div className="px-6 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900 text-xs text-red-900 dark:text-red-200 flex items-center justify-between gap-2 shrink-0">
+        <div className="px-4 sm:px-6 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900 text-xs text-red-900 dark:text-red-200 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{generationError}</span>
@@ -736,7 +763,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
           <button
             type="button"
             onClick={() => setGenerationError(null)}
-            aria-label="關閉錯誤訊息"
+            aria-label={m2.closeErrorAria}
             className="cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
@@ -745,7 +772,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
       )}
 
       {versionNotice && (
-        <div className="px-6 py-2.5 bg-[#EBF2EF] dark:bg-[#22352E] border-b border-[#2F5E4E]/20 text-xs text-[#2F5E4E] dark:text-[#88C7B0] flex items-center justify-between gap-2 shrink-0">
+        <div className="px-4 sm:px-6 py-2.5 bg-[#EBF2EF] dark:bg-[#22352E] border-b border-[#2F5E4E]/20 text-xs text-[#2F5E4E] dark:text-[#88C7B0] flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <Check className="w-4 h-4 shrink-0" />
             <span>{versionNotice}</span>
@@ -753,7 +780,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
           <button
             type="button"
             onClick={() => setVersionNotice(null)}
-            aria-label="關閉提示"
+            aria-label={m2.closeNoticeAria}
             className="cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
@@ -776,7 +803,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                     : 'text-[#5D5B55] dark:text-[#9D9A93]'
                 }`}
               >
-                來源選取 ({selectedSources.length})
+                {m2.sourcesTab(selectedSources.length)}
               </button>
               <button
                 type="button"
@@ -787,7 +814,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                     : 'text-[#5D5B55] dark:text-[#9D9A93]'
                 }`}
               >
-                版本紀錄 ({aiSummaries.length})
+                {m2.versionsTab(aiSummaries.length)}
               </button>
             </div>
           </div>
@@ -799,13 +826,13 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
 
         {/* Mobile/Tablet Views for Sources & Versions */}
         {mobileViewTab === 'sources' && (
-          <div className="lg:hidden flex-1 min-h-0 bg-[#FAF9F5] dark:bg-[#1C1D1B]">
+          <div className="lg:hidden flex-1 min-h-0 min-w-0 flex flex-col bg-[#FAF9F5] dark:bg-[#1C1D1B]">
             {renderSourceSelectorPanel()}
           </div>
         )}
 
         {mobileViewTab === 'versions' && (
-          <div className="lg:hidden flex-1 min-h-0 bg-[#FAF9F5] dark:bg-[#1C1D1B]">
+          <div className="lg:hidden flex-1 min-h-0 min-w-0 flex flex-col bg-[#FAF9F5] dark:bg-[#1C1D1B]">
             {renderVersionsPanel()}
           </div>
         )}
@@ -821,35 +848,40 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
               <div className="max-w-md text-center space-y-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-6">
                 <BookOpen className="w-7 h-7 text-[#2F5E4E] dark:text-[#78C4A8] mx-auto" />
                 <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-                  尚未產生 AI 來源摘要
+                  {m2.emptySummaryTitle}
                 </h3>
                 <p className="text-xs leading-relaxed text-[#5D5B55] dark:text-[#A8A49B]">
-                  在左側明確勾選想整理的畫布筆記、上傳文件、圖片說明、夥伴對話或已授權的外部紀錄，即可彙整為附帶原文引用的結構化摘要，不會改動你的原始素材或模式一的手動整理內容。
+                  {m2.emptySummaryDesc}
                 </p>
               </div>
             </div>
           ) : (
-            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-6">
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 sm:py-6">
               <div className="max-w-4xl mx-auto space-y-6">
                 {/* Summary Header Card */}
-                <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
+                <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-6 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular mb-1.5">
                         <span className="font-semibold text-[#2F5E4E] dark:text-[#78C4A8]">
-                          版本 v{renderedSummary.versionNumber}
+                          {m2.versionLabel(renderedSummary.versionNumber)}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>{renderedSummary.modelLabel}</span>
                         <span aria-hidden="true">·</span>
                         <span>
-                          更新於 {formatRelativeOrDate(renderedSummary.updatedAt)}
+                          {m2.updatedAtLabel(
+                            formatRelativeOrDate(
+                              renderedSummary.updatedAt,
+                              language
+                            )
+                          )}
                         </span>
                         {renderedSummary.isUserEdited && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="text-[#8C6D3F] dark:text-[#D9B675] font-medium">
-                              已手動修訂
+                              {m2.manuallyEditedTag}
                             </span>
                           </>
                         )}
@@ -863,42 +895,42 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                             draftSummary &&
                             setDraftSummary({ ...draftSummary, title: e.target.value })
                           }
-                          aria-label="摘要標題"
-                          className="w-full font-editorial text-xl sm:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#2F5E4E] rounded-md px-3 py-1.5 focus:outline-none"
+                          aria-label={t.archive.detail.edit}
+                          className="w-full min-w-0 font-editorial text-xl sm:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#2F5E4E] rounded-md px-3 py-1.5 focus:outline-none"
                         />
                       ) : (
-                        <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                        <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
                           {renderedSummary.title}
                         </h3>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
                       {!isEditingSummary ? (
                         <button
                           type="button"
                           onClick={startEditingSummary}
-                          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#EFECE5] dark:bg-[#2A2C29] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
+                          className="flex items-center gap-1.5 px-3 py-2 md:py-1.5 text-xs font-medium rounded-md bg-[#EFECE5] dark:bg-[#2A2C29] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          <span>編輯此版本</span>
+                          <span>{m2.editVersionBtn}</span>
                         </button>
                       ) : (
                         <>
                           <button
                             type="button"
                             onClick={cancelEditingSummary}
-                            className="px-3 py-1.5 text-xs rounded-md bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] cursor-pointer"
+                            className="px-3 py-2 md:py-1.5 text-xs rounded-md bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] cursor-pointer"
                           >
-                            取消
+                            {t.chat.cancel}
                           </button>
                           <button
                             type="button"
                             onClick={saveEditedSummary}
-                            className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer"
+                            className="flex items-center gap-1 px-3 py-2 md:py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>儲存修訂</span>
+                            <span>{m2.saveRevisionBtn}</span>
                           </button>
                         </>
                       )}
@@ -908,7 +940,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                   {/* Included Sources List */}
                   <div className="pt-3 border-t border-[#1E1F1C]/8 dark:border-white/10">
                     <div className="text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] mb-2">
-                      本次依據的來源（點擊可檢視當時擷取的原文內容）：
+                      {m2.includedSourcesLabel}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {renderedSummary.sourceSnapshots.map((snap) => (
@@ -918,7 +950,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                           onClick={() =>
                             setInspectedCitation({ snapshot: snap, quote: '' })
                           }
-                          className="text-[11px] px-2.5 py-1 rounded-md bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:border-[#2F5E4E] transition-colors cursor-pointer truncate max-w-[240px]"
+                          className="text-[11px] px-2.5 py-1 rounded-md bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:border-[#2F5E4E] transition-colors cursor-pointer max-w-full min-w-0 text-left whitespace-normal wrap-anywhere"
                         >
                           {snap.title}
                         </button>
@@ -929,19 +961,19 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
 
                 {/* Structured Summary Sections */}
                 <div className="space-y-4">
-                  {SUMMARY_SECTION_META.map((meta) => {
+                  {sectionMeta.map((meta) => {
                     const statements = renderedSummary.sections[meta.key] ?? [];
                     return (
                       <section
                         key={meta.key}
-                        className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 space-y-3"
+                        className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 space-y-3 min-w-0"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                          <div className="min-w-0 flex-1">
+                            <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
                               {meta.title}
                             </h4>
-                            <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                            <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] wrap-anywhere">
                               {meta.description}
                             </p>
                           </div>
@@ -953,20 +985,20 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                               className="flex items-center gap-1 text-xs text-[#2F5E4E] dark:text-[#78C4A8] hover:underline cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
-                              <span>新增條目</span>
+                              <span>{m2.addStatementBtn}</span>
                             </button>
                           )}
                         </div>
 
                         {statements.length === 0 ? (
                           <p className="text-xs text-[#8A8780] italic">
-                            目前來源中沒有足以支持此項目的內容，或尚未確定。
+                            {m2.noSupportingContent}
                           </p>
                         ) : (
                           <div className="space-y-2.5">
                             {statements.map((stmt) => {
                               const epStyle =
-                                EPISTEMIC_LABELS[stmt.epistemicType];
+                                EPISTEMIC_STYLES[stmt.epistemicType];
                               return (
                                 <div
                                   key={stmt.id}
@@ -982,22 +1014,24 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                                               .value as SummaryEpistemicType,
                                           })
                                         }
-                                        aria-label="標記類型"
+                                        aria-label={m2.epistemicAria}
                                         className="text-[11px] font-medium bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 rounded px-2 py-0.5 text-[#1E1F1C] dark:text-[#ECEAE4]"
                                       >
-                                        <option value="fact">來源事實依據</option>
+                                        <option value="fact">
+                                          {m2.epistemicLabels.fact}
+                                        </option>
                                         <option value="ai_interpretation">
-                                          AI 推論與解讀
+                                          {m2.epistemicLabels.ai_interpretation}
                                         </option>
                                         <option value="unknown">
-                                          資料不足／尚未確定
+                                          {m2.epistemicLabels.unknown}
                                         </option>
                                       </select>
                                     ) : (
                                       <span
                                         className={`text-[11px] font-medium ${epStyle.textClass}`}
                                       >
-                                        {epStyle.label}
+                                        {m2.epistemicLabels[stmt.epistemicType]}
                                       </span>
                                     )}
 
@@ -1007,7 +1041,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                                         onClick={() =>
                                           removeDraftStatement(meta.key, stmt.id)
                                         }
-                                        aria-label="移除此條目"
+                                        aria-label={m2.removeStatementAria}
                                         className="p-1 text-[#8A8780] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
                                       >
                                         <Trash2 className="w-3.5 h-3.5" />
@@ -1024,20 +1058,20 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                                           text: e.target.value,
                                         })
                                       }
-                                      placeholder="輸入摘要條目內容⋯"
-                                      className="w-full text-[13px] leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 rounded p-2 focus:outline-none focus:border-[#2F5E4E]"
+                                      placeholder={m2.statementPlaceholder}
+                                      className="w-full min-w-0 text-[13px] leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 rounded p-2 focus:outline-none focus:border-[#2F5E4E]"
                                     />
                                   ) : (
-                                    <p className="text-[13.5px] leading-relaxed text-[#2D2E2A] dark:text-[#ECEAE4] whitespace-pre-wrap">
+                                    <p className="text-[13.5px] leading-relaxed text-[#2D2E2A] dark:text-[#ECEAE4] whitespace-pre-wrap wrap-anywhere">
                                       {stmt.text}
                                     </p>
                                   )}
 
                                   {/* Clickable Source Citations */}
                                   {stmt.citations.length > 0 && (
-                                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    <div className="flex flex-wrap items-center gap-2 pt-1 min-w-0">
                                       <span className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
-                                        參考來源：
+                                        {m2.citationsLabel}
                                       </span>
                                       {stmt.citations.map((cit, cIdx) => {
                                         const snap =
@@ -1056,7 +1090,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                                                 cit.quote
                                               )
                                             }
-                                            className="text-[11px] font-medium text-[#2F5E4E] dark:text-[#78C4A8] hover:underline bg-white dark:bg-[#232421] border border-[#2F5E4E]/20 dark:border-[#78C4A8]/20 px-2 py-0.5 rounded cursor-pointer truncate max-w-[260px]"
+                                            className="text-[11px] font-medium text-[#2F5E4E] dark:text-[#78C4A8] hover:underline bg-white dark:bg-[#232421] border border-[#2F5E4E]/20 dark:border-[#78C4A8]/20 px-2 py-1 rounded cursor-pointer max-w-full min-w-0 text-left whitespace-normal wrap-anywhere"
                                           >
                                             [{cIdx + 1}] {snap.title}
                                           </button>
@@ -1086,19 +1120,19 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
           onClick={() => setInspectedCitation(null)}
         >
           <div
-            className="w-full max-w-lg h-full bg-[#FAF9F5] dark:bg-[#1C1D1B] border-l border-[#1E1F1C]/12 dark:border-white/12 shadow-xl flex flex-col"
+            className="w-full max-w-full sm:max-w-lg h-full bg-[#FAF9F5] dark:bg-[#1C1D1B] border-l border-[#1E1F1C]/12 dark:border-white/12 shadow-xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-[#1E1F1C]/10 dark:border-white/10 flex items-start justify-between gap-3 shrink-0">
-              <div className="min-w-0">
+            <div className="px-4 sm:px-5 py-4 border-b border-[#1E1F1C]/10 dark:border-white/10 flex items-start justify-between gap-3 shrink-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-[11px] text-[#2F5E4E] dark:text-[#78C4A8] font-medium">
-                  來源原文檢視
+                  {m2.drawerTitle}
                 </div>
-                <h4 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] truncate mt-0.5">
+                <h4 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere mt-0.5">
                   {inspectedCitation.snapshot.title}
                 </h4>
                 {inspectedCitation.snapshot.subtitle && (
-                  <div className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
+                  <div className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5 wrap-anywhere">
                     {inspectedCitation.snapshot.subtitle}
                   </div>
                 )}
@@ -1106,30 +1140,32 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
               <button
                 type="button"
                 onClick={() => setInspectedCitation(null)}
-                aria-label="關閉來源檢視"
-                className="p-1.5 text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                aria-label={m2.closeDrawerAria}
+                className="p-2 text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
               {inspectedCitation.quote && (
                 <div className="rounded-lg bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/25 p-3.5 space-y-1">
                   <div className="text-[11px] font-medium text-[#2F5E4E] dark:text-[#88C7B0]">
-                    AI 引述的相關片段
+                    {m2.quotedExcerptLabel}
                   </div>
-                  <p className="text-xs leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] whitespace-pre-wrap">
-                    「{inspectedCitation.quote}」
+                  <p className="text-xs leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] whitespace-pre-wrap wrap-anywhere">
+                    {language === 'en'
+                      ? `"${inspectedCitation.quote}"`
+                      : `「${inspectedCitation.quote}」`}
                   </p>
                 </div>
               )}
 
               <div className="space-y-1.5">
                 <div className="text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93]">
-                  完整來源內容快照（唯讀，未改動原始檔案）
+                  {m2.snapshotContentLabel}
                 </div>
-                <div className="rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 text-[13px] leading-relaxed text-[#2D2E2A] dark:text-[#ECEAE4] whitespace-pre-wrap">
+                <div className="rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 text-[13px] leading-relaxed text-[#2D2E2A] dark:text-[#ECEAE4] whitespace-pre-wrap wrap-anywhere">
                   {inspectedCitation.snapshot.excerptText}
                 </div>
               </div>

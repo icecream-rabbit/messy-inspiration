@@ -1,0 +1,849 @@
+# Creative Canvas — Enhancement and Usability Improvements
+
+## Project Context
+
+Creative Canvas is an existing, independent, top-level workspace within Messy Inspiration.
+
+It is designed as a combination of:
+
+- Infinite Creative Journal
+- Digital Scrapbook
+- Moodboard
+- Visual Planning Workspace
+- Free Drawing Canvas
+
+It is inspired by tools such as Miro and Excalidraw, but it should not become a conventional diagramming or project-management application.
+
+Its core philosophy is:
+
+**Users should be able to put their ideas together visually without having to organise their thoughts first.**
+
+Creative Canvas already includes:
+
+- Multi-canvas management.
+- Infinite pan and zoom.
+- Pinch-to-zoom.
+- Seven canvas backgrounds.
+- Freehand drawing and eraser.
+- Sticky notes.
+- Text.
+- Shapes.
+- Frames.
+- Bindable connectors.
+- Image and file insertion.
+- Linked Material and independent copy imports from Messy Space.
+- Mobile touch dock.
+- Editable JSON export.
+- PNG, JPEG, WebP, SVG and PDF visual exports.
+
+I want to improve the existing implementation.
+
+**IMPORTANT: This is an enhancement task, not a rebuild.**
+
+Do not replace the existing Creative Canvas or redesign it from scratch.
+
+---
+
+# 1. First: Inspect the Existing Implementation
+
+Before changing anything:
+
+1. Inspect the current Creative Canvas components and architecture.
+2. Check the existing canvas object data model.
+3. Inspect how drawings, images, text, sticky notes, shapes, frames and connectors are stored.
+4. Inspect the current IndexedDB integration.
+5. Check the existing undo/redo implementation, if present.
+6. Check existing image and file handling.
+7. Inspect the current JSON import/export structure.
+8. Check the existing responsive layouts.
+
+Identify which requested improvements already exist and which are missing.
+
+Do not create duplicate features.
+
+Reuse existing components and data structures wherever possible.
+
+Do not reset IndexedDB, delete existing data, or replace the current storage system with a new empty database.
+
+---
+
+# 2. Core Object Management
+
+Improve object selection and manipulation.
+
+Support:
+
+- Single selection.
+- Multi-selection.
+- Shift-click selection where appropriate.
+- Selection by dragging a selection rectangle.
+- Move selected objects together.
+- Resize selected objects.
+- Duplicate selected objects.
+- Delete selected objects.
+- Copy and paste.
+- Group and Ungroup.
+- Lock and Unlock objects.
+
+### Group and Ungroup
+
+Users should be able to combine multiple objects into a group.
+
+For example, a user may group:
+
+- One image.
+- Three sticky notes.
+- A text box.
+- Several decorative shapes.
+
+Moving the group should move all its members together while preserving their relative positions.
+
+Users should also be able to ungroup the objects later.
+
+### Lock Objects
+
+Allow users to lock individual objects or groups.
+
+Locked objects should not accidentally move, resize, rotate or change during ordinary canvas interaction.
+
+Users must be able to unlock them whenever needed.
+
+### Important
+
+Do not introduce forced alignment or automatic rearrangement.
+
+Objects must remain freely positioned.
+
+---
+
+# 3. Layer Management
+
+Improve control over object layering.
+
+Provide:
+
+- Bring to Front.
+- Send to Back.
+- Bring Forward.
+- Send Backward.
+
+These controls should work with images, text, sticky notes, shapes, drawings, frames and other supported objects where appropriate.
+
+A dedicated Layers Panel may be added if it fits the existing interface.
+
+However, do not create an unnecessarily complicated professional design interface.
+
+The main objective is to make it easy to control which objects appear in front of or behind other objects.
+
+Preserve layer ordering when saving and exporting JSON.
+
+---
+
+# 4. Image and Visual Material Improvements
+
+Improve image manipulation tools.
+
+Add the following where technically feasible:
+
+### Image Editing
+
+- Crop Image.
+- Resize Image.
+- Rotate Image.
+- Flip Horizontally.
+- Flip Vertically.
+- Adjust Opacity.
+- Replace Image while preserving its existing canvas position and dimensions.
+
+### Image Shapes
+
+Consider optional image masks such as:
+
+- Rectangle.
+- Rounded Rectangle.
+- Circle.
+
+These should be optional visual treatments, not mandatory image formats.
+
+### Image Management
+
+Users should be able to:
+
+- Duplicate images.
+- Lock images.
+- Move images between layers.
+- Group images with other objects.
+- Maintain image quality during resizing.
+- Preserve the original uploaded image whenever possible.
+
+Do not destructively modify the original uploaded file when performing visual transformations.
+
+If an operation is not supported reliably, do not display a non-functional control.
+
+---
+
+# 5. Freehand Drawing Improvements
+
+Creative Canvas should support casual drawing and sketching, not only arrows and geometric diagrams.
+
+Improve the drawing experience with:
+
+- Pencil.
+- Pen.
+- Highlighter.
+- Eraser.
+- Adjustable stroke width.
+- Adjustable opacity.
+- Colour selection.
+- Undo and redo for drawing strokes.
+
+Where technically possible, support stylus pressure sensitivity through compatible browser and hardware APIs.
+
+Do not make pressure sensitivity mandatory.
+
+Drawing must remain usable with an ordinary mouse or touchscreen.
+
+Do not compromise the existing canvas performance or drawing quality.
+
+---
+
+# 6. Frames as Optional Creative Areas
+
+Improve the existing Frame feature.
+
+Allow users to:
+
+- Rename frames.
+- Resize frames.
+- Move frames.
+- Duplicate frames.
+- Change frame backgrounds.
+- Export individual frames.
+
+Frames may be used as small creative areas within a larger canvas.
+
+Examples:
+
+- Character Design.
+- Appearance References.
+- Personality Notes.
+- Relationships.
+- Worldbuilding.
+- Random Ideas.
+
+These are examples only.
+
+Users must not be forced to organise their canvas using frames.
+
+Objects should remain freely movable, including objects placed outside frames.
+
+Do not automatically force objects into frames.
+
+---
+
+# 7. Canvas Navigation and Orientation
+
+Improve navigation across large infinite canvases.
+
+Add or verify:
+
+### Fit to Content
+
+Automatically adjust the viewport to display all content on the current canvas.
+
+Calculate the boundaries of all relevant canvas objects.
+
+### Zoom to Selection
+
+Allow users to zoom into selected objects.
+
+### Minimap
+
+Consider adding a small minimap that shows the overall canvas layout and the current viewport position.
+
+The minimap should:
+
+- Remain unobtrusive.
+- Allow users to navigate to another area.
+- Reflect the current canvas content.
+- Work with large canvases without excessive performance costs.
+
+If a minimap cannot be implemented efficiently, prioritise Fit to Content and Zoom to Selection first.
+
+### Viewport Memory
+
+Preserve the user's last viewport position and zoom level for each canvas.
+
+Reopening a canvas should return users to their previous working area.
+
+---
+
+# 8. Optional Canvas Templates
+
+Consider adding an optional template selection when creating a new canvas.
+
+Suggested templates:
+
+- Blank Canvas.
+- Moodboard.
+- Creative Journal.
+- Character Board.
+- Mind Map.
+- Timeline.
+- Scrapbook.
+
+Templates should only provide an initial arrangement of objects or visual elements.
+
+Users must remain free to change, remove, move or add anything.
+
+A Blank Canvas option must always be available and should remain easy to access.
+
+Do not force users to select a template.
+
+---
+
+# 9. Colour Palette
+
+Consider adding a simple colour palette tool.
+
+Users should be able to:
+
+- Select custom colours.
+- Save frequently used colours.
+- Reuse saved colours.
+- Apply colours to sticky notes, shapes, text and drawing tools.
+
+If technically feasible, allow users to extract colours from an uploaded image.
+
+Keep this feature lightweight.
+
+Do not turn it into a complicated professional colour-management system.
+
+---
+
+# 10. Context Menus and Keyboard Shortcuts
+
+Improve interaction efficiency.
+
+### Context Menu
+
+Provide a contextual menu for selected objects.
+
+Possible actions:
+
+- Copy.
+- Duplicate.
+- Delete.
+- Lock / Unlock.
+- Group / Ungroup.
+- Bring to Front.
+- Send to Back.
+- Rename where applicable.
+
+Support right-click on desktop and an appropriate long-press interaction on touch devices.
+
+### Keyboard Shortcuts
+
+Where appropriate, support common shortcuts:
+
+- Ctrl/Cmd + Z: Undo.
+- Ctrl/Cmd + Shift + Z: Redo.
+- Ctrl/Cmd + C: Copy.
+- Ctrl/Cmd + V: Paste.
+- Ctrl/Cmd + D: Duplicate.
+- Delete / Backspace: Delete selected objects.
+- Ctrl/Cmd + A: Select all applicable objects.
+
+Do not trigger canvas shortcuts when the user is actively typing in a text field.
+
+---
+
+# 11. Canvas Management
+
+Improve the management of multiple canvases.
+
+Provide or verify:
+
+- Create Canvas.
+- Rename Canvas.
+- Duplicate Canvas.
+- Delete Canvas.
+- Archive Canvas, if supported by the existing data model.
+- Import Canvas.
+- Export Canvas.
+
+Each canvas must have a stable unique ID.
+
+Deleting or duplicating a canvas must not accidentally affect other canvases.
+
+If a canvas contains linked Messy Space materials, deleting the canvas must not delete the original Messy Space materials.
+
+---
+
+# 12. Autosave and Data Reliability
+
+This is one of the highest-priority requirements.
+
+Verify and improve the existing autosave implementation.
+
+Users should not have to manually save after every action.
+
+Provide a clear save status indicator:
+
+- Saving...
+- Saved.
+- Save Failed.
+
+Make sure changes are persisted correctly.
+
+Verify that:
+
+- Refreshing the browser does not erase canvas content.
+- Closing and reopening the application preserves canvas content.
+- Multiple canvases remain independent.
+- Drawings are preserved.
+- Images and attachments remain accessible.
+- Object positions and dimensions are preserved.
+- Layer ordering is preserved.
+- Groups and their relationships are preserved.
+- Canvas backgrounds are preserved.
+- Viewport position and zoom level are preserved.
+
+Avoid saving excessively after every tiny pointer movement.
+
+Use appropriate debouncing or batching where necessary, while ensuring users do not lose recent work.
+
+If storage fails or quota is exceeded, provide a clear warning rather than silently losing data.
+
+**Never reset IndexedDB or remove existing user data.**
+
+---
+
+# 13. Import and Export Integrity
+
+Creative Canvas already supports editable JSON and visual exports.
+
+Improve and verify the actual restoration workflow.
+
+### Editable JSON
+
+Exported JSON should preserve:
+
+- Canvas ID and metadata.
+- Canvas objects.
+- Object IDs.
+- Positions and dimensions.
+- Rotations.
+- Layer ordering.
+- Groups.
+- Text content.
+- Sticky notes.
+- Images and attachment references.
+- Drawing strokes.
+- Shapes.
+- Frames.
+- Connectors and their bindings.
+- Background settings.
+- Relevant linked material metadata.
+
+Provide a compatible import mechanism.
+
+Test exporting a canvas and importing it as a new canvas.
+
+The imported canvas should remain editable.
+
+Do not merely import the JSON as a text file.
+
+Avoid ID collisions when importing an existing canvas into an application that already contains other canvases.
+
+### Visual Export
+
+Retain the existing supported formats:
+
+- PNG.
+- JPEG.
+- WebP.
+- SVG.
+- PDF.
+
+Verify that exports are not unexpectedly cropped, distorted or missing objects.
+
+Where possible, support exporting:
+
+- Selected Objects.
+- Selected Frame.
+- Visible Area.
+- All Content.
+- Custom Area.
+
+Do not silently reduce image quality.
+
+If an export may be too large, warn the user and offer alternatives.
+
+---
+
+# 14. Responsive Design
+
+Keep Creative Canvas usable across Desktop, Tablet and Mobile.
+
+Do not simply scale down the desktop interface.
+
+### Desktop
+
+- Preserve the existing workspace layout.
+- Maintain convenient tool access.
+- Support mouse and keyboard shortcuts.
+- Keep the canvas area spacious.
+
+### Tablet
+
+- Support portrait and landscape orientations.
+- Keep touch and stylus interactions comfortable.
+- Avoid overcrowded toolbars.
+- Allow secondary tools to collapse into a More menu if necessary.
+
+### Mobile
+
+- Retain the existing mobile touch dock.
+- Keep frequently used tools accessible.
+- Support pinch-to-zoom and canvas panning.
+- Avoid accidental object movement.
+- Avoid horizontal overflow.
+- Ensure the interface does not unnecessarily cover the canvas.
+
+Do not break the current desktop layout while improving mobile and tablet usability.
+
+---
+
+# 15. Visual and Interaction Design Principles
+
+Creative Canvas must remain approachable and enjoyable.
+
+Do not make it look like professional software that requires extensive training.
+
+Maintain the existing Messy Inspiration visual identity.
+
+Prioritise:
+
+- Clear icons.
+- Simple tool names.
+- Useful tooltips.
+- Minimal visual clutter.
+- Comfortable spacing.
+- Easy-to-understand controls.
+- Consistent interaction behaviour.
+
+Do not introduce unnecessary panels or permanent toolbars.
+
+Do not force users to organise their content.
+
+A user should be able to place one image, draw a few lines, write a sentence, and leave.
+
+That is a valid use of Creative Canvas.
+
+---
+
+# 16. Implementation Priority
+
+Please implement improvements in the following order.
+
+## Priority 1 — Core Reliability and Object Management
+
+- Verify autosave and persistent storage.
+- Verify undo and redo.
+- Multi-select.
+- Group and Ungroup.
+- Lock and Unlock.
+- Layer ordering.
+- Fit to Content.
+- Zoom to Selection.
+
+## Priority 2 — Visual Editing
+
+- Image cropping.
+- Image replacement.
+- Image opacity.
+- Image rotation and flipping.
+- Improved drawing tools.
+- Improved frame controls.
+- Context menus.
+
+## Priority 3 — Navigation and Personalisation
+
+- Minimap.
+- Optional canvas templates.
+- Saved colour palettes.
+- Additional keyboard shortcuts.
+- Improved canvas management.
+
+These priorities are intended to guide implementation.
+
+Do not sacrifice data integrity or existing functionality to complete more features quickly.
+
+---
+
+# 17. Final Restrictions and Verification
+
+Before completing the task:
+
+1. Check that all existing Creative Canvas features still work.
+2. Check that existing Messy Space functionality is unaffected.
+3. Check that Chat with Buddies is unaffected.
+4. Check that AI Conversation Archive is unaffected.
+5. Check that Creative Preview is unaffected.
+6. Check that Settings and existing navigation remain functional.
+7. Check that existing user data remains intact.
+8. Check that the application still works on Desktop, Tablet and Mobile.
+
+Do not:
+
+- Rebuild the application.
+- Replace the existing Canvas implementation unnecessarily.
+- Reset IndexedDB.
+- Delete existing user data.
+- Remove existing features.
+- Introduce fake interactive controls.
+- Make AI mandatory.
+- Automatically rearrange users' canvas content.
+- Silently reduce export quality.
+
+If a feature cannot be implemented reliably, explain the limitation rather than pretending it works.
+
+At the end, provide a concise implementation report divided into:
+
+A. Successfully implemented and verified.
+
+B. Already existed and was retained.
+
+C. Not implemented, with reasons.
+
+D. Any remaining issues or risks.
+
+The goal is to make Creative Canvas more capable, reliable and enjoyable while preserving its original identity as a flexible, independent creative workspace.
+--------------------------------------------------------------------------------
+# Messy Inspiration — Mobile UX and Responsive Layout Bug Fix
+
+## 1. Objective
+
+I tested the mobile version of Messy Inspiration and discovered several usability problems.
+
+The current mobile interface is not sufficiently user-friendly.
+
+Some text does not wrap correctly, certain content appears to overflow or become difficult to read, and some conversations in AI Conversation Archive (External Imports) do not appear on mobile.
+
+I want you to investigate and fix these issues.
+
+**This is a responsive design and functional bug-fixing task, NOT a complete redesign of the application.**
+
+The goal is to make the mobile experience genuinely usable while preserving the existing desktop and tablet interfaces.
+
+---
+
+## 2. Critical Issue: Text Wrapping and Content Overflow
+
+Some text elements do not wrap naturally on mobile screens.
+
+This has been noticed particularly in:
+
+- AI Conversation Archive (External Imports).
+- Creative Preview.
+
+Inspect these pages carefully.
+
+Check all text-related components, including:
+
+- Page titles.
+- Section headings.
+- Conversation titles.
+- Conversation message content.
+- User names and assistant names.
+- Imported conversation metadata.
+- Dates and timestamps.
+- Tags and labels.
+- Buttons.
+- Navigation labels.
+- Descriptions.
+- Preview content.
+- Empty-state messages.
+- Notifications and dialogs.
+
+### Required Behaviour
+
+On mobile devices:
+
+- Text must wrap naturally within its available container.
+- Long sentences must not extend beyond the screen.
+- Long conversation titles must not break the entire layout.
+- Long URLs and unbroken strings must not cause horizontal overflow.
+- Imported conversation content must remain readable.
+- Section headings must not be clipped.
+- Buttons must not become unnecessarily wide because of long text.
+- Content must not overlap neighbouring elements.
+
+Use appropriate responsive CSS techniques where necessary, such as:
+
+- `min-width: 0`
+- `max-width: 100%`
+- `overflow-wrap: anywhere`
+- `word-break: normal`
+- `white-space: normal`
+- Flexible width and height.
+- Responsive flexbox and grid layouts.
+
+Do not apply `word-break: break-all` indiscriminately because it can make ordinary text unpleasant to read.
+
+Do not simply reduce the font size to hide layout problems.
+
+Preserve appropriate typography and readability.
+
+---
+
+## 3. Critical Issue: AI Conversation Archive Conversations Not Appearing on Mobile
+
+This is a functional issue and must be investigated separately from text wrapping.
+
+When I open AI Conversation Archive (External Imports) on mobile, some conversations do not appear correctly.
+
+Investigate why.
+
+Check:
+
+1. Whether conversation records are successfully loaded.
+2. Whether the mobile layout uses the same underlying conversation data as the desktop layout.
+3. Whether conversations are accidentally hidden by CSS.
+4. Whether a parent container has an incorrect height or overflow setting.
+5. Whether nested scrolling containers prevent conversation content from appearing.
+6. Whether mobile-specific conditional rendering hides conversation components.
+7. Whether the conversation list and conversation reading area are correctly displayed.
+8. Whether the mobile navigation or sidebar prevents users from opening conversations.
+9. Whether imported conversation messages are rendered correctly on smaller screens.
+10. Whether the problem is caused by data loading, rendering, layout, or interaction.
+
+### Expected Mobile Behaviour
+
+Users must be able to:
+
+- Open AI Conversation Archive.
+- View their imported conversation list.
+- Select a conversation.
+- Open and read the complete conversation.
+- Scroll through long conversations.
+- Return to the conversation list.
+- Search for conversations.
+- Access available conversation actions.
+
+On mobile, consider using a two-stage navigation pattern:
+
+**Stage 1: Conversation List**
+- Display the imported conversation list.
+- Allow searching and selecting a conversation.
+
+**Stage 2: Conversation Reading View**
+- Display the selected conversation.
+- Provide a clear Back button to return to the conversation list.
+- Make the conversation content use the available screen width.
+
+Do not require the conversation list and reading view to appear side by side on a narrow screen.
+
+However, preserve the existing desktop layout.
+
+### Data Integrity
+
+Do not solve this problem by replacing imported conversations with demo content.
+
+Do not delete, overwrite, or modify the original imported conversation records.
+
+Do not reset IndexedDB.
+
+The mobile interface must use the same persistent conversation data as the desktop version.
+
+---
+
+## 4. Creative Preview Mobile Layout
+
+Creative Preview also requires careful inspection.
+
+The content should remain readable on mobile devices.
+
+Check:
+
+- Main headings.
+- Section headings.
+- Paragraphs.
+- Lists.
+- Tables.
+- Quoted original text.
+- Character and worldbuilding information.
+- Images and reference materials.
+- Long content sections.
+- Buttons and editing controls.
+
+### Required Behaviour
+
+- Text should wrap naturally.
+- Long sections should not extend beyond the viewport.
+- Tables should adapt to narrow screens, using horizontal scrolling only when genuinely necessary.
+- Images should scale within their containers without becoming distorted.
+- Lists should retain their structure and indentation.
+- Content should not overlap buttons or other interface elements.
+- Editing controls should remain accessible.
+
+Creative Preview should feel like a readable document on mobile, not a desktop document squeezed into a narrow screen.
+
+Preserve the original content and its wording.
+
+Do not rewrite, summarise, translate or replace Creative Preview content as part of this task.
+
+---
+
+## 5. Mobile Navigation and Sidebar Behaviour
+
+Inspect the navigation and sidebars across the application.
+
+Check:
+
+- Main navigation.
+- Messy Space sidebar.
+- Chat with Buddies sidebar.
+- AI Conversation Archive sidebar.
+- Other feature-specific navigation panels.
+
+On mobile:
+
+- Use an appropriate drawer or collapsible navigation pattern.
+- Provide clear open and close controls.
+- Avoid permanently occupying too much screen space with sidebars.
+- Ensure that closing a sidebar does not unexpectedly navigate away from the current page.
+- Ensure that opening or closing a sidebar does not reset the current conversation or selected content.
+- Make touch targets sufficiently large.
+- Avoid relying on hover interactions.
+
+Do not confuse the different sidebars or merge their functions.
+
+Each feature must retain its existing navigation behaviour.
+
+---
+
+## 6. Chat with Buddies and AI Conversation Archive Must Remain Separate
+
+Verify that the mobile layout preserves the distinction between:
+
+**Chat with Buddies**
+- Conversations created inside Messy Inspiration.
+
+**AI Conversation Archive (External Imports)**
+- Conversations imported from external AI services.
+
+Do not merge their conversation lists.
+
+Do not mix their data.
+
+Do not change their existing storage or permission relationships.
+
+The purpose of this task is to improve mobile usability, not change the application's data architecture.
+
+---
+
+## 7. Responsive Design Across All Main Features
+
+Although the

@@ -3,16 +3,19 @@ import {
   AiConnectionProfile,
   AiFeatureRouting,
   AiSummaryRecord,
+  AppLanguage,
   AppearanceMode,
   ArchiveRecord,
   CanvasItem,
   ChatThread,
+  CreativeCanvasDoc,
   CreativePreviewData,
   ExportCategory,
   ExportFormat,
   ExportScope,
   ImportConflictStrategy,
   SerializedBlobPayload,
+  SerializedCreativeCanvasDoc,
   WorkspaceExportBundle,
 } from '../types/models';
 import {
@@ -24,6 +27,7 @@ import {
   saveArchiveRecord,
   saveCanvasItem,
   saveChatThread,
+  saveCreativeCanvas,
   saveCreativePreview,
 } from './db';
 
@@ -53,20 +57,32 @@ export interface ExportOptions {
   categories: ExportCategory[];
   format: ExportFormat;
   selectedCanvasIds?: string[];
+  selectedCreativeCanvasIds?: string[];
   selectedThreadIds?: string[];
   selectedArchiveIds?: string[];
+  language?: AppLanguage;
 }
 
 export async function exportWorkspaceData(options: ExportOptions): Promise<{
   blob: Blob;
   filename: string;
 }> {
+  const lang: AppLanguage = options.language ?? 'zh-TW';
   const data = await initializeWorkspaceStorage();
   const includeCanvas = options.categories.includes('canvas');
+  const includeCreativeCanvas = options.categories.includes('creative_canvas');
   const includeChat = options.categories.includes('chat');
   const includeArchive = options.categories.includes('archive');
   const includePreview = options.categories.includes('preview');
   const includeSettings = options.categories.includes('settings');
+
+  const filteredCreativeCanvases = !includeCreativeCanvas
+    ? []
+    : options.scope === 'single' || options.scope === 'selected'
+      ? data.creativeCanvases.filter((cc) =>
+          options.selectedCreativeCanvasIds?.includes(cc.id)
+        )
+      : data.creativeCanvases;
 
   const filteredCanvas = !includeCanvas
     ? []
@@ -90,14 +106,22 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
 
   if (options.format === 'txt') {
     const sections: string[] = [];
-    sections.push(`Messy Inspiration 匯出紀錄 (${new Date().toLocaleString('zh-TW')})`);
+    const locale = lang === 'en' ? 'en-US' : 'zh-TW';
+    sections.push(
+      lang === 'en'
+        ? `Messy Inspiration Export (${new Date().toLocaleString(locale)})`
+        : `Messy Inspiration 匯出紀錄 (${new Date().toLocaleString(locale)})`
+    );
     sections.push('====================================================');
 
     if (filteredCanvas.length > 0) {
-      sections.push('\n[Messy Space 畫布素材]');
+      sections.push(
+        lang === 'en' ? '\n[Messy Space Materials]' : '\n[Messy Space 畫布素材]'
+      );
       filteredCanvas.forEach((c) => {
+        const fallbackName = lang === 'en' ? 'Untitled' : '未命名';
         sections.push(
-          `\n- (${c.type}) ${c.title || c.fileName || '未命名'}\n  ${
+          `\n- (${c.type}) ${c.title || c.fileName || fallbackName}\n  ${
             c.content || c.textPreview || c.url || ''
           }`
         );
@@ -105,32 +129,74 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     }
 
     if (filteredThreads.length > 0) {
-      sections.push('\n\n[Chat with buddies 對話]');
+      sections.push(
+        lang === 'en' ? '\n\n[Chat with buddies]' : '\n\n[Chat with buddies 對話]'
+      );
       filteredThreads.forEach((t) => {
-        sections.push(`\n## ${t.title}${t.isArchived ? '（已封存）' : ''}`);
+        const archivedTag = t.isArchived
+          ? lang === 'en'
+            ? ' (Archived)'
+            : '（已封存）'
+          : '';
+        sections.push(`\n## ${t.title}${archivedTag}`);
         t.messages.forEach((m) => {
-          sections.push(
-            `[${m.role === 'user' ? '你' : '夥伴'}] ${m.content}`
-          );
+          const speaker =
+            m.role === 'user'
+              ? lang === 'en'
+                ? 'You'
+                : '你'
+              : lang === 'en'
+                ? 'Buddy'
+                : '夥伴';
+          sections.push(`[${speaker}] ${m.content}`);
         });
       });
     }
 
     if (filteredArchive.length > 0) {
-      sections.push('\n\n[AI 對話紀錄庫（外部導入）]');
+      sections.push(
+        lang === 'en'
+          ? '\n\n[AI Conversation Archive (External Imports)]'
+          : '\n\n[AI 對話紀錄庫（外部匯入）]'
+      );
       filteredArchive.forEach((a) => {
         sections.push(`\n## ${a.title} (${a.sourcePlatform ?? 'other'})`);
-        if (a.userNotes) sections.push(`個人備註：${a.userNotes}`);
+        if (a.userNotes) {
+          sections.push(
+            lang === 'en'
+              ? `Personal Notes: ${a.userNotes}`
+              : `個人備註：${a.userNotes}`
+          );
+        }
         a.rawMessages.forEach((m) => {
           sections.push(`[${m.speakerName || m.role}] ${m.content}`);
         });
       });
     }
 
+    if (filteredCreativeCanvases.length > 0) {
+      sections.push(
+        lang === 'en' ? '\n\n[Creative Canvas]' : '\n\n[Creative Canvas 創意畫布]'
+      );
+      filteredCreativeCanvases.forEach((cc) => {
+        sections.push(`\n## ${cc.title} (${cc.elements.length} items, ${cc.strokes.length} strokes)`);
+        cc.elements.forEach((el) => {
+          const textBody = el.text || el.title || el.fileName || '';
+          if (textBody) {
+            sections.push(`- (${el.kind}) ${textBody}`);
+          }
+        });
+      });
+    }
+
     if (includePreview) {
       sections.push('\n\n[Creative Preview]');
-      sections.push(`標題：${data.creativePreview.conceptTitle}`);
-      sections.push(`概念：${data.creativePreview.conceptSummary}`);
+      sections.push(
+        `${lang === 'en' ? 'Title: ' : '標題：'}${data.creativePreview.conceptTitle}`
+      );
+      sections.push(
+        `${lang === 'en' ? 'Summary: ' : '概念：'}${data.creativePreview.conceptSummary}`
+      );
     }
 
     return {
@@ -177,13 +243,35 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       })),
     }));
 
+    const serializedCreativeCanvases: SerializedCreativeCanvasDoc[] =
+      filteredCreativeCanvases.map((cc) => ({
+        ...cc,
+        elements: cc.elements.map(({ blob, ...elRest }) => {
+          let blobAssetKey: string | undefined;
+          if (blob && assetsFolder) {
+            const safeName = (elRest.fileName || `${elRest.id}.bin`).replace(
+              /[^\w.-]/g,
+              '_'
+            );
+            blobAssetKey = `assets/cc_${cc.id}_${elRest.id}_${safeName}`;
+            assetsFolder.file(`cc_${cc.id}_${elRest.id}_${safeName}`, blob);
+          }
+          return {
+            ...elRest,
+            hasBinaryBlob: Boolean(blob),
+            blobAssetKey,
+          };
+        }),
+      }));
+
     const bundle: WorkspaceExportBundle = {
-      exportVersion: 2,
+      exportVersion: 3,
       exportedAt: new Date().toISOString(),
       appName: 'Messy Inspiration',
       scope: options.scope,
       categories: options.categories,
       canvasItems: serializedCanvas,
+      creativeCanvases: serializedCreativeCanvases,
       chatThreads: serializedThreads,
       archiveRecords: filteredArchive,
       creativePreview: includePreview ? data.creativePreview : undefined,
@@ -257,13 +345,39 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     }))
   );
 
+  const serializedCreativeCanvases: SerializedCreativeCanvasDoc[] =
+    await Promise.all(
+      filteredCreativeCanvases.map(async (cc) => ({
+        ...cc,
+        elements: await Promise.all(
+          cc.elements.map(async ({ blob, ...elRest }) => {
+            let blobAssetKey: string | undefined;
+            if (blob) {
+              blobAssetKey = `cc_${cc.id}_${elRest.id}`;
+              blobsMap[blobAssetKey] = {
+                id: blobAssetKey,
+                mimeType: blob.type || elRest.mimeType || 'application/octet-stream',
+                base64: await blobToBase64(blob),
+              };
+            }
+            return {
+              ...elRest,
+              hasBinaryBlob: Boolean(blob),
+              blobAssetKey,
+            };
+          })
+        ),
+      }))
+    );
+
   const bundle: WorkspaceExportBundle = {
-    exportVersion: 2,
+    exportVersion: 3,
     exportedAt: new Date().toISOString(),
     appName: 'Messy Inspiration',
     scope: options.scope,
     categories: options.categories,
     canvasItems: serializedCanvas,
+    creativeCanvases: serializedCreativeCanvases,
     chatThreads: serializedThreads,
     archiveRecords: filteredArchive,
     creativePreview: includePreview ? data.creativePreview : undefined,
@@ -287,6 +401,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
 export interface ParsedBackupPackage {
   format: 'json' | 'txt' | 'zip';
   canvasItems: CanvasItem[];
+  creativeCanvases?: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
   creativePreview?: CreativePreviewData;
@@ -296,19 +411,30 @@ export interface ParsedBackupPackage {
   appearance?: AppearanceMode;
 }
 
-export async function parseBackupImportFile(file: File): Promise<ParsedBackupPackage> {
+export async function parseBackupImportFile(
+  file: File,
+  language: AppLanguage = 'zh-TW'
+): Promise<ParsedBackupPackage> {
   const lower = file.name.toLowerCase();
 
   if (lower.endsWith('.zip')) {
     const zip = await JSZip.loadAsync(file);
     const jsonFile = zip.file('backup.json');
     if (!jsonFile) {
-      throw new Error('ZIP 備份檔缺少 backup.json，無法驗證內容結構。');
+      throw new Error(
+        language === 'en'
+          ? 'ZIP backup is missing backup.json and cannot be verified.'
+          : 'ZIP 備份檔缺少 backup.json，無法驗證內容結構。'
+      );
     }
     const rawJson = await jsonFile.async('string');
     const parsed = JSON.parse(rawJson) as WorkspaceExportBundle;
     if (parsed.appName !== 'Messy Inspiration') {
-      throw new Error('檔案不是有效的 Messy Inspiration 備份格式。');
+      throw new Error(
+        language === 'en'
+          ? 'File is not a valid Messy Inspiration backup.'
+          : '檔案不是有效的 Messy Inspiration 備份格式。'
+      );
     }
 
     const canvasItems: CanvasItem[] = await Promise.all(
@@ -357,9 +483,32 @@ export async function parseBackupImportFile(file: File): Promise<ParsedBackupPac
       }))
     );
 
+    const creativeCanvases: CreativeCanvasDoc[] = await Promise.all(
+      (parsed.creativeCanvases ?? []).map(async (cc) => ({
+        ...cc,
+        elements: await Promise.all(
+          cc.elements.map(async (el) => {
+            let blob: Blob | undefined;
+            if (el.blobAssetKey) {
+              const entry = zip.file(el.blobAssetKey);
+              if (entry) {
+                const ab = await entry.async('arraybuffer');
+                blob = new Blob([ab], {
+                  type: el.mimeType || 'application/octet-stream',
+                });
+              }
+            }
+            const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = el;
+            return { ...rest, blob };
+          })
+        ),
+      }))
+    );
+
     return {
       format: 'zip',
       canvasItems,
+      creativeCanvases,
       chatThreads,
       archiveRecords: parsed.archiveRecords ?? [],
       creativePreview: parsed.creativePreview,
@@ -373,7 +522,11 @@ export async function parseBackupImportFile(file: File): Promise<ParsedBackupPac
   if (lower.endsWith('.txt')) {
     const text = await file.text();
     if (!text.trim()) {
-      throw new Error('純文字檔案為空，沒有可匯入的內容。');
+      throw new Error(
+        language === 'en'
+          ? 'Plain-text file is empty and contains nothing to import.'
+          : '純文字檔案為空，沒有可匯入的內容。'
+      );
     }
     const now = Date.now();
     const note: CanvasItem = {
@@ -404,11 +557,19 @@ export async function parseBackupImportFile(file: File): Promise<ParsedBackupPac
   try {
     parsed = JSON.parse(raw) as WorkspaceExportBundle;
   } catch {
-    throw new Error('JSON 格式無效，請確認檔案未損毀。');
+    throw new Error(
+      language === 'en'
+        ? 'Invalid JSON format. Please make sure the file is not corrupted.'
+        : 'JSON 格式無效，請確認檔案未損毀。'
+    );
   }
 
   if (!parsed || parsed.appName !== 'Messy Inspiration') {
-    throw new Error('JSON 檔案缺少 Messy Inspiration 識別欄位，無法匯入。');
+    throw new Error(
+      language === 'en'
+        ? 'JSON file is missing the Messy Inspiration identifier.'
+        : 'JSON 檔案缺少 Messy Inspiration 識別欄位，無法匯入。'
+    );
   }
 
   const blobsMap = parsed.blobs ?? {};
@@ -439,9 +600,25 @@ export async function parseBackupImportFile(file: File): Promise<ParsedBackupPac
     })),
   }));
 
+  const creativeCanvases: CreativeCanvasDoc[] = (
+    parsed.creativeCanvases ?? []
+  ).map((cc) => ({
+    ...cc,
+    elements: cc.elements.map((el) => {
+      let blob: Blob | undefined;
+      if (el.blobAssetKey && blobsMap[el.blobAssetKey]) {
+        const payload = blobsMap[el.blobAssetKey];
+        blob = base64ToBlob(payload.base64, payload.mimeType);
+      }
+      const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = el;
+      return { ...rest, blob };
+    }),
+  }));
+
   return {
     format: 'json',
     canvasItems,
+    creativeCanvases,
     chatThreads,
     archiveRecords: parsed.archiveRecords ?? [],
     creativePreview: parsed.creativePreview,
@@ -491,7 +668,6 @@ export async function applyBackupImportPackage(
       await saveCanvasItem(item);
       report.updated++;
     } else {
-      // merge: keep existing binary blob if imported omits it, update newer or fill gaps
       await saveCanvasItem({
         ...prev,
         ...item,
@@ -499,6 +675,39 @@ export async function applyBackupImportPackage(
         updatedAt: Math.max(prev.updatedAt, item.updatedAt),
       });
       report.updated++;
+    }
+  }
+
+  // 1b. Creative Canvases
+  if (pkg.creativeCanvases?.length) {
+    const existingCreativeMap = new Map(
+      existing.creativeCanvases.map((cc) => [cc.id, cc])
+    );
+    for (const cc of pkg.creativeCanvases) {
+      const prev = existingCreativeMap.get(cc.id);
+      if (!prev) {
+        await saveCreativeCanvas(cc);
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace') {
+        await saveCreativeCanvas(cc);
+        report.updated++;
+      } else if (cc.updatedAt > prev.updatedAt) {
+        const prevBlobs = new Map(
+          prev.elements.filter((el) => el.blob).map((el) => [el.id, el.blob])
+        );
+        await saveCreativeCanvas({
+          ...cc,
+          elements: cc.elements.map((el) => ({
+            ...el,
+            blob: el.blob ?? prevBlobs.get(el.id),
+          })),
+        });
+        report.updated++;
+      } else {
+        report.skipped++;
+      }
     }
   }
 

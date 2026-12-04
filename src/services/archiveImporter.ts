@@ -1,16 +1,19 @@
 import {
+  AppLanguage,
   ArchiveMessage,
   ArchiveRecord,
   ExternalAiPlatform,
 } from '../types/models';
+import { getTranslations } from '../i18n/I18nContext';
 
-export const EXTERNAL_PLATFORM_LABELS: Record<ExternalAiPlatform, string> = {
-  chatgpt: 'ChatGPT',
-  claude: 'Claude',
-  gemini: 'Gemini',
-  perplexity: 'Perplexity',
-  other: '其他 AI 平台',
-};
+export function getExternalPlatformLabels(
+  language: AppLanguage = 'zh-TW'
+): Record<ExternalAiPlatform, string> {
+  return getTranslations(language).archive.platforms;
+}
+
+export const EXTERNAL_PLATFORM_LABELS: Record<ExternalAiPlatform, string> =
+  getExternalPlatformLabels('zh-TW');
 
 interface ParsedImportResult {
   records: ArchiveRecord[];
@@ -78,11 +81,13 @@ function extractTextFromContent(content: unknown): string {
 
 function parseChatGptConversation(
   conv: Record<string, unknown>,
-  platformHint: ExternalAiPlatform
+  platformHint: ExternalAiPlatform,
+  language: AppLanguage = 'zh-TW'
 ): ArchiveRecord | null {
   const mapping = conv.mapping as Record<string, Record<string, unknown>> | undefined;
   if (!mapping || typeof mapping !== 'object') return null;
 
+  const platformLabels = getExternalPlatformLabels(language);
   const nodes = Object.values(mapping);
   const messages: ArchiveMessage[] = [];
   const baseTime = toTimestampMs(conv.create_time, Date.now());
@@ -100,7 +105,12 @@ function parseChatGptConversation(
     messages.push({
       id: typeof msg.id === 'string' ? msg.id : makeMessageId(idx),
       role,
-      speakerName: role === 'user' ? '使用者' : EXTERNAL_PLATFORM_LABELS[platformHint],
+      speakerName:
+        role === 'user'
+          ? language === 'en'
+            ? 'User'
+            : '使用者'
+          : platformLabels[platformHint],
       content: text,
       timestamp: toTimestampMs(msg.create_time, baseTime + idx * 1000),
     });
@@ -113,7 +123,9 @@ function parseChatGptConversation(
   const title =
     typeof conv.title === 'string' && conv.title.trim()
       ? conv.title.trim()
-      : '匯入的 ChatGPT 對話';
+      : language === 'en'
+        ? 'Imported ChatGPT Conversation'
+        : '匯入的 ChatGPT 對話';
 
   return {
     id: makeRecordId(typeof conv.id === 'string' ? conv.id : undefined),
@@ -124,11 +136,13 @@ function parseChatGptConversation(
     importedAt: now,
     sourcePlatform: platformHint === 'other' ? 'chatgpt' : platformHint,
     originalFormat: 'json',
+    origin: 'imported',
     isStarred: false,
     isArchived: false,
     providerMeta: {
       category: 'commercial_api',
-      providerName: EXTERNAL_PLATFORM_LABELS[platformHint === 'other' ? 'chatgpt' : platformHint],
+      providerName:
+        platformLabels[platformHint === 'other' ? 'chatgpt' : platformHint],
       modelLabel:
         typeof conv.default_model_slug === 'string'
           ? conv.default_model_slug
@@ -146,10 +160,11 @@ function parseChatGptConversation(
 function parseGenericJsonConversation(
   obj: Record<string, unknown>,
   fallbackTitle: string,
-  platform: ExternalAiPlatform
+  platform: ExternalAiPlatform,
+  language: AppLanguage = 'zh-TW'
 ): ArchiveRecord | null {
   if (obj.mapping && typeof obj.mapping === 'object') {
-    return parseChatGptConversation(obj, platform);
+    return parseChatGptConversation(obj, platform, language);
   }
 
   const rawList =
@@ -162,6 +177,7 @@ function parseGenericJsonConversation(
 
   if (!rawList) return null;
 
+  const platformLabels = getExternalPlatformLabels(language);
   const baseTime = toTimestampMs(
     obj.created_at ?? obj.createdAt ?? obj.create_time,
     Date.now()
@@ -185,8 +201,10 @@ function parseGenericJsonConversation(
         typeof item.speakerName === 'string'
           ? item.speakerName
           : role === 'user'
-            ? '使用者'
-            : EXTERNAL_PLATFORM_LABELS[platform],
+            ? language === 'en'
+              ? 'User'
+              : '使用者'
+            : platformLabels[platform],
       content: text,
       timestamp: toTimestampMs(
         item.created_at ?? item.timestamp ?? item.createdAt,
@@ -204,7 +222,13 @@ function parseGenericJsonConversation(
 
   const now = Date.now();
   return {
-    id: makeRecordId(typeof obj.uuid === 'string' ? obj.uuid : typeof obj.id === 'string' ? obj.id : undefined),
+    id: makeRecordId(
+      typeof obj.uuid === 'string'
+        ? obj.uuid
+        : typeof obj.id === 'string'
+          ? obj.id
+          : undefined
+    ),
     schemaVersion: 2,
     title,
     createdAt: baseTime,
@@ -212,15 +236,16 @@ function parseGenericJsonConversation(
     importedAt: now,
     sourcePlatform: platform,
     originalFormat: 'json',
+    origin: 'imported',
     isStarred: false,
     isArchived: false,
     providerMeta: {
       category: 'commercial_api',
-      providerName: EXTERNAL_PLATFORM_LABELS[platform],
+      providerName: platformLabels[platform],
       modelLabel:
         typeof obj.model === 'string'
           ? obj.model
-          : `${EXTERNAL_PLATFORM_LABELS[platform]} Export`,
+          : `${platformLabels[platform]} Export`,
     },
     rawMessages: messages,
     readPermissions: {},
@@ -234,15 +259,17 @@ function parseGenericJsonConversation(
 export function parsePlainTextTranscript(
   rawText: string,
   title: string,
-  platform: ExternalAiPlatform
+  platform: ExternalAiPlatform,
+  language: AppLanguage = 'zh-TW'
 ): ArchiveRecord {
+  const platformLabels = getExternalPlatformLabels(language);
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
   const speakerRegex =
     /^(User|Human|You|Me|使用者|你|Assistant|AI|ChatGPT|Claude|Gemini|Perplexity|Model|模型|助手)\s*[:：]\s*(.*)$/i;
 
   const messages: ArchiveMessage[] = [];
   let currentRole: 'user' | 'assistant' = 'user';
-  let currentSpeaker = '使用者';
+  let currentSpeaker = language === 'en' ? 'User' : '使用者';
   let buffer: string[] = [];
   const baseTime = Date.now();
 
@@ -283,7 +310,7 @@ export function parsePlainTextTranscript(
     messages.push({
       id: makeMessageId(0),
       role: 'assistant',
-      speakerName: EXTERNAL_PLATFORM_LABELS[platform],
+      speakerName: platformLabels[platform],
       content: rawText.trim(),
       timestamp: baseTime,
     });
@@ -293,17 +320,22 @@ export function parsePlainTextTranscript(
   return {
     id: makeRecordId(),
     schemaVersion: 2,
-    title: title.trim() || `匯入的 ${EXTERNAL_PLATFORM_LABELS[platform]} 文字紀錄`,
+    title:
+      title.trim() ||
+      (language === 'en'
+        ? `Imported ${platformLabels[platform]} Transcript`
+        : `匯入的 ${platformLabels[platform]} 文字紀錄`),
     createdAt: now,
     updatedAt: now,
     importedAt: now,
     sourcePlatform: platform,
     originalFormat: 'txt',
+    origin: 'imported',
     isStarred: false,
     isArchived: false,
     providerMeta: {
       category: 'commercial_api',
-      providerName: EXTERNAL_PLATFORM_LABELS[platform],
+      providerName: platformLabels[platform],
       modelLabel: 'TXT Transcript Import',
     },
     rawMessages: messages,
@@ -317,13 +349,20 @@ export function parsePlainTextTranscript(
 
 export async function parseExternalAiImportFile(
   file: File,
-  platform: ExternalAiPlatform
+  platform: ExternalAiPlatform,
+  language: AppLanguage = 'zh-TW'
 ): Promise<ParsedImportResult> {
   const text = await file.text();
-  const baseTitle = file.name.replace(/\.(json|txt|md)$/i, '') || '匯入對話';
+  const baseTitle =
+    file.name.replace(/\.(json|txt|md)$/i, '') ||
+    (language === 'en' ? 'Imported Conversation' : '匯入對話');
   const warnings: string[] = [];
 
-  if (/\.json$/i.test(file.name) || text.trim().startsWith('{') || text.trim().startsWith('[')) {
+  if (
+    /\.json$/i.test(file.name) ||
+    text.trim().startsWith('{') ||
+    text.trim().startsWith('[')
+  ) {
     try {
       const parsed = JSON.parse(text) as unknown;
       const records: ArchiveRecord[] = [];
@@ -334,7 +373,8 @@ export async function parseExternalAiImportFile(
             const rec = parseGenericJsonConversation(
               item as Record<string, unknown>,
               `${baseTitle} #${idx + 1}`,
-              platform
+              platform,
+              language
             );
             if (rec) records.push(rec);
           }
@@ -347,13 +387,19 @@ export async function parseExternalAiImportFile(
               const rec = parseGenericJsonConversation(
                 item as Record<string, unknown>,
                 `${baseTitle} #${idx + 1}`,
-                platform
+                platform,
+                language
               );
               if (rec) records.push(rec);
             }
           });
         } else {
-          const rec = parseGenericJsonConversation(obj, baseTitle, platform);
+          const rec = parseGenericJsonConversation(
+            obj,
+            baseTitle,
+            platform,
+            language
+          );
           if (rec) records.push(rec);
         }
       }
@@ -362,14 +408,22 @@ export async function parseExternalAiImportFile(
         return { records, warnings };
       }
 
-      warnings.push('JSON 結構未包含標準對話陣列，已改用純文字片段解析保存。');
+      warnings.push(
+        language === 'en'
+          ? 'JSON did not contain a standard conversation array; saved as plain-text transcript.'
+          : 'JSON 結構未包含標準對話陣列，已改用純文字片段解析保存。'
+      );
     } catch {
-      warnings.push('JSON 解析失敗，已改用純文字逐行解析保存。');
+      warnings.push(
+        language === 'en'
+          ? 'JSON parse failed; saved using plain-text transcript parser.'
+          : 'JSON 解析失敗，已改用純文字逐行解析保存。'
+      );
     }
   }
 
   return {
-    records: [parsePlainTextTranscript(text, baseTitle, platform)],
+    records: [parsePlainTextTranscript(text, baseTitle, platform, language)],
     warnings,
   };
 }

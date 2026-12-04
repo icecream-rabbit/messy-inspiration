@@ -10,25 +10,32 @@ import {
   LayoutGrid,
   Link2,
   MessageSquare,
+  PenTool,
   Plus,
   Search,
   Settings,
   StickyNote,
   X,
 } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 import {
   CanvasItemType,
   NavigationView,
   RecentActivityItem,
   SearchHit,
+  SyncState,
 } from '../../types/models';
 import { formatRelativeOrDate } from '../../utils/formatters';
+import { PWAInstallButton } from './PWAInstallButton';
+import { SyncStatusBadge } from './SyncStatusBadge';
 
 interface LeftSidebarProps {
   activeView: NavigationView;
   onSelectView: (view: NavigationView) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   searchResults: SearchHit[];
@@ -36,26 +43,19 @@ interface LeftSidebarProps {
   recentItems: RecentActivityItem[];
   onSelectRecentItem: (item: RecentActivityItem) => void;
   onQuickCreateInspiration: (type: CanvasItemType) => void;
+  syncState: SyncState;
+  syncPendingCount: number;
+  syncConflictCount: number;
+  onOpenSyncSettings: () => void;
 }
-
-const NAV_ITEMS: Array<{
-  id: NavigationView;
-  label: string;
-  sublabel?: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { id: 'messy_space', label: 'Messy Space', icon: LayoutGrid },
-  { id: 'chat', label: 'Chat with buddies', sublabel: '與夥伴聊天', icon: MessageSquare },
-  { id: 'archive', label: 'AI 對話紀錄庫', icon: Archive },
-  { id: 'preview', label: 'Creative Preview', icon: BookOpen },
-  { id: 'settings', label: '設定', icon: Settings },
-];
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   activeView,
   onSelectView,
   collapsed,
   onToggleCollapse,
+  mobileOpen,
+  onCloseMobile,
   searchQuery,
   onSearchChange,
   searchResults,
@@ -63,283 +63,363 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   recentItems,
   onSelectRecentItem,
   onQuickCreateInspiration,
+  syncState,
+  syncPendingCount,
+  syncConflictCount,
+  onOpenSyncSettings,
 }) => {
+  const { language, t } = useI18n();
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+
+  const navItems: Array<{
+    id: NavigationView;
+    label: string;
+    sublabel?: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'messy_space', label: t.nav.messySpace, icon: LayoutGrid },
+    { id: 'creative_canvas', label: t.nav.creativeCanvas, icon: PenTool },
+    {
+      id: 'chat',
+      label: t.nav.chatWithBuddies,
+      sublabel: t.nav.chatWithBuddiesSub,
+      icon: MessageSquare,
+    },
+    { id: 'archive', label: t.nav.archive, icon: Archive },
+    { id: 'preview', label: t.nav.creativePreview, icon: BookOpen },
+    { id: 'settings', label: t.nav.settings, icon: Settings },
+  ];
+
+  // Inside the mobile drawer we always render the expanded navigation layout
+  const isCompactDesktop = collapsed && !mobileOpen;
 
   const handleQuickAdd = (type: CanvasItemType) => {
     setQuickMenuOpen(false);
     onQuickCreateInspiration(type);
+    onCloseMobile();
   };
 
   return (
-    <aside
-      aria-label="主導覽列"
-      className={`relative flex flex-col shrink-0 bg-[#EFECE5] dark:bg-[#191A18] border-r border-[#1E1F1C]/10 dark:border-white/10 transition-all duration-200 select-none ${
-        collapsed ? 'w-[68px]' : 'w-[264px]'
-      }`}
-    >
-      {/* Top Brand Header + Collapse Toggle */}
-      <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-3 border-b border-[#1E1F1C]/8 dark:border-white/10">
-        {!collapsed ? (
-          <div className="min-w-0">
-            <h1 className="text-[15px] font-bold tracking-tight text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
-              Messy Inspiration
-            </h1>
-            <p className="text-[11px] text-[#66645E] dark:text-[#9D9A93] truncate mt-0.5">
-              你的想像力，不需要先整理好。
-            </p>
-          </div>
-        ) : (
-          <div
-            className="w-8 h-8 rounded-lg bg-[#2F5E4E] text-white flex items-center justify-center font-bold text-sm mx-auto"
-            title="Messy Inspiration — 你的想像力，不需要先整理好。"
-          >
-            M
-          </div>
-        )}
-
-        {!collapsed && (
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            title="收合導覽列"
-            aria-label="收合導覽列"
-            className="p-1.5 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-
-      {collapsed && (
-        <div className="flex justify-center py-2 border-b border-[#1E1F1C]/8 dark:border-white/10">
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            title="展開導覽列"
-            aria-label="展開導覽列"
-            className="p-2 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
+    <>
+      {mobileOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
       )}
 
-      {/* Primary Action: Add Inspiration */}
-      <div className="px-3 pt-3 pb-2 relative">
-        <button
-          type="button"
-          onClick={() => {
-            if (collapsed) {
-              onQuickCreateInspiration('note');
-            } else {
-              setQuickMenuOpen((prev) => !prev);
-            }
-          }}
-          title="新增靈感"
-          className={`w-full flex items-center justify-center gap-2 rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white font-medium text-sm transition-colors cursor-pointer ${
-            collapsed ? 'h-10 px-0' : 'py-2 px-3'
-          }`}
-        >
-          <Plus className="w-4 h-4 shrink-0" />
-          {!collapsed && <span className="whitespace-nowrap">新增靈感</span>}
-        </button>
+      <aside
+        aria-label={t.nav.mainNavAria}
+        className={`${
+          mobileOpen
+            ? 'fixed inset-y-0 left-0 z-50 w-[85vw] max-w-[300px] flex shadow-xl'
+            : 'hidden md:flex'
+        } ${
+          isCompactDesktop ? 'md:w-[68px]' : 'md:w-[264px]'
+        } md:static md:z-auto md:shadow-none relative flex-col shrink-0 bg-[#EFECE5] dark:bg-[#191A18] border-r border-[#1E1F1C]/10 dark:border-white/10 transition-all duration-200 select-none`}
+      >
+        {/* Top Brand Header + Collapse / Close Controls */}
+        <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-3 border-b border-[#1E1F1C]/8 dark:border-white/10">
+          {!isCompactDesktop ? (
+            <div className="min-w-0">
+              <h1 className="text-[15px] font-bold tracking-tight text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                {t.app.name}
+              </h1>
+              <p className="text-[11px] text-[#66645E] dark:text-[#9D9A93] truncate mt-0.5">
+                {t.app.tagline}
+              </p>
+            </div>
+          ) : (
+            <div
+              className="w-8 h-8 rounded-lg bg-[#2F5E4E] text-white flex items-center justify-center font-bold text-sm mx-auto"
+              title={`${t.app.name} — ${t.app.tagline}`}
+            >
+              M
+            </div>
+          )}
 
-        {quickMenuOpen && !collapsed && (
-          <div className="absolute left-3 right-3 top-[54px] z-30 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 shadow-lg py-1.5 text-sm">
+          {mobileOpen && (
             <button
               type="button"
-              onClick={() => handleQuickAdd('note')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
+              onClick={onCloseMobile}
+              title={t.nav.closeNavDrawer}
+              aria-label={t.nav.closeNavDrawer}
+              className="md:hidden p-1.5 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
             >
-              <StickyNote className="w-4 h-4 text-[#8C6D3F]" />
-              <span>新增文字便條</span>
+              <X className="w-4 h-4" />
             </button>
+          )}
+
+          {!isCompactDesktop && (
             <button
               type="button"
-              onClick={() => handleQuickAdd('long_note')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
+              onClick={onToggleCollapse}
+              title={t.nav.collapseSidebar}
+              aria-label={t.nav.collapseSidebar}
+              className="hidden md:flex p-1.5 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
             >
-              <FileText className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96]" />
-              <span>新增長篇筆記</span>
+              <ChevronLeft className="w-4 h-4" />
             </button>
+          )}
+        </div>
+
+        {isCompactDesktop && (
+          <div className="hidden md:flex justify-center py-2 border-b border-[#1E1F1C]/8 dark:border-white/10">
             <button
               type="button"
-              onClick={() => handleQuickAdd('image')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
+              onClick={onToggleCollapse}
+              title={t.nav.expandSidebar}
+              aria-label={t.nav.expandSidebar}
+              className="p-2 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
             >
-              <ImageIcon className="w-4 h-4 text-[#4C6473] dark:text-[#7DA4B8]" />
-              <span>上傳圖片素材</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickAdd('document')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
-            >
-              <FileText className="w-4 h-4 text-[#6B5B53] dark:text-[#A8948A]" />
-              <span>上傳參考文件</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickAdd('url')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
-            >
-              <Link2 className="w-4 h-4 text-[#5D5B55] dark:text-[#A8A49B]" />
-              <span>加入網址連結</span>
+              <ChevronRight className="w-4 h-4" />
             </button>
           </div>
         )}
-      </div>
 
-      {/* Search Input */}
-      {!collapsed ? (
-        <div className="px-3 pb-2 relative">
-          <div className="relative flex items-center">
-            <Search className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] absolute left-2.5 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="搜尋靈感、對話或預覽⋯"
-              aria-label="搜尋靈感、對話或預覽"
-              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md bg-white/80 dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] placeholder:text-[#8A8780] focus:outline-none focus:border-[#2F5E4E] focus:bg-white dark:focus:bg-[#2A2C29] transition-colors"
-            />
-            {searchQuery && (
+        {/* Primary Action: Add Inspiration */}
+        <div className="px-3 pt-3 pb-2 relative">
+          <button
+            type="button"
+            onClick={() => {
+              if (isCompactDesktop) {
+                onQuickCreateInspiration('note');
+              } else {
+                setQuickMenuOpen((prev) => !prev);
+              }
+            }}
+            title={t.nav.addInspiration}
+            className={`w-full flex items-center justify-center gap-2 rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white font-medium text-sm transition-colors cursor-pointer ${
+              isCompactDesktop ? 'h-10 px-0' : 'py-2 px-3'
+            }`}
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            {!isCompactDesktop && (
+              <span className="whitespace-nowrap">{t.nav.addInspiration}</span>
+            )}
+          </button>
+
+          {quickMenuOpen && !isCompactDesktop && (
+            <div className="absolute left-3 right-3 top-[54px] z-30 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 shadow-lg py-1.5 text-sm">
               <button
                 type="button"
-                onClick={() => onSearchChange('')}
-                aria-label="清除搜尋"
-                className="absolute right-2 text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                onClick={() => handleQuickAdd('note')}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <StickyNote className="w-4 h-4 text-[#8C6D3F]" />
+                <span>{t.nav.quickNote}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => handleQuickAdd('long_note')}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
+              >
+                <FileText className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96]" />
+                <span>{t.nav.quickLongNote}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickAdd('image')}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
+              >
+                <ImageIcon className="w-4 h-4 text-[#4C6473] dark:text-[#7DA4B8]" />
+                <span>{t.nav.quickImage}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickAdd('document')}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
+              >
+                <FileText className="w-4 h-4 text-[#6B5B53] dark:text-[#A8948A]" />
+                <span>{t.nav.quickDocument}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickAdd('url')}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/8 transition-colors cursor-pointer"
+              >
+                <Link2 className="w-4 h-4 text-[#5D5B55] dark:text-[#A8A49B]" />
+                <span>{t.nav.quickUrl}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Search Input */}
+        {!isCompactDesktop ? (
+          <div className="px-3 pb-2 relative">
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] absolute left-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder={t.nav.searchPlaceholder}
+                aria-label={t.nav.searchAria}
+                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md bg-white/80 dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] placeholder:text-[#8A8780] focus:outline-none focus:border-[#2F5E4E] focus:bg-white dark:focus:bg-[#2A2C29] transition-colors"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  aria-label={t.nav.clearSearchAria}
+                  className="absolute right-2 text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {searchQuery.trim().length > 0 && (
+              <div className="mt-1.5 max-h-56 overflow-y-auto rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 shadow-md divide-y divide-[#1E1F1C]/6 dark:divide-white/8">
+                {searchResults.length === 0 ? (
+                  <div className="px-3 py-3 text-xs text-[#6E6C66] dark:text-[#9D9A93]">
+                    {t.nav.noSearchMatches(searchQuery)}
+                  </div>
+                ) : (
+                  searchResults.map((hit) => (
+                    <button
+                      key={hit.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectSearchResult(hit);
+                        onCloseMobile();
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-[#F6F5F0] dark:hover:bg-white/6 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                          {hit.title}
+                        </span>
+                        <span className="text-[10px] text-[#6E6C66] dark:text-[#9D9A93] shrink-0">
+                          {hit.viewLabel}
+                        </span>
+                      </div>
+                      {hit.snippet && (
+                        <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] truncate mt-0.5">
+                          {hit.snippet}
+                        </p>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
             )}
           </div>
+        ) : (
+          <div className="px-3 pb-2 flex justify-center">
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title={t.nav.expandToSearch}
+              aria-label={t.nav.expandToSearch}
+              className="p-2 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
-          {searchQuery.trim().length > 0 && (
-            <div className="mt-1.5 max-h-56 overflow-y-auto rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 shadow-md divide-y divide-[#1E1F1C]/6 dark:divide-white/8">
-              {searchResults.length === 0 ? (
-                <div className="px-3 py-3 text-xs text-[#6E6C66] dark:text-[#9D9A93]">
-                  找不到符合「{searchQuery}」的內容
-                </div>
+        {/* Primary Navigation */}
+        <nav aria-label={t.nav.viewSwitchAria} className="px-2.5 py-2 space-y-0.5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelectView(item.id);
+                  onCloseMobile();
+                }}
+                title={item.sublabel ? `${item.label} (${item.sublabel})` : item.label}
+                className={`w-full flex items-center gap-2.5 rounded-lg text-left transition-colors cursor-pointer ${
+                  isCompactDesktop ? 'justify-center px-0 py-2.5' : 'px-3 py-2.5 md:py-2 min-h-[44px] md:min-h-0'
+                } ${
+                  isActive
+                    ? 'bg-white dark:bg-[#272926] text-[#1E1F1C] dark:text-[#ECEAE4] font-semibold shadow-xs border border-[#1E1F1C]/8 dark:border-white/10'
+                    : 'text-[#4F4D47] dark:text-[#B8B4AB] hover:bg-[#1E1F1C]/5 dark:hover:bg-white/6 hover:text-[#1E1F1C] dark:hover:text-white'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    isActive
+                      ? 'text-[#2F5E4E] dark:text-[#6BAF96]'
+                      : 'text-[#6E6C66] dark:text-[#9D9A93]'
+                  }`}
+                />
+                {!isCompactDesktop && (
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] leading-tight truncate">{item.label}</div>
+                    {item.sublabel && (
+                      <div className="text-[11px] text-[#75726B] dark:text-[#9D9A93] truncate mt-0.5">
+                        {item.sublabel}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Recently Used Section */}
+        {!isCompactDesktop && (
+          <div className="mt-2 flex-1 min-h-0 flex flex-col border-t border-[#1E1F1C]/8 dark:border-white/10 pt-3 px-3 pb-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] px-1 mb-2">
+              <Clock className="w-3.5 h-3.5" />
+              <span>{t.nav.recentlyUsed}</span>
+            </div>
+            <div className="flex-1 overflow-y-auto space-y-1 pr-0.5">
+              {recentItems.length === 0 ? (
+                <p className="text-xs text-[#8A8780] dark:text-[#78756E] px-1 py-2">
+                  {t.nav.noRecentItems}
+                </p>
               ) : (
-                searchResults.map((hit) => (
+                recentItems.map((recent) => (
                   <button
-                    key={hit.id}
+                    key={`${recent.view}_${recent.targetId}`}
                     type="button"
-                    onClick={() => onSelectSearchResult(hit)}
-                    className="w-full text-left px-3 py-2 hover:bg-[#F6F5F0] dark:hover:bg-white/6 transition-colors cursor-pointer"
+                    onClick={() => {
+                      onSelectRecentItem(recent);
+                      onCloseMobile();
+                    }}
+                    className="w-full text-left px-2 py-1.5 rounded-md hover:bg-white/75 dark:hover:bg-white/6 transition-colors group cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
-                        {hit.title}
-                      </span>
-                      <span className="text-[10px] text-[#6E6C66] dark:text-[#9D9A93] shrink-0">
-                        {hit.viewLabel}
+                    <div className="text-xs font-medium text-[#2A2B27] dark:text-[#ECEAE4] truncate group-hover:text-[#2F5E4E] dark:group-hover:text-[#78C4A8]">
+                      {recent.title || t.app.unnamedFragment}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#7A7770] dark:text-[#9D9A93] mt-0.5">
+                      <span className="truncate">{recent.subtitle}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="shrink-0 font-tabular">
+                        {formatRelativeOrDate(recent.updatedAt, language)}
                       </span>
                     </div>
-                    {hit.snippet && (
-                      <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] truncate mt-0.5">
-                        {hit.snippet}
-                      </p>
-                    )}
                   </button>
                 ))
               )}
             </div>
-          )}
-        </div>
-      ) : (
-        <div className="px-3 pb-2 flex justify-center">
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            title="展開以搜尋內容"
-            aria-label="展開以搜尋內容"
-            className="p-2 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Primary Navigation */}
-      <nav aria-label="功能切換" className="px-2.5 py-2 space-y-0.5">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeView === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectView(item.id)}
-              title={item.sublabel ? `${item.label}（${item.sublabel}）` : item.label}
-              className={`w-full flex items-center gap-2.5 rounded-lg text-left transition-colors cursor-pointer ${
-                collapsed ? 'justify-center px-0 py-2.5' : 'px-3 py-2'
-              } ${
-                isActive
-                  ? 'bg-white dark:bg-[#272926] text-[#1E1F1C] dark:text-[#ECEAE4] font-semibold shadow-xs border border-[#1E1F1C]/8 dark:border-white/10'
-                  : 'text-[#4F4D47] dark:text-[#B8B4AB] hover:bg-[#1E1F1C]/5 dark:hover:bg-white/6 hover:text-[#1E1F1C] dark:hover:text-white'
-              }`}
-            >
-              <Icon
-                className={`w-4 h-4 shrink-0 ${
-                  isActive
-                    ? 'text-[#2F5E4E] dark:text-[#6BAF96]'
-                    : 'text-[#6E6C66] dark:text-[#9D9A93]'
-                }`}
-              />
-              {!collapsed && (
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13.5px] leading-tight truncate">{item.label}</div>
-                  {item.sublabel && (
-                    <div className="text-[11px] text-[#75726B] dark:text-[#9D9A93] truncate mt-0.5">
-                      {item.sublabel}
-                    </div>
-                  )}
-                </div>
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Recently Used Section */}
-      {!collapsed && (
-        <div className="mt-2 flex-1 min-h-0 flex flex-col border-t border-[#1E1F1C]/8 dark:border-white/10 pt-3 px-3 pb-3">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] px-1 mb-2">
-            <Clock className="w-3.5 h-3.5" />
-            <span>最近使用的內容</span>
           </div>
-          <div className="flex-1 overflow-y-auto space-y-1 pr-0.5">
-            {recentItems.length === 0 ? (
-              <p className="text-xs text-[#8A8780] dark:text-[#78756E] px-1 py-2">
-                尚無近期紀錄
-              </p>
-            ) : (
-              recentItems.map((recent) => (
-                <button
-                  key={`${recent.view}_${recent.targetId}`}
-                  type="button"
-                  onClick={() => onSelectRecentItem(recent)}
-                  className="w-full text-left px-2 py-1.5 rounded-md hover:bg-white/75 dark:hover:bg-white/6 transition-colors group cursor-pointer"
-                >
-                  <div className="text-xs font-medium text-[#2A2B27] dark:text-[#ECEAE4] truncate group-hover:text-[#2F5E4E] dark:group-hover:text-[#78C4A8]">
-                    {recent.title || '未命名片段'}
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-[#7A7770] dark:text-[#9D9A93] mt-0.5">
-                    <span className="truncate">{recent.subtitle}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="shrink-0 font-tabular">
-                      {formatRelativeOrDate(recent.updatedAt)}
-                    </span>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
+        )}
+
+        {/* Quiet Sync Status & Optional PWA Install Footer */}
+        <div className="mt-auto px-2.5 py-2.5 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-1.5">
+          <SyncStatusBadge
+            state={syncState}
+            pendingCount={syncPendingCount}
+            conflictCount={syncConflictCount}
+            compact={isCompactDesktop}
+            onClick={() => {
+              onOpenSyncSettings();
+              onCloseMobile();
+            }}
+          />
+          <PWAInstallButton compact={isCompactDesktop} />
         </div>
-      )}
-    </aside>
+      </aside>
+    </>
   );
 };

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquare, PanelRightOpen } from 'lucide-react';
+import { AlertTriangle, Menu, MessageSquare, PanelRightOpen, X } from 'lucide-react';
 import {
   AiConnectionProfile,
   AiFeatureRouting,
   AiSummaryRecord,
+  AppLanguage,
   AppearanceMode,
   ArchiveRecord,
   CanvasItem,
@@ -11,11 +12,13 @@ import {
   ChatAttachment,
   ChatMessage,
   ChatThread,
+  CreativeCanvasDoc,
   CreativePreviewData,
   NavigationView,
   RecentActivityItem,
   SearchHit,
   SettingsSection,
+  StorageHealthInfo,
 } from './types/models';
 import {
   deleteAiConnectionProfile,
@@ -23,24 +26,41 @@ import {
   deleteArchiveRecord,
   deleteCanvasItem,
   deleteChatThread,
+  deleteCreativeCanvas,
+  estimateLocalStorageHealth,
+  getSyncServiceConfig,
   initializeWorkspaceStorage,
+  requestPersistentStorage,
   resetToDemoDataExplicit,
   saveAiConnectionProfile,
   saveAiFeatureRouting,
   saveAiSummary,
+  saveAppLanguage,
   saveAppearanceMode,
   saveArchiveRecord,
   saveCanvasItem,
   saveChatThread,
+  saveCreativeCanvas,
   saveCreativePreview,
+  syncDemoRecordsForLanguage,
 } from './services/db';
 import {
+  checkBuddyConnectionAvailability,
   generateBuddyResponse,
   getBuddyPermissionSummary,
-  resolveBuddyConnectionMode,
 } from './services/aiBuddyService';
+import {
+  getEffectiveSyncStatus,
+  resolveSyncConflict,
+  runSyncCycle,
+  SyncCycleResult,
+} from './services/syncEngine';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { I18nProvider, useI18n } from './i18n/I18nContext';
 import { LeftSidebar } from './components/layout/LeftSidebar';
+import { SyncStatusBadge } from './components/layout/SyncStatusBadge';
 import { MessySpace } from './components/space/MessySpace';
+import { CreativeCanvasView } from './components/canvas/CreativeCanvasView';
 import { ChatPanel } from './components/chat/ChatPanel';
 import { AiArchiveView } from './components/archive/AiArchiveView';
 import { CreativePreviewView } from './components/preview/CreativePreviewView';
@@ -58,16 +78,44 @@ function readInitialCachedTheme(): AppearanceMode {
   return 'system';
 }
 
-export default function App() {
+function readInitialCachedLanguage(): AppLanguage {
+  try {
+    const cached = localStorage.getItem('messy_inspiration_lang');
+    if (cached === 'zh-TW' || cached === 'en') {
+      return cached;
+    }
+  } catch {
+    // Ignore storage read issues
+  }
+  return 'zh-TW';
+}
+
+function readInitialRightChatOpen(): boolean {
+  if (typeof window === 'undefined') return true;
+  return window.innerWidth >= 1024;
+}
+
+interface WorkspaceShellProps {
+  onSyncLanguageFromDb: (lang: AppLanguage) => void;
+}
+
+const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
+  onSyncLanguageFromDb,
+}) => {
+  const { language, t } = useI18n();
   const [isLoading, setIsLoading] = useState(true);
   const [activeView, setActiveView] = useState<NavigationView>('messy_space');
   const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [rightChatOpen, setRightChatOpen] = useState(true);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [rightChatOpen, setRightChatOpen] = useState(readInitialRightChatOpen);
   const [appearance, setAppearance] = useState<AppearanceMode>(
     readInitialCachedTheme
   );
 
+  const isOnline = useOnlineStatus();
   const [canvasItems, setCanvasItems] = useState<CanvasItem[]>([]);
+  const [creativeCanvases, setCreativeCanvases] = useState<CreativeCanvasDoc[]>([]);
+  const [activeCreativeCanvasId, setActiveCreativeCanvasId] = useState<string>('');
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const [archiveRecords, setArchiveRecords] = useState<ArchiveRecord[]>([]);
@@ -79,12 +127,46 @@ export default function App() {
   const [defaultSettingsSection, setDefaultSettingsSection] =
     useState<SettingsSection>('appearance');
 
+  const [syncResult, setSyncResult] = useState<SyncCycleResult>(() => ({
+    state: isOnline ? 'saved_locally' : 'offline',
+    pendingCount: 0,
+    conflicts: [],
+  }));
+  const [storageHealth, setStorageHealth] = useState<StorageHealthInfo>({
+    usedBytes: 0,
+    quotaBytes: 0,
+    usageRatio: 0,
+    isLowSpace: false,
+  });
+  const [quotaErrorAlert, setQuotaErrorAlert] = useState(false);
+  const [lowSpaceDismissed, setLowSpaceDismissed] = useState(false);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedCanvasId, setHighlightedCanvasId] = useState<string | null>(null);
+  const [archiveJumpNonce, setArchiveJumpNonce] = useState(0);
   const [chatPrefill, setChatPrefill] = useState<string>('');
 
   const quickImageInputRef = useRef<HTMLInputElement>(null);
   const quickDocInputRef = useRef<HTMLInputElement>(null);
+  const syncedLangRef = useRef<AppLanguage | null>(null);
+  const latestWorkspaceRef = useRef({
+    canvasItems,
+    creativeCanvases,
+    chatThreads,
+    archiveRecords,
+    creativePreview,
+    aiConnections,
+    aiFeatureRouting,
+  });
+  latestWorkspaceRef.current = {
+    canvasItems,
+    creativeCanvases,
+    chatThreads,
+    archiveRecords,
+    creativePreview,
+    aiConnections,
+    aiFeatureRouting,
+  };
 
   // Apply Appearance Mode (Light / Dark / System Default) to document root
   useEffect(() => {
@@ -99,14 +181,72 @@ export default function App() {
     return () => media.removeEventListener('change', apply);
   }, [appearance]);
 
+  // Sync HTML lang attribute and document title with selected language
+  useEffect(() => {
+    document.documentElement.lang = language === 'en' ? 'en' : 'zh-Hant';
+    document.title = `${t.app.name} — ${t.app.tagline}`;
+  }, [language, t.app.name, t.app.tagline]);
+
+  const refreshStorageHealth = useCallback(async () => {
+    const info = await estimateLocalStorageHealth();
+    setStorageHealth(info);
+  }, []);
+
+  const refreshSyncStatus = useCallback(async () => {
+    const status = await getEffectiveSyncStatus(isOnline);
+    setSyncResult(status);
+  }, [isOnline]);
+
+  const handleTriggerSyncNow = useCallback(async () => {
+    setSyncResult((prev) => ({ ...prev, state: 'syncing' }));
+    const result = await runSyncCycle();
+    setSyncResult(result);
+    if (result.state === 'synced') {
+      const fresh = await initializeWorkspaceStorage(readInitialCachedLanguage());
+      setCanvasItems(fresh.canvasItems);
+      setCreativeCanvases(fresh.creativeCanvases);
+      setChatThreads(fresh.chatThreads);
+      setArchiveRecords(fresh.archiveRecords);
+      setCreativePreview(fresh.creativePreview);
+    }
+  }, []);
+
+  const handleResolveSyncConflict = useCallback(
+    async (
+      conflictId: string,
+      resolution: 'keep_local' | 'keep_remote' | 'keep_both'
+    ) => {
+      const remaining = await resolveSyncConflict(conflictId, resolution);
+      setSyncResult((prev) => ({ ...prev, conflicts: remaining }));
+      const fresh = await initializeWorkspaceStorage(readInitialCachedLanguage());
+      setCanvasItems(fresh.canvasItems);
+      setCreativeCanvases(fresh.creativeCanvases);
+      setChatThreads(fresh.chatThreads);
+      setArchiveRecords(fresh.archiveRecords);
+      setCreativePreview(fresh.creativePreview);
+    },
+    []
+  );
+
+  const handleRequestPersistentStorage = useCallback(async () => {
+    await requestPersistentStorage();
+    await refreshStorageHealth();
+  }, [refreshStorageHealth]);
+
   const loadWorkspace = useCallback(async () => {
     setIsLoading(true);
     try {
-      const data = await initializeWorkspaceStorage();
+      const data = await initializeWorkspaceStorage(readInitialCachedLanguage());
       setCanvasItems(data.canvasItems);
+      setCreativeCanvases(data.creativeCanvases);
+      setActiveCreativeCanvasId((prev) =>
+        data.creativeCanvases.some((cc) => cc.id === prev)
+          ? prev
+          : data.creativeCanvases[0]?.id ?? ''
+      );
       setChatThreads(data.chatThreads);
       setActiveThreadId((prev) =>
-        data.chatThreads.some((t) => t.id === prev)
+        data.chatThreads.some((th) => th.id === prev)
           ? prev
           : data.chatThreads[0]?.id ?? ''
       );
@@ -121,14 +261,137 @@ export default function App() {
       setAiConnections(data.aiConnections);
       setAiFeatureRouting(data.aiFeatureRouting);
       setAppearance(data.appearance);
+      syncedLangRef.current = data.appLanguage;
+      onSyncLanguageFromDb(data.appLanguage);
+      await refreshStorageHealth();
+      await refreshSyncStatus();
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [onSyncLanguageFromDb, refreshStorageHealth, refreshSyncStatus]);
 
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  // Listen to storage quota errors and sync queue updates
+  useEffect(() => {
+    const onQueueUpdated = () => {
+      void refreshSyncStatus();
+      void refreshStorageHealth();
+    };
+    const onQuotaError = () => {
+      setQuotaErrorAlert(true);
+      void refreshStorageHealth();
+    };
+    window.addEventListener('messy-sync-queue-updated', onQueueUpdated);
+    window.addEventListener('messy-storage-quota-error', onQuotaError);
+    return () => {
+      window.removeEventListener('messy-sync-queue-updated', onQueueUpdated);
+      window.removeEventListener('messy-storage-quota-error', onQuotaError);
+    };
+  }, [refreshSyncStatus, refreshStorageHealth]);
+
+  // Auto-sync when connectivity restores (if user configured & enabled sync endpoint)
+  useEffect(() => {
+    if (!isOnline) {
+      void refreshSyncStatus();
+      return;
+    }
+    void getSyncServiceConfig().then((cfg) => {
+      if (cfg.enabled && cfg.endpointUrl.trim() && cfg.autoSyncOnReconnect) {
+        void handleTriggerSyncNow();
+      } else {
+        void refreshSyncStatus();
+      }
+    });
+  }, [isOnline, handleTriggerSyncNow, refreshSyncStatus]);
+
+  // Re-localize unmodified demo records smoothly when user switches interface language
+  useEffect(() => {
+    if (isLoading || syncedLangRef.current === language) return;
+    let cancelled = false;
+    const targetLanguage = language;
+    const snapshot = latestWorkspaceRef.current;
+
+    void syncDemoRecordsForLanguage({
+      language: targetLanguage,
+      canvasItems: snapshot.canvasItems,
+      creativeCanvases: snapshot.creativeCanvases,
+      chatThreads: snapshot.chatThreads,
+      archiveRecords: snapshot.archiveRecords,
+      creativePreview: snapshot.creativePreview,
+      aiConnections: snapshot.aiConnections,
+      aiFeatureRouting: snapshot.aiFeatureRouting,
+    }).then((synced) => {
+      if (cancelled) return;
+      syncedLangRef.current = targetLanguage;
+
+      const canvasById = new Map(synced.canvasItems.map((it) => [it.id, it]));
+      setCanvasItems((prev) =>
+        prev
+          .map((existing) =>
+            existing.origin === 'user' || existing.origin === 'imported'
+              ? existing
+              : (canvasById.get(existing.id) ?? existing)
+          )
+          .sort((a, b) => a.zIndex - b.zIndex)
+      );
+
+      const ccById = new Map(synced.creativeCanvases.map((cc) => [cc.id, cc]));
+      setCreativeCanvases((prev) =>
+        prev
+          .map((existing) =>
+            existing.origin === 'user' || existing.origin === 'imported'
+              ? existing
+              : (ccById.get(existing.id) ?? existing)
+          )
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+      );
+
+      const threadsById = new Map(synced.chatThreads.map((th) => [th.id, th]));
+      setChatThreads((prev) =>
+        prev
+          .map((existing) =>
+            existing.origin === 'user'
+              ? existing
+              : (threadsById.get(existing.id) ?? existing)
+          )
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+      );
+
+      const archiveById = new Map(synced.archiveRecords.map((ar) => [ar.id, ar]));
+      setArchiveRecords((prev) =>
+        prev
+          .map((existing) =>
+            existing.origin === 'imported' || existing.origin === 'user'
+              ? existing
+              : (archiveById.get(existing.id) ?? existing)
+          )
+          .sort((a, b) => b.createdAt - a.createdAt)
+      );
+
+      if (synced.creativePreview) {
+        setCreativePreview((prev) =>
+          prev === snapshot.creativePreview ? synced.creativePreview : prev
+        );
+      }
+
+      const connById = new Map(synced.aiConnections.map((c) => [c.id, c]));
+      setAiConnections((prev) =>
+        prev.map((existing) =>
+          existing.origin === 'user'
+            ? existing
+            : (connById.get(existing.id) ?? existing)
+        )
+      );
+      setAiFeatureRouting(synced.aiFeatureRouting);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [language, isLoading]);
 
   const handleChangeAppearance = useCallback((mode: AppearanceMode) => {
     setAppearance(mode);
@@ -155,6 +418,34 @@ export default function App() {
     });
   }, []);
 
+  // Creative Canvas Handlers
+  const handleCreateCreativeCanvas = useCallback((canvas: CreativeCanvasDoc) => {
+    setCreativeCanvases((prev) => [canvas, ...prev]);
+    setActiveCreativeCanvasId(canvas.id);
+    void saveCreativeCanvas(canvas);
+  }, []);
+
+  const handleSaveCreativeCanvas = useCallback(async (canvas: CreativeCanvasDoc) => {
+    setCreativeCanvases((prev) =>
+      prev.map((cv) => (cv.id === canvas.id ? canvas : cv))
+    );
+    await saveCreativeCanvas(canvas);
+  }, []);
+
+  const handleDeleteCreativeCanvas = useCallback(
+    (id: string) => {
+      setCreativeCanvases((prev) => {
+        const next = prev.filter((cv) => cv.id !== id);
+        if (activeCreativeCanvasId === id && next.length > 0) {
+          setActiveCreativeCanvasId(next[0].id);
+        }
+        return next;
+      });
+      void deleteCreativeCanvas(id);
+    },
+    [activeCreativeCanvasId]
+  );
+
   // Quick Add from Left Sidebar
   const handleQuickCreateInspiration = async (type: CanvasItemType) => {
     if (type === 'image') {
@@ -172,13 +463,14 @@ export default function App() {
 
     const newItem: CanvasItem = {
       id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      origin: 'user',
       type,
       title:
         type === 'long_note'
-          ? '新長篇筆記'
+          ? t.app.quickAddLongNoteTitle
           : type === 'url'
-            ? '新網址靈感'
-            : '隨手便條',
+            ? t.app.quickAddUrlTitle
+            : t.app.quickAddNoteTitle,
       content: '',
       url: type === 'url' ? 'https://' : undefined,
       tone: type === 'url' ? 'clay' : type === 'long_note' ? 'paper' : 'sand',
@@ -221,9 +513,10 @@ export default function App() {
       const now = Date.now() + i;
       const newItem: CanvasItem = {
         id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        origin: 'user',
         type: kind,
         title: file.name,
-        content: kind === 'image' ? '' : '已保存於本機瀏覽器資料庫',
+        content: kind === 'image' ? '' : t.space.docSavedDefault,
         fileName: file.name,
         mimeType: file.type || (kind === 'image' ? 'image/png' : 'application/octet-stream'),
         fileSize: file.size,
@@ -252,13 +545,19 @@ export default function App() {
   // Chat with Buddies Handlers (strictly separated from External AI Archive)
   const handleCreateThread = useCallback(() => {
     const now = Date.now();
-    const newThread: ChatThread = {
-      id: `thread_${now}_${Math.random().toString(36).slice(2, 5)}`,
-      title: `新對話 ${new Date(now).toLocaleTimeString('zh-TW', {
+    const timeStr = new Date(now).toLocaleTimeString(
+      language === 'en' ? 'en-US' : 'zh-TW',
+      {
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
-      })}`,
+      }
+    );
+    const newThread: ChatThread = {
+      id: `thread_${now}_${Math.random().toString(36).slice(2, 5)}`,
+      origin: 'user',
+      title: `${t.chat.newThreadPrefix} ${timeStr}`,
+      isTitleEdited: true,
       messages: [],
       createdAt: now,
       updatedAt: now,
@@ -267,15 +566,16 @@ export default function App() {
     setChatThreads((prev) => [newThread, ...prev]);
     setActiveThreadId(newThread.id);
     void saveChatThread(newThread);
-  }, []);
+  }, [language, t.chat.newThreadPrefix]);
 
   const handleRenameThread = useCallback((id: string, newTitle: string) => {
     setChatThreads((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
+      prev.map((th) => {
+        if (th.id !== id) return th;
         const updated: ChatThread = {
-          ...t,
+          ...th,
           title: newTitle,
+          isTitleEdited: true,
           updatedAt: Date.now(),
         };
         void saveChatThread(updated);
@@ -286,12 +586,12 @@ export default function App() {
 
   const handleToggleArchiveThread = useCallback((id: string, archive: boolean) => {
     setChatThreads((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
+      prev.map((th) => {
+        if (th.id !== id) return th;
         // Idempotent status toggle — preserves exact ID and messages, zero duplicate creation
-        if (Boolean(t.isArchived) === archive) return t;
+        if (Boolean(th.isArchived) === archive) return th;
         const updated: ChatThread = {
-          ...t,
+          ...th,
           isArchived: archive,
           archivedAt: archive ? Date.now() : undefined,
         };
@@ -304,7 +604,7 @@ export default function App() {
   const handleDeleteThread = useCallback(
     (id: string) => {
       setChatThreads((prev) => {
-        const next = prev.filter((t) => t.id !== id);
+        const next = prev.filter((th) => th.id !== id);
         if (activeThreadId === id && next.length > 0) {
           setActiveThreadId(next[0].id);
         }
@@ -320,13 +620,14 @@ export default function App() {
       const now = Date.now();
       const userMsg: ChatMessage = {
         id: `msg_${now}_u`,
+        origin: 'user',
         role: 'user',
         content: text,
         createdAt: now,
         attachments: attachments.length > 0 ? attachments : undefined,
       };
 
-      const targetThread = chatThreads.find((t) => t.id === threadId);
+      const targetThread = chatThreads.find((th) => th.id === threadId);
       const historySnapshot = targetThread?.messages ?? [];
 
       setChatThreads((prev) =>
@@ -340,6 +641,7 @@ export default function App() {
           const updatedThread: ChatThread = {
             ...thread,
             title: autoTitle,
+            isTitleEdited: thread.isTitleEdited || (isFirstMessage && Boolean(text)),
             messages: [...thread.messages, userMsg],
             updatedAt: now,
           };
@@ -356,13 +658,26 @@ export default function App() {
           archiveRecords,
           routing: aiFeatureRouting,
           profiles: aiConnections,
+          language,
         });
 
         setChatThreads((prev) =>
           prev.map((thread) => {
             if (thread.id !== threadId) return thread;
+            const updatedMessages = thread.messages.map((m) =>
+              m.id === userMsg.id
+                ? {
+                    ...m,
+                    deliveryStatus:
+                      result.deliveryStatus === 'queued_offline'
+                        ? ('queued_offline' as const)
+                        : ('sent' as const),
+                  }
+                : m
+            );
             const aiMsg: ChatMessage = {
               id: `msg_${Date.now()}_a`,
+              origin: 'user',
               role: 'assistant',
               content: result.content,
               createdAt: Date.now(),
@@ -372,7 +687,7 @@ export default function App() {
             };
             const updatedThread: ChatThread = {
               ...thread,
-              messages: [...thread.messages, aiMsg],
+              messages: [...updatedMessages, aiMsg],
               updatedAt: Date.now(),
             };
             void saveChatThread(updatedThread);
@@ -381,7 +696,64 @@ export default function App() {
         );
       })();
     },
-    [chatThreads, archiveRecords, aiFeatureRouting, aiConnections]
+    [chatThreads, archiveRecords, aiFeatureRouting, aiConnections, language]
+  );
+
+  const handleRetryOfflineMessage = useCallback(
+    (threadId: string, messageId: string) => {
+      const targetThread = chatThreads.find((th) => th.id === threadId);
+      const idx = targetThread?.messages.findIndex((m) => m.id === messageId) ?? -1;
+      if (!targetThread || idx < 0) return;
+      const targetMsg = targetThread.messages[idx];
+      const historySnapshot = targetThread.messages.slice(0, idx);
+
+      void (async () => {
+        const result = await generateBuddyResponse({
+          userText: targetMsg.content,
+          attachments: targetMsg.attachments ?? [],
+          history: historySnapshot,
+          archiveRecords,
+          routing: aiFeatureRouting,
+          profiles: aiConnections,
+          language,
+        });
+
+        setChatThreads((prev) =>
+          prev.map((thread) => {
+            if (thread.id !== threadId) return thread;
+            const updatedMsgs = thread.messages.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    deliveryStatus:
+                      result.deliveryStatus === 'queued_offline'
+                        ? ('queued_offline' as const)
+                        : ('sent' as const),
+                  }
+                : m
+            );
+            const aiMsg: ChatMessage = {
+              id: `msg_${Date.now()}_retry`,
+              origin: 'user',
+              role: 'assistant',
+              content: result.content,
+              createdAt: Date.now(),
+              isSimulated: result.responseMode === 'mock',
+              responseMode: result.responseMode,
+              modelLabel: result.modelLabel,
+            };
+            const updatedThread: ChatThread = {
+              ...thread,
+              messages: [...updatedMsgs, aiMsg],
+              updatedAt: Date.now(),
+            };
+            void saveChatThread(updatedThread);
+            return updatedThread;
+          })
+        );
+      })();
+    },
+    [chatThreads, archiveRecords, aiFeatureRouting, aiConnections, language]
   );
 
   const handleClearThreadMessages = useCallback((threadId: string) => {
@@ -399,17 +771,20 @@ export default function App() {
     );
   }, []);
 
-  const handleSendItemsToChat = useCallback((selected: CanvasItem[]) => {
-    const summaryLines = selected.map((it) => {
-      const body = it.content || it.textPreview || it.url || it.fileName || '';
-      const trimmed = body.length > 140 ? `${body.slice(0, 140)}⋯` : body;
-      return `【${it.title || '未命名素材'}】${trimmed}`;
-    });
-    setChatPrefill(
-      `我想聊聊畫布上這幾個散落的靈感：\n${summaryLines.join('\n')}`
-    );
-    setRightChatOpen(true);
-  }, []);
+  const handleSendItemsToChat = useCallback(
+    (selected: CanvasItem[]) => {
+      const summaryLines = selected.map((it) => {
+        const body = it.content || it.textPreview || it.url || it.fileName || '';
+        const trimmed = body.length > 140 ? `${body.slice(0, 140)}⋯` : body;
+        return `[${it.title || t.app.unnamedItem}] ${trimmed}`;
+      });
+      setChatPrefill(
+        `${t.app.canvasToChatPrefillHeader}\n${summaryLines.join('\n')}`
+      );
+      setRightChatOpen(true);
+    },
+    [t.app.canvasToChatPrefillHeader, t.app.unnamedItem]
+  );
 
   // External Archive Handlers
   const handleImportExternalArchiveRecords = useCallback(
@@ -428,6 +803,18 @@ export default function App() {
     );
     void saveArchiveRecord(updated);
   }, []);
+
+  const handleBulkUpdateArchiveRecords = useCallback(
+    (updatedRecords: ArchiveRecord[]) => {
+      if (updatedRecords.length === 0) return;
+      const byId = new Map(updatedRecords.map((rec) => [rec.id, rec]));
+      setArchiveRecords((prev) => prev.map((r) => byId.get(r.id) ?? r));
+      updatedRecords.forEach((rec) => {
+        void saveArchiveRecord(rec);
+      });
+    },
+    []
+  );
 
   const handleDeleteArchiveRecord = useCallback(
     (id: string) => {
@@ -491,13 +878,13 @@ export default function App() {
   }, []);
 
   const handleResetDemoData = useCallback(async () => {
-    await resetToDemoDataExplicit();
+    await resetToDemoDataExplicit(language);
     await loadWorkspace();
-  }, [loadWorkspace]);
+  }, [language, loadWorkspace]);
 
   const buddyConnectionStatus = useMemo(
-    () => resolveBuddyConnectionMode(aiFeatureRouting, aiConnections),
-    [aiFeatureRouting, aiConnections]
+    () => checkBuddyConnectionAvailability(aiFeatureRouting, aiConnections, isOnline),
+    [aiFeatureRouting, aiConnections, isOnline]
   );
 
   const authorisedArchiveSummary = useMemo(
@@ -519,11 +906,27 @@ export default function App() {
       if (hay.includes(q)) {
         hits.push({
           id: `hit_canvas_${item.id}`,
-          title: item.title || item.fileName || '未命名素材',
+          title: item.title || item.fileName || t.app.unnamedItem,
           snippet: item.content || item.textPreview || item.url || '',
           view: 'messy_space',
-          viewLabel: 'Messy Space',
+          viewLabel: t.nav.viewLabels.messySpace,
           targetId: item.id,
+        });
+      }
+    });
+
+    creativeCanvases.forEach((cc) => {
+      const textHit = cc.elements.find((el) =>
+        `${el.title ?? ''} ${el.text ?? ''}`.toLowerCase().includes(q)
+      );
+      if (cc.title.toLowerCase().includes(q) || textHit) {
+        hits.push({
+          id: `hit_cc_${cc.id}`,
+          title: cc.title,
+          snippet: textHit?.text ?? textHit?.title ?? '',
+          view: 'creative_canvas',
+          viewLabel: t.nav.viewLabels.creativeCanvas,
+          targetId: cc.id,
         });
       }
     });
@@ -538,7 +941,7 @@ export default function App() {
           title: thread.title,
           snippet: msgMatch?.content ?? '',
           view: 'chat',
-          viewLabel: '與夥伴聊天',
+          viewLabel: t.nav.viewLabels.chat,
           targetId: thread.id,
         });
       }
@@ -559,7 +962,7 @@ export default function App() {
           title: displayTitle,
           snippet: msgMatch?.content ?? rec.userNotes ?? '',
           view: 'archive',
-          viewLabel: '外部對話紀錄庫',
+          viewLabel: t.nav.viewLabels.archive,
           targetId: rec.id,
         });
       }
@@ -577,34 +980,52 @@ export default function App() {
       if (inPreview) {
         hits.push({
           id: 'hit_preview',
-          title: creativePreview.conceptTitle || 'Creative Preview',
+          title: creativePreview.conceptTitle || t.nav.creativePreview,
           snippet: creativePreview.conceptSummary,
           view: 'preview',
-          viewLabel: '創作預覽',
+          viewLabel: t.nav.viewLabels.preview,
           targetId: creativePreview.id,
         });
       }
     }
 
     return hits.slice(0, 12);
-  }, [searchQuery, canvasItems, chatThreads, archiveRecords, creativePreview]);
+  }, [
+    searchQuery,
+    canvasItems,
+    creativeCanvases,
+    chatThreads,
+    archiveRecords,
+    creativePreview,
+    t.app.unnamedItem,
+    t.nav.creativePreview,
+    t.nav.viewLabels,
+  ]);
 
   // Recent Activity Items
   const recentItems = useMemo<RecentActivityItem[]>(() => {
     const all: RecentActivityItem[] = [
       ...canvasItems.map((it) => ({
         id: it.id,
-        title: it.title || it.fileName || '未命名素材',
+        title: it.title || it.fileName || t.app.unnamedItem,
         view: 'messy_space' as NavigationView,
-        subtitle: 'Messy Space',
+        subtitle: t.nav.viewLabels.messySpace,
         updatedAt: it.updatedAt,
         targetId: it.id,
+      })),
+      ...creativeCanvases.map((cc) => ({
+        id: cc.id,
+        title: cc.title,
+        view: 'creative_canvas' as NavigationView,
+        subtitle: t.nav.viewLabels.creativeCanvas,
+        updatedAt: cc.updatedAt,
+        targetId: cc.id,
       })),
       ...chatThreads.map((th) => ({
         id: th.id,
         title: th.title,
         view: 'chat' as NavigationView,
-        subtitle: '與夥伴聊天',
+        subtitle: t.nav.viewLabels.chat,
         updatedAt: th.updatedAt,
         targetId: th.id,
       })),
@@ -612,7 +1033,7 @@ export default function App() {
         id: ar.id,
         title: ar.editedTitle ?? ar.title,
         view: 'archive' as NavigationView,
-        subtitle: 'AI 對話紀錄庫',
+        subtitle: t.nav.viewLabels.archive,
         updatedAt: ar.updatedAt,
         targetId: ar.id,
       })),
@@ -621,38 +1042,63 @@ export default function App() {
     if (creativePreview) {
       all.push({
         id: creativePreview.id,
-        title: creativePreview.conceptTitle || 'Creative Preview',
+        title: creativePreview.conceptTitle || t.nav.creativePreview,
         view: 'preview',
-        subtitle: 'Creative Preview',
+        subtitle: t.nav.viewLabels.preview,
         updatedAt: creativePreview.updatedAt,
         targetId: creativePreview.id,
       });
     }
 
     return all.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 7);
-  }, [canvasItems, chatThreads, archiveRecords, creativePreview]);
+  }, [
+    canvasItems,
+    creativeCanvases,
+    chatThreads,
+    archiveRecords,
+    creativePreview,
+    t.app.unnamedItem,
+    t.nav.creativePreview,
+    t.nav.viewLabels,
+  ]);
 
   const jumpToTarget = (view: NavigationView, targetId: string) => {
     setActiveView(view);
     if (view === 'messy_space') {
       setHighlightedCanvasId(targetId);
       window.setTimeout(() => setHighlightedCanvasId(null), 2400);
+    } else if (view === 'creative_canvas') {
+      setActiveCreativeCanvasId(targetId);
     } else if (view === 'chat') {
       setActiveThreadId(targetId);
     } else if (view === 'archive') {
       setSelectedArchiveId(targetId);
+      setArchiveJumpNonce((n) => n + 1);
     }
   };
 
   if (isLoading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#F6F5F0] dark:bg-[#161715] text-[#4F4D47] dark:text-[#C2BEB5] text-sm">
-        正在讀取本機靈感空間⋯
+      <div className="h-screen w-screen flex items-center justify-center bg-[#F6F5F0] dark:bg-[#161715] text-[#4F4D47] dark:text-[#C2BEB5] text-sm px-4 text-center">
+        {t.app.loadingWorkspace}
       </div>
     );
   }
 
   const showRightChatColumn = rightChatOpen && activeView !== 'chat';
+
+  const activeViewLabel =
+    activeView === 'messy_space'
+      ? t.nav.viewLabels.messySpace
+      : activeView === 'creative_canvas'
+        ? t.nav.viewLabels.creativeCanvas
+        : activeView === 'chat'
+          ? t.nav.viewLabels.chat
+          : activeView === 'archive'
+            ? t.nav.viewLabels.archive
+            : activeView === 'preview'
+              ? t.nav.viewLabels.preview
+              : t.nav.viewLabels.settings;
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[#F6F5F0] dark:bg-[#161715] text-[#1E1F1C] dark:text-[#ECEAE4]">
@@ -679,17 +1125,22 @@ export default function App() {
         }}
       />
 
-      {/* Column 1: Left Navigation Sidebar */}
+      {/* Column 1: Left Navigation Sidebar (Inline on md+, Drawer on < md) */}
       <LeftSidebar
         activeView={activeView}
         onSelectView={(view) => {
           if (view === 'settings') {
             setDefaultSettingsSection('appearance');
           }
+          if (view === 'archive') {
+            setArchiveJumpNonce(0);
+          }
           setActiveView(view);
         }}
         collapsed={leftCollapsed}
         onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         searchResults={searchResults}
@@ -702,139 +1153,267 @@ export default function App() {
           jumpToTarget(recent.view, recent.targetId)
         }
         onQuickCreateInspiration={(type) => void handleQuickCreateInspiration(type)}
+        syncState={syncResult.state}
+        syncPendingCount={syncResult.pendingCount}
+        syncConflictCount={syncResult.conflicts.length}
+        onOpenSyncSettings={() => {
+          setDefaultSettingsSection('data');
+          setActiveView('settings');
+        }}
       />
 
       {/* Column 2: Center Main Workspace */}
-      <main className="flex-1 min-w-0 h-full relative flex flex-col">
-        {activeView === 'messy_space' && (
-          <MessySpace
-            items={canvasItems}
-            highlightedItemId={highlightedCanvasId}
-            onCreateItem={handleCreateCanvasItem}
-            onUpdateItem={handleUpdateCanvasItem}
-            onDeleteItems={handleDeleteCanvasItems}
-            onSendItemsToChat={handleSendItemsToChat}
-          />
-        )}
+      <main className="flex-1 min-w-0 h-full relative flex flex-col overflow-hidden">
+        {/* Compact Mobile Header (< md) */}
+        <div className="md:hidden h-12 px-3 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label={t.app.openNavDrawerAria}
+              className="p-2 -ml-1 rounded-md text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <span className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+              {activeViewLabel}
+            </span>
+          </div>
 
-        {activeView === 'chat' && (
-          <div className="flex-1 min-h-0 flex bg-[#F6F5F0] dark:bg-[#161715]">
-            <div className="w-full h-full">
-              <ChatPanel
-                threads={chatThreads}
-                activeThreadId={activeThreadId}
-                onSelectThread={setActiveThreadId}
-                onCreateThread={handleCreateThread}
-                onRenameThread={handleRenameThread}
-                onToggleArchiveThread={handleToggleArchiveThread}
-                onDeleteThread={handleDeleteThread}
-                onSendMessage={handleSendMessage}
-                onClearThreadMessages={handleClearThreadMessages}
-                connectionMode={buddyConnectionStatus.mode}
-                connectedModelLabel={
-                  buddyConnectionStatus.profile?.modelIdentifier ||
-                  buddyConnectionStatus.profile?.displayName
-                }
-                authorisedArchiveSummary={authorisedArchiveSummary}
-                prefillPrompt={chatPrefill}
-                onConsumePrefill={() => setChatPrefill('')}
-                isSidebarMode={false}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="w-8">
+              <SyncStatusBadge
+                state={syncResult.state}
+                pendingCount={syncResult.pendingCount}
+                conflictCount={syncResult.conflicts.length}
+                compact={true}
+                onClick={() => {
+                  setDefaultSettingsSection('data');
+                  setActiveView('settings');
+                }}
               />
             </div>
+
+            {activeView !== 'chat' && (
+              <button
+                type="button"
+                onClick={() => setRightChatOpen((prev) => !prev)}
+                aria-label={t.app.openChatSidebarTitle}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#EFECE5] dark:bg-[#232421] text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#E5E0D5] dark:hover:bg-[#2D2F2B] cursor-pointer shrink-0"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8]" />
+                <span>{t.nav.chatWithBuddiesSub}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Non-blocking Storage Quota Warning */}
+        {(quotaErrorAlert || (storageHealth.isLowSpace && !lowSpaceDismissed)) && (
+          <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-900 text-xs text-amber-950 dark:text-amber-200 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {quotaErrorAlert ? t.sync.storageQuotaError : t.sync.storageLowWarning}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setQuotaErrorAlert(false);
+                setLowSpaceDismissed(true);
+              }}
+              aria-label={t.sync.close}
+              className="p-1 rounded hover:bg-amber-200/50 dark:hover:bg-amber-800/40 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
-        {activeView === 'archive' && (
-          <AiArchiveView
-            records={archiveRecords}
-            selectedRecordId={selectedArchiveId}
-            onSelectRecord={setSelectedArchiveId}
-            onImportRecords={handleImportExternalArchiveRecords}
-            onUpdateRecord={handleUpdateArchiveRecord}
-            onDeleteRecord={handleDeleteArchiveRecord}
-          />
-        )}
+        {/* Active View Area */}
+        <div className="flex-1 min-h-0 relative flex flex-col overflow-hidden">
+          {activeView === 'messy_space' && (
+            <MessySpace
+              items={canvasItems}
+              highlightedItemId={highlightedCanvasId}
+              onCreateItem={handleCreateCanvasItem}
+              onUpdateItem={handleUpdateCanvasItem}
+              onDeleteItems={handleDeleteCanvasItems}
+              onSendItemsToChat={handleSendItemsToChat}
+            />
+          )}
 
-        {activeView === 'preview' && creativePreview && (
-          <CreativePreviewView
-            preview={creativePreview}
-            canvasItems={canvasItems}
-            chatThreads={chatThreads}
-            archiveRecords={archiveRecords}
-            aiConnections={aiConnections}
-            aiFeatureRouting={aiFeatureRouting}
-            aiSummaries={aiSummaries}
-            onUpdatePreview={handleUpdateCreativePreview}
-            onSaveSummary={handleSaveAiSummary}
-            onDeleteSummary={handleDeleteAiSummary}
-            onJumpToCanvasItem={(itemId) => jumpToTarget('messy_space', itemId)}
-            onNavigateToSettings={() => {
-              setDefaultSettingsSection('connections');
-              setActiveView('settings');
-            }}
-          />
-        )}
+          {activeView === 'creative_canvas' && (
+            <CreativeCanvasView
+              canvases={creativeCanvases}
+              activeCanvasId={activeCreativeCanvasId}
+              messyItems={canvasItems}
+              onSelectCanvas={setActiveCreativeCanvasId}
+              onCreateCanvas={handleCreateCreativeCanvas}
+              onSaveCanvas={handleSaveCreativeCanvas}
+              onDeleteCanvas={handleDeleteCreativeCanvas}
+              onJumpToMessyItem={(itemId) => jumpToTarget('messy_space', itemId)}
+            />
+          )}
 
-        {activeView === 'settings' && (
-          <SettingsView
-            appearance={appearance}
-            onChangeAppearance={handleChangeAppearance}
-            aiConnections={aiConnections}
-            aiFeatureRouting={aiFeatureRouting}
-            onSaveConnection={handleSaveAiConnection}
-            onDeleteConnection={handleDeleteAiConnection}
-            onUpdateFeatureRouting={handleUpdateAiRouting}
-            archiveRecords={archiveRecords}
-            onUpdateArchiveRecord={handleUpdateArchiveRecord}
-            canvasItems={canvasItems}
-            chatThreads={chatThreads}
-            onDataChanged={loadWorkspace}
-            onResetDemoData={handleResetDemoData}
-            defaultSection={defaultSettingsSection}
-          />
-        )}
+          {activeView === 'chat' && (
+            <div className="flex-1 min-h-0 flex bg-[#F6F5F0] dark:bg-[#161715]">
+              <div className="w-full h-full">
+                <ChatPanel
+                  threads={chatThreads}
+                  activeThreadId={activeThreadId}
+                  onSelectThread={setActiveThreadId}
+                  onCreateThread={handleCreateThread}
+                  onRenameThread={handleRenameThread}
+                  onToggleArchiveThread={handleToggleArchiveThread}
+                  onDeleteThread={handleDeleteThread}
+                  onSendMessage={handleSendMessage}
+                  onClearThreadMessages={handleClearThreadMessages}
+                  onRetryOfflineMessage={handleRetryOfflineMessage}
+                  connectionMode={buddyConnectionStatus.mode}
+                  connectedModelLabel={
+                    buddyConnectionStatus.profile?.modelIdentifier ||
+                    buddyConnectionStatus.profile?.displayName
+                  }
+                  isOnline={isOnline}
+                  isLocalBuddyModel={buddyConnectionStatus.isLocalModel}
+                  authorisedArchiveSummary={authorisedArchiveSummary}
+                  prefillPrompt={chatPrefill}
+                  onConsumePrefill={() => setChatPrefill('')}
+                  isSidebarMode={false}
+                />
+              </div>
+            </div>
+          )}
 
-        {/* Reopen Right Chat Trigger when collapsed */}
-        {!rightChatOpen && activeView !== 'chat' && (
-          <button
-            type="button"
-            onClick={() => setRightChatOpen(true)}
-            title="開啟 Chat with buddies 聊天欄"
-            className="absolute right-4 bottom-4 z-30 flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#2F5E4E] text-white text-xs font-medium shadow-md hover:bg-[#264D40] transition-colors cursor-pointer"
-          >
-            <PanelRightOpen className="w-4 h-4" />
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>開啟與夥伴聊天</span>
-          </button>
-        )}
+          {activeView === 'archive' && (
+            <AiArchiveView
+              records={archiveRecords}
+              selectedRecordId={selectedArchiveId}
+              onSelectRecord={setSelectedArchiveId}
+              onImportRecords={handleImportExternalArchiveRecords}
+              onUpdateRecord={handleUpdateArchiveRecord}
+              onDeleteRecord={handleDeleteArchiveRecord}
+              mobileOpenDetailSignal={archiveJumpNonce}
+            />
+          )}
+
+          {activeView === 'preview' && creativePreview && (
+            <CreativePreviewView
+              preview={creativePreview}
+              canvasItems={canvasItems}
+              chatThreads={chatThreads}
+              archiveRecords={archiveRecords}
+              aiConnections={aiConnections}
+              aiFeatureRouting={aiFeatureRouting}
+              aiSummaries={aiSummaries}
+              onUpdatePreview={handleUpdateCreativePreview}
+              onSaveSummary={handleSaveAiSummary}
+              onDeleteSummary={handleDeleteAiSummary}
+              onJumpToCanvasItem={(itemId) => jumpToTarget('messy_space', itemId)}
+              onNavigateToSettings={() => {
+                setDefaultSettingsSection('connections');
+                setActiveView('settings');
+              }}
+            />
+          )}
+
+          {activeView === 'settings' && (
+            <SettingsView
+              appearance={appearance}
+              onChangeAppearance={handleChangeAppearance}
+              aiConnections={aiConnections}
+              aiFeatureRouting={aiFeatureRouting}
+              onSaveConnection={handleSaveAiConnection}
+              onDeleteConnection={handleDeleteAiConnection}
+              onUpdateFeatureRouting={handleUpdateAiRouting}
+              archiveRecords={archiveRecords}
+              onUpdateArchiveRecord={handleUpdateArchiveRecord}
+              onBulkUpdateArchiveRecords={handleBulkUpdateArchiveRecords}
+              canvasItems={canvasItems}
+              creativeCanvases={creativeCanvases}
+              chatThreads={chatThreads}
+              storageHealth={storageHealth}
+              syncResult={syncResult}
+              onRequestPersistentStorage={handleRequestPersistentStorage}
+              onTriggerSyncNow={handleTriggerSyncNow}
+              onResolveSyncConflict={handleResolveSyncConflict}
+              onDataChanged={loadWorkspace}
+              onResetDemoData={handleResetDemoData}
+              defaultSection={defaultSettingsSection}
+            />
+          )}
+
+          {/* Reopen Right Chat Trigger when collapsed on tablet/desktop */}
+          {!rightChatOpen && activeView !== 'chat' && (
+            <button
+              type="button"
+              onClick={() => setRightChatOpen(true)}
+              title={t.app.openChatSidebarTitle}
+              className="hidden md:flex absolute right-4 bottom-4 z-20 items-center gap-2 px-3.5 py-2 rounded-lg bg-[#2F5E4E] text-white text-xs font-medium shadow-md hover:bg-[#264D40] transition-colors cursor-pointer"
+            >
+              <PanelRightOpen className="w-4 h-4" />
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>{t.app.openChatSidebarBtn}</span>
+            </button>
+          )}
+        </div>
       </main>
 
-      {/* Column 3: Collapsible Right Chat Panel */}
+      {/* Column 3: Collapsible Right Chat Panel (Inline on lg+, Slide-over Drawer on < lg) */}
       {showRightChatColumn && (
-        <div className="w-[380px] xl:w-[420px] shrink-0 h-full border-l border-[#1E1F1C]/10 dark:border-white/10 flex flex-col">
-          <ChatPanel
-            threads={chatThreads}
-            activeThreadId={activeThreadId}
-            onSelectThread={setActiveThreadId}
-            onCreateThread={handleCreateThread}
-            onRenameThread={handleRenameThread}
-            onToggleArchiveThread={handleToggleArchiveThread}
-            onDeleteThread={handleDeleteThread}
-            onSendMessage={handleSendMessage}
-            onClearThreadMessages={handleClearThreadMessages}
-            connectionMode={buddyConnectionStatus.mode}
-            connectedModelLabel={
-              buddyConnectionStatus.profile?.modelIdentifier ||
-              buddyConnectionStatus.profile?.displayName
-            }
-            authorisedArchiveSummary={authorisedArchiveSummary}
-            prefillPrompt={chatPrefill}
-            onConsumePrefill={() => setChatPrefill('')}
-            isSidebarMode={true}
-            onCollapseSidebar={() => setRightChatOpen(false)}
+        <>
+          <div
+            className="fixed inset-0 z-30 bg-black/40 lg:hidden"
+            onClick={() => setRightChatOpen(false)}
+            aria-hidden="true"
           />
-        </div>
+          <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[100vw] sm:w-[390px] sm:max-w-[92vw] lg:static lg:z-auto lg:w-[380px] xl:w-[420px] shrink-0 h-full border-l border-[#1E1F1C]/10 dark:border-white/10 flex flex-col shadow-xl lg:shadow-none bg-[#FAF9F5] dark:bg-[#1C1D1B]">
+            <ChatPanel
+              threads={chatThreads}
+              activeThreadId={activeThreadId}
+              onSelectThread={setActiveThreadId}
+              onCreateThread={handleCreateThread}
+              onRenameThread={handleRenameThread}
+              onToggleArchiveThread={handleToggleArchiveThread}
+              onDeleteThread={handleDeleteThread}
+              onSendMessage={handleSendMessage}
+              onClearThreadMessages={handleClearThreadMessages}
+              onRetryOfflineMessage={handleRetryOfflineMessage}
+              connectionMode={buddyConnectionStatus.mode}
+              connectedModelLabel={
+                buddyConnectionStatus.profile?.modelIdentifier ||
+                buddyConnectionStatus.profile?.displayName
+              }
+              isOnline={isOnline}
+              isLocalBuddyModel={buddyConnectionStatus.isLocalModel}
+              authorisedArchiveSummary={authorisedArchiveSummary}
+              prefillPrompt={chatPrefill}
+              onConsumePrefill={() => setChatPrefill('')}
+              isSidebarMode={true}
+              onCollapseSidebar={() => setRightChatOpen(false)}
+            />
+          </div>
+        </>
       )}
     </div>
+  );
+};
+
+export default function App() {
+  const [appLanguage, setAppLanguage] = useState<AppLanguage>(
+    readInitialCachedLanguage
+  );
+
+  const handleChangeLanguage = useCallback((lang: AppLanguage) => {
+    setAppLanguage(lang);
+    void saveAppLanguage(lang);
+  }, []);
+
+  return (
+    <I18nProvider language={appLanguage} onChangeLanguage={handleChangeLanguage}>
+      <WorkspaceShell onSyncLanguageFromDb={setAppLanguage} />
+    </I18nProvider>
   );
 }

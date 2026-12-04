@@ -1,0 +1,701 @@
+# Feature Implementation: Offline-First Support for Messy Inspiration
+
+## 1. Core Requirement
+
+Implement an **Offline-First Architecture** for Messy Inspiration.
+
+The application must remain usable without an internet connection. Users should be able to continue recording, viewing, editing, and organizing their creative ideas offline.
+
+Internet connectivity must NOT be a requirement for basic creative activities.
+
+Offline support should be integrated into the existing application without removing, breaking, or redesigning existing features unnecessarily.
+
+## 2. Offline Storage
+
+Use appropriate browser-based local storage technologies, preferably IndexedDB for structured data and larger local content.
+
+Users must be able to access and modify the following without an internet connection:
+
+- Messy Spaces
+- Text notes and creative fragments
+- Images and locally stored files
+- Characters and worldbuilding records
+- Creative Canvas
+- Messy Space canvas elements
+- Sticky notes
+- Connections and diagrams
+- Existing locally available content
+- Application settings and preferences
+
+All offline modifications must be saved locally.
+
+Do not rely on temporary browser memory or session-only storage for user-created content.
+
+## 3. Offline Application Access
+
+Consider implementing the application as a Progressive Web App (PWA).
+
+Requirements:
+
+- Support installation on desktop and mobile devices.
+- Cache essential application resources.
+- Allow the application to launch without internet access after its initial installation and resource caching.
+- Ensure that core interfaces and locally available content remain accessible offline.
+- Support offline navigation between available sections.
+
+Do not make offline functionality dependent on an external server being available.
+
+## 4. AI Buddy Offline Behaviour
+
+AI Buddy must remain optional and independent from basic offline functionality.
+
+Different AI connection types should be handled according to their availability:
+
+- Cloud AI APIs (OpenAI, Gemini, Claude, etc.): Require internet access.
+- Local AI (Ollama or other local model services): May work offline if the local service is running and accessible.
+- Other AI providers: Follow their respective connection requirements.
+
+When AI is unavailable:
+
+- Do not disable the rest of the application.
+- Allow users to continue recording and editing their ideas.
+- Preserve existing AI conversation records.
+- Do not silently discard messages that could not be sent.
+- Clearly indicate that AI assistance is currently unavailable.
+
+Do not automatically download or install local AI models.
+
+## 5. Automatic Synchronization
+
+When an internet connection becomes available again, the application should synchronize locally modified data with the user's configured cloud storage or synchronization service.
+
+Requirements:
+
+- Automatically detect connection restoration.
+- Preserve all locally created and modified content.
+- Avoid overwriting newer data with older versions.
+- Prevent duplicate records during synchronization.
+- Handle interrupted synchronization safely.
+- Support synchronization recovery after application restarts.
+
+If conflicting changes occur between devices, implement an appropriate conflict-resolution mechanism.
+
+Do not silently overwrite user content.
+
+## 6. Synchronization Status Indicators
+
+Provide a small, unobtrusive synchronization status indicator.
+
+Possible states:
+
+- **Saved locally** – Changes have been saved on this device.
+- **Syncing** – Synchronization is in progress.
+- **Synced** – Changes have been synchronized successfully.
+- **Sync failed** – Synchronization failed; local data remains preserved.
+- **Offline** – No internet connection is currently available.
+
+Keep the interface minimal and consistent with Messy Inspiration's existing UI design.
+
+## 7. Import, Export and Backup
+
+Users must retain control over their creative data.
+
+Ensure that:
+
+- Local export remains available offline.
+- Users can export their data and files without internet access.
+- Users can import supported local backup files offline.
+- Offline data is not automatically deleted after synchronization.
+- Users can create backups independently of cloud synchronization.
+
+Do not treat browser cache as permanent user-data storage.
+
+Clearly distinguish between local storage, backup, and cloud synchronization.
+
+## 8. Data Safety
+
+This is a critical requirement.
+
+- Never discard offline modifications because synchronization failed.
+- Never automatically replace user data without appropriate safeguards.
+- Avoid data loss when the application is refreshed or restarted.
+- Handle browser storage limitations appropriately.
+- Inform users if local storage space is running low.
+- Provide clear feedback if a file cannot be stored locally.
+- Preserve existing data during application updates.
+
+## 9. Technical Implementation
+
+Before implementation:
+
+1. Examine the existing application architecture.
+2. Identify the current data-storage mechanism.
+3. Identify which features currently depend on internet connectivity.
+4. Determine how existing data can be migrated safely to IndexedDB or another suitable local storage solution.
+5. Identify any conflicts with the current AI connection architecture.
+
+Implement offline support incrementally.
+
+Do not replace the existing storage system without a migration strategy.
+
+Do not remove existing functionality or introduce unnecessary dependencies.
+
+Ensure that offline support works with the existing desktop, tablet, and mobile interfaces.
+
+## 10. Acceptance Criteria
+
+The implementation should satisfy these scenarios:
+
+1. Open Messy Inspiration while connected to the internet.
+2. Disconnect the internet.
+3. Continue creating and editing notes.
+4. Create and modify a Creative Canvas.
+5. Refresh or restart the application.
+6. Verify that locally saved changes remain available.
+7. Reconnect to the internet.
+8. Verify that synchronization works without losing or duplicating content.
+9. Verify that AI Buddy being unavailable does not affect other features.
+10. Verify that users can export their locally stored data while offline.
+
+**Important:** Offline-first functionality must not compromise existing features, data integrity, user privacy, or the application's existing design philosophy.
+
+Prioritize reliable local data persistence before implementing automatic cloud synchronization.
+
+-----------------------------------------------------------------------
+# Creative Canvas — Feature Implementation Prompt
+
+## 1. Project Overview
+
+Add a new major feature called **Creative Canvas** to Messy Inspiration.
+
+Creative Canvas must be an independent, first-level feature in the main navigation. It must NOT be implemented as a sub-feature or subsection of Messy Space.
+
+The feature should provide users with an infinite creative workspace where they can freely arrange, draw, write, sketch, collect visual references, and experiment with ideas.
+
+Its design inspiration includes tools such as Miro and Excalidraw, but its purpose is broader and more personal.
+
+Creative Canvas should combine the experience of:
+
+- Infinite Creative Journal
+- Digital Scrapbook
+- Moodboard
+- Visual Planning Workspace
+- Free Drawing Canvas
+
+It should feel like a flexible digital creative space rather than a formal diagramming or project-management tool.
+
+**Core philosophy:**
+
+Users should be able to create without having to organise their thoughts first.
+
+They can make something beautiful, something messy, something unfinished, or something that only makes sense to themselves.
+
+Do not force users to follow a predefined structure or choose a specific canvas type before they begin.
+
+---
+
+## 2. Main Navigation and Relationship with Other Features
+
+Add Creative Canvas as an independent feature in the main navigation.
+
+Suggested navigation structure:
+
+- Messy Space
+- Creative Canvas
+- Chat with Buddies
+- AI Conversation Archive
+- Creative Preview
+- Settings
+
+Creative Canvas must be usable independently of Messy Space.
+
+However, it should also be possible to connect the two features.
+
+### Connection with Messy Space
+
+Users should eventually be able to:
+
+- Import text notes from Messy Space into Creative Canvas.
+- Import images and other supported attachments.
+- Drag and drop supported materials from Messy Space onto a canvas.
+- Create references to existing Messy Space materials.
+- Create independent copies of imported materials.
+
+When importing materials, distinguish between:
+
+**Linked Material**
+- The canvas object references the original Messy Space item.
+- The original item remains stored in Messy Space.
+- Removing the canvas object must NOT delete the original material.
+
+**Independent Copy**
+- Creates a separate copy on the canvas.
+- Editing or deleting the copy must NOT modify the original Messy Space item.
+
+These connection mechanisms should be designed with data integrity in mind.
+
+If the existing application architecture does not support all these capabilities yet, build the foundation without introducing unstable workarounds.
+
+---
+
+## 3. Infinite Canvas
+
+The main workspace should be an infinite or effectively unlimited canvas.
+
+Users should be able to:
+
+- Pan around the canvas.
+- Zoom in and out.
+- Move objects freely.
+- Place objects anywhere.
+- Arrange objects without fixed grid constraints.
+- Zoom to fit all content.
+- Return to the previous viewport position.
+
+The canvas should not force users to work inside a fixed page or predefined layout.
+
+However, users should be able to create multiple independent canvases.
+
+Each canvas should have:
+- A user-editable title.
+- Its own content.
+- Its own background settings.
+- Its own saved viewport position.
+- A creation date and last-modified date.
+
+Possible canvas examples:
+
+- Character Moodboard
+- Worldbuilding Sketches
+- Character Relationships
+- Story Timeline
+- Random Doodles
+- Visual Journal
+
+These are examples only. Do not force users to select from these categories.
+
+Users should be able to create a blank canvas immediately.
+
+---
+
+## 4. Canvas Objects and Creative Tools
+
+Users should be able to combine different types of content on the same canvas.
+
+The following tools are suggested:
+
+### Basic Interaction
+- Select Tool
+- Hand / Pan Tool
+- Multi-select
+- Move
+- Resize
+- Rotate
+- Copy and Paste
+- Duplicate
+- Delete
+- Group and Ungroup
+- Undo and Redo
+
+### Drawing Tools
+- Freehand Pen
+- Pencil
+- Highlighter
+- Eraser
+- Adjustable stroke thickness
+- Adjustable stroke colour
+
+Drawing should feel natural and should support free-form sketching.
+
+Do not restrict drawing to diagramming or geometric shapes.
+
+### Text and Notes
+- Text Box
+- Sticky Notes
+- Editable text
+- Adjustable font size
+- Text colour
+- Background colour
+- Text alignment
+
+Sticky notes should support different colours.
+
+Users should be able to write short reminders, long descriptions, character information, random thoughts, or unfinished ideas.
+
+### Visual Materials
+- Upload Images
+- Upload Supported Files
+- Insert Images
+- Resize and Rotate Images
+- Arrange Images Freely
+
+Images should remain movable and independently editable as canvas objects.
+
+### Shapes and Connections
+- Basic Shapes
+- Lines
+- Arrows
+- Connectors
+- Frames
+
+These tools can be used to create:
+- Character relationship maps
+- Family trees
+- Timelines
+- Worldbuilding diagrams
+- Flowcharts
+- Visual notes
+
+However, diagramming should remain optional.
+
+Do not turn the entire canvas into a rigid flowchart editor.
+
+### Object Arrangement
+Users should be able to:
+- Bring objects forward.
+- Send objects backward.
+- Control object layering.
+- Align selected objects when desired.
+- Group related objects.
+- Freely overlap objects.
+
+Do not automatically rearrange the entire canvas whenever a user adds something.
+
+---
+
+## 5. Canvas Background and Appearance
+
+Provide optional background styles.
+
+Possible options:
+
+- Plain White
+- Warm Paper
+- Dotted Paper
+- Grid Paper
+- Lined Paper
+- Dark Background
+- Transparent Background (if technically supported)
+
+Users should be able to change the background without affecting their existing canvas objects.
+
+The interface should remain visually comfortable and uncluttered.
+
+Do not make the workspace look like complicated professional design software.
+
+The canvas should prioritise creativity and freedom over technical controls.
+
+---
+
+## 6. Responsive Design: Desktop, Tablet and Mobile
+
+Creative Canvas must support all three device categories.
+
+Do not simply shrink the desktop interface to fit smaller screens.
+
+### Desktop
+- Full canvas workspace.
+- Convenient toolbar.
+- Mouse and keyboard interaction.
+- Keyboard shortcuts where appropriate.
+- Support for drawing tablets when browser and hardware capabilities allow.
+
+### Tablet
+- Touch-friendly canvas navigation.
+- Support for stylus input when available.
+- Multi-touch zoom and pan.
+- Adaptable toolbar.
+- Portrait and landscape layouts.
+
+Tablet usability is particularly important because users may want to draw, sketch, or arrange images using a stylus.
+
+### Mobile
+- Touch-friendly controls.
+- Simplified toolbar.
+- Single-column or full-screen canvas workspace.
+- Pinch-to-zoom.
+- Touch-based pan and object movement.
+- Controls must not obstruct the canvas unnecessarily.
+- No essential interaction should depend on hover.
+- Avoid horizontal overflow.
+
+The mobile version should remain usable, not merely display a miniature desktop interface.
+
+---
+
+## 7. Saving and Data Persistence
+
+Creative Canvas must automatically save users' work.
+
+Users should not have to manually save after every drawing or modification.
+
+Implement appropriate autosave behaviour.
+
+The application should preserve:
+
+- Canvas IDs.
+- Canvas titles.
+- Canvas objects.
+- Object positions.
+- Object dimensions.
+- Object rotations.
+- Object layers.
+- Drawing strokes.
+- Text content.
+- Image references and attachments.
+- Connections between objects.
+- Background settings.
+- Canvas viewport position.
+- Creation and modification timestamps.
+
+Refreshing the browser must NOT erase canvas content.
+
+Closing and reopening the application must NOT erase canvas content.
+
+Do not use temporary browser state as the only storage mechanism.
+
+Use the existing persistent storage architecture where appropriate.
+
+If IndexedDB is already being used, extend the existing database carefully.
+
+**IMPORTANT:**
+- Do not reset IndexedDB.
+- Do not delete existing user data.
+- Do not replace the existing database with a new empty database.
+- Do not create duplicate records during migrations.
+- Use stable IDs for canvases and objects.
+- Make database changes backward-compatible whenever possible.
+
+If a migration is required, preserve existing data.
+
+---
+
+## 8. Universal Import and Export Compatibility
+
+Creative Canvas must be designed with data portability in mind from the beginning.
+
+Users should not become locked into Messy Inspiration.
+
+The canvas data structure should support future import and export to other tools and applications.
+
+### Native Export
+
+Provide a way to export a canvas in a format that preserves its editable structure.
+
+The export should preserve, where supported:
+
+- Canvas dimensions or coordinate system.
+- Object positions and dimensions.
+- Text and sticky notes.
+- Images and attachments.
+- Drawings.
+- Shapes and connectors.
+- Layers.
+- Relationships between objects.
+- Background settings.
+
+A future native project archive format may be used for complete restoration.
+
+### Visual Export
+
+Plan support for:
+
+- PNG
+- JPEG
+- WebP
+- SVG
+- PDF
+
+Users should be able to choose the export area:
+
+- Selected Objects
+- Selected Frame
+- Visible Area
+- All Content
+- Custom Area
+
+For All Content, calculate the boundaries of all canvas objects and export the complete content area.
+
+An infinite canvas must NOT attempt to export an infinitely large image.
+
+### Export Quality
+
+Where technically possible, provide:
+
+- Standard Resolution
+- High Resolution
+- Custom Resolution
+- Transparent Background for supported formats
+
+Before exporting, display:
+- Image dimensions.
+- Selected export format.
+- Estimated file size.
+
+If the export may be excessively large, warn the user and suggest alternatives such as lower resolution, tiled export, or PDF.
+
+Do not silently reduce export quality.
+
+### External Compatibility
+
+Keep the data structure suitable for future compatibility with:
+
+- Other Messy Inspiration installations.
+- Notion.
+- Other worldbuilding applications.
+- Other creative tools.
+
+Do not claim that every external application supports direct import of the native canvas format.
+
+Future export adapters and field mapping may be required.
+
+For now, prioritise a stable, structured, exportable data model.
+
+---
+
+## 9. AI Must Remain Optional
+
+Creative Canvas must work without AI.
+
+Users must be able to create, edit, organise, draw, and export their canvases without connecting an AI service.
+
+Do not make AI a requirement for using the canvas.
+
+Do not automatically:
+- Rearrange canvas objects.
+- Rewrite user notes.
+- Generate missing worldbuilding information.
+- Evaluate the quality of a user's canvas.
+- Decide how the user should organise their ideas.
+
+If AI-assisted features are added in the future, they must be optional and require explicit user action.
+
+The user's original creative content must remain under the user's control.
+
+---
+
+## 10. Performance and Technical Considerations
+
+Creative Canvas may contain many images, drawings, text objects, and connections.
+
+Please consider performance from the beginning.
+
+The implementation should:
+- Avoid unnecessary re-rendering.
+- Avoid excessive DOM elements for large canvases.
+- Handle large images carefully.
+- Preserve drawing quality.
+- Support efficient zooming and panning.
+- Avoid freezing the entire application when many objects are present.
+
+Consider an appropriate rendering architecture using Canvas, SVG, DOM, or a combination of these technologies.
+
+Do not assume that every canvas element must be rendered using the same method.
+
+Choose an architecture that supports both freehand drawing and independently editable objects.
+
+Keep the implementation compatible with the existing application stack.
+
+Do not introduce unnecessary dependencies or large libraries without evaluating their impact.
+
+---
+
+## 11. UI and Interaction Principles
+
+The interface should be approachable for users who are not professional designers.
+
+Prioritise:
+- Simple controls.
+- Clear icons.
+- Minimal visual clutter.
+- Intuitive interactions.
+- Easy undo and redo.
+- Immediate feedback.
+- Comfortable workspace.
+
+Avoid:
+- Excessive menus.
+- Complicated professional design terminology.
+- Mandatory templates.
+- Forced categorisation.
+- Automatic layout changes.
+- AI-driven organisation without permission.
+
+The canvas should feel like a personal creative space.
+
+A user should be able to open it, draw a circle, paste three images, write a sentence, and leave.
+
+That is a perfectly valid use of Creative Canvas.
+
+---
+
+## 12. Implementation Instructions
+
+Before making changes:
+
+1. Inspect the existing Messy Inspiration project structure.
+2. Understand the current navigation system.
+3. Inspect the existing storage architecture and database schema.
+4. Identify reusable components and existing design conventions.
+5. Check how the application currently handles file uploads and attachments.
+6. Identify potential conflicts with existing features.
+
+Then implement Creative Canvas as an independent feature.
+
+### Important Restrictions
+
+- Do not rebuild the entire application.
+- Do not redesign unrelated pages.
+- Do not remove or replace existing features.
+- Do not reset existing user data.
+- Do not break Messy Space, Chat with Buddies, AI Conversation Archive, Creative Preview, or Settings.
+- Do not create fake functionality that only looks interactive.
+- Do not silently replace real data with demo content.
+- Do not introduce unnecessary AI dependencies.
+
+If a requested capability is too large to implement reliably in one step, establish the correct architecture first and implement the feature in manageable stages.
+
+Do not pretend unfinished functionality is complete.
+
+### Suggested Implementation Priority
+
+**Phase 1 — Core Canvas**
+- Independent Creative Canvas navigation entry.
+- Create and manage multiple canvases.
+- Infinite pan and zoom.
+- Select, move, resize and rotate objects.
+- Text boxes and sticky notes.
+- Image upload and placement.
+- Basic drawing and eraser.
+- Undo and redo.
+- Background options.
+- Autosave and persistent storage.
+
+**Phase 2 — Creative Tools**
+- Shapes and connectors.
+- Frames.
+- Group and ungroup.
+- Object layering.
+- More drawing controls.
+- Improved touch and stylus support.
+
+**Phase 3 — Data Portability**
+- Native editable export.
+- Visual export.
+- Export-area selection.
+- Export quality settings.
+- Future compatibility with external creative applications.
+
+These phases are implementation priorities, not permission to ignore the underlying architecture of later phases.
+
+In particular, the data model must be designed for future import, export, and restoration from the beginning.
+
+### Final Requirement
+
+Creative Canvas should not feel like a secondary utility hidden inside Messy Space.
+
+It should be a complete, independent creative environment within Messy Inspiration.
+
+Its purpose is simple:
+
+**Give users a place where they can put their ideas together visually, without having to know what they are making yet.**

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -14,8 +14,9 @@ import {
   StickyNote,
   Trash2,
 } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 import { ArchiveMessage, ArchiveRecord } from '../../types/models';
-import { EXTERNAL_PLATFORM_LABELS } from '../../services/archiveImporter';
+import { getExternalPlatformLabels } from '../../services/archiveImporter';
 import { formatFullDateTime } from '../../utils/formatters';
 
 interface ArchiveDetailPageProps {
@@ -31,6 +32,13 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   onUpdateRecord,
   onDeleteRecord,
 }) => {
+  const { language, t } = useI18n();
+  const d = t.archive.detail;
+  const platformLabels = useMemo(
+    () => getExternalPlatformLabels(language),
+    [language]
+  );
+
   const [viewVersion, setViewVersion] = useState<'working' | 'original'>(
     record.editedMessages ? 'working' : 'original'
   );
@@ -60,15 +68,15 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   };
 
   const handleCopyTranscript = async () => {
+    const platLabel = platformLabels[record.sourcePlatform ?? 'other'];
     const text = [
-      `${displayTitle}（來源：${
-        EXTERNAL_PLATFORM_LABELS[record.sourcePlatform ?? 'other']
-      }）`,
+      `${displayTitle} (${d.platformMeta(platLabel)})`,
       '',
       ...displayMessages.map(
         (m) =>
-          `[${m.speakerName || (m.role === 'user' ? '使用者' : 'AI')} · ${formatFullDateTime(
-            m.timestamp
+          `[${m.speakerName || (m.role === 'user' ? d.speakerUser : d.speakerAi)} · ${formatFullDateTime(
+            m.timestamp,
+            language
           )}]\n${m.content}`
       ),
     ].join('\n\n');
@@ -119,7 +127,6 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   };
 
   const handleDeselectAll = () => {
-    // Clears selection WITHOUT leaving selection mode
     setSelectedMsgIds([]);
     setConfirmDeleteMessages(false);
   };
@@ -176,21 +183,21 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
         .length;
 
   return (
-    <div className="max-w-4xl mx-auto space-y-5">
-      {/* Microsoft Word-Inspired Horizontal Toolbar */}
+    <div className="max-w-4xl mx-auto space-y-5 min-w-0">
+      {/* Horizontal Toolbar (static on mobile to prevent wrapping overlap, sticky on md+) */}
       <div
         role="toolbar"
-        aria-label="對話紀錄工具列"
-        className="sticky top-0 z-20 rounded-xl bg-white/95 dark:bg-[#232421]/95 backdrop-blur-xs border border-[#1E1F1C]/12 dark:border-white/12 px-3 py-2 shadow-xs flex flex-wrap items-center justify-between gap-2"
+        aria-label={d.toolbarAria}
+        className="md:sticky md:top-0 z-20 rounded-xl bg-white/95 dark:bg-[#232421]/95 backdrop-blur-xs border border-[#1E1F1C]/12 dark:border-white/12 px-3 py-2 shadow-xs flex flex-wrap items-center justify-between gap-2 max-w-full"
       >
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
           <button
             type="button"
             onClick={onEnterEditMode}
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors cursor-pointer"
           >
             <Pencil className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#6BAF96]" />
-            <span>編輯</span>
+            <span>{d.edit}</span>
           </button>
 
           <button
@@ -203,7 +210,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             ) : (
               <Copy className="w-3.5 h-3.5 text-[#5D5B55] dark:text-[#A8A49B]" />
             )}
-            <span>{copiedNotice ? '已複製' : '複製'}</span>
+            <span>{copiedNotice ? d.copied : d.copy}</span>
           </button>
 
           <button
@@ -223,7 +230,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             ) : (
               <Archive className="w-3.5 h-3.5 text-[#5D5B55] dark:text-[#A8A49B]" />
             )}
-            <span>{record.isArchived ? '解除封存' : '封存'}</span>
+            <span>{record.isArchived ? d.unarchive : d.archive}</span>
           </button>
 
           <button
@@ -232,10 +239,10 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-red-500/10 hover:text-red-700 dark:hover:text-red-400 transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>刪除</span>
+            <span>{d.delete}</span>
           </button>
 
-          <div className="h-4 w-px bg-[#1E1F1C]/12 dark:bg-white/15 mx-1" />
+          <div className="h-4 w-px bg-[#1E1F1C]/12 dark:bg-white/15 mx-1 hidden sm:block" />
 
           <button
             type="button"
@@ -247,7 +254,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             }`}
           >
             <StickyNote className="w-3.5 h-3.5" />
-            <span>新增筆記</span>
+            <span>{d.addNote}</span>
           </button>
 
           <button
@@ -256,11 +263,11 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-[#6E6C66] dark:text-[#9D9A93] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>摘要（預留功能）</span>
+            <span>{d.summaryReserved}</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -278,7 +285,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             }`}
           >
             <CheckSquare className="w-3.5 h-3.5" />
-            <span>{selectionMode ? '退出選取' : '選取訊息'}</span>
+            <span>{selectionMode ? d.exitSelection : d.selectMessages}</span>
           </button>
 
           <button
@@ -301,7 +308,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                 record.isStarred ? 'fill-[#B68A45] text-[#B68A45]' : ''
               }`}
             />
-            <span>{record.isStarred ? '已收藏' : '收藏'}</span>
+            <span>{record.isStarred ? d.starred : d.star}</span>
           </button>
         </div>
       </div>
@@ -309,73 +316,69 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
       {/* Reserved Summary Feature Notice */}
       {summaryNotice && (
         <div className="rounded-lg bg-[#EFECE5] dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 px-4 py-2.5 text-xs text-[#4F4D47] dark:text-[#C2BEB5] flex items-center justify-between gap-2">
-          <span>
-            「對話摘要」已預留給後續階段實作。為保護原始匯入資料，不會在未經授權前自動改寫或摘要對話內容。
-          </span>
+          <span className="min-w-0 flex-1 wrap-anywhere">{d.summaryNoticeText}</span>
           <button
             type="button"
             onClick={() => setSummaryNotice(false)}
             className="text-[#2F5E4E] dark:text-[#6BAF96] font-medium shrink-0 cursor-pointer"
           >
-            關閉
+            {d.close}
           </button>
         </div>
       )}
 
       {/* Delete Whole Record Confirmation */}
       {confirmDeleteRecord && (
-        <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 px-4 py-3 text-xs text-red-900 dark:text-red-200 flex items-center justify-between gap-3">
-          <span>確定要永久刪除這筆匯入的外部對話紀錄嗎？此動作無法復原。</span>
+        <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 px-4 py-3 text-xs text-red-900 dark:text-red-200 flex flex-wrap items-center justify-between gap-3">
+          <span className="min-w-0 flex-1 wrap-anywhere">{d.confirmDeleteRecordText}</span>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onDeleteRecord(record.id)}
-              className="px-3 py-1 rounded bg-red-700 text-white hover:bg-red-800 cursor-pointer"
+              className="px-3 py-1.5 rounded bg-red-700 text-white hover:bg-red-800 cursor-pointer"
             >
-              確認刪除
+              {d.confirmDeleteRecordBtn}
             </button>
             <button
               type="button"
               onClick={() => setConfirmDeleteRecord(false)}
-              className="px-3 py-1 rounded bg-white dark:bg-[#272926] border border-red-200 dark:border-red-800 cursor-pointer"
+              className="px-3 py-1.5 rounded bg-white dark:bg-[#272926] border border-red-200 dark:border-red-800 cursor-pointer"
             >
-              取消
+              {t.chat.cancel}
             </button>
           </div>
         </div>
       )}
 
       {/* Metadata Header Card (Read Mode) */}
-      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5">
+      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E6C66] dark:text-[#9D9A93] mb-2 font-tabular">
-          <div className="flex flex-wrap items-center gap-2">
-            <span>
-              來源平台：{EXTERNAL_PLATFORM_LABELS[record.sourcePlatform ?? 'other']}
-            </span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+            <span>{d.platformMeta(platformLabels[record.sourcePlatform ?? 'other'])}</span>
             <span aria-hidden="true">·</span>
-            <span>
-              原始格式：{(record.originalFormat ?? 'json').toUpperCase()}
-            </span>
+            <span>{d.formatMeta((record.originalFormat ?? 'json').toUpperCase())}</span>
             <span aria-hidden="true">·</span>
-            <span>
-              匯入日期：{formatFullDateTime(record.importedAt ?? record.createdAt)}
+            <span className="wrap-anywhere">
+              {d.importedDateMeta(
+                formatFullDateTime(record.importedAt ?? record.createdAt, language)
+              )}
             </span>
           </div>
           {record.isArchived && (
             <span className="text-[#8C6D3F] dark:text-[#DFBE78] font-medium">
-              狀態：已封存
+              {d.archivedBadge}
             </span>
           )}
         </div>
 
-        <h3 className="text-xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+        <h3 className="text-lg sm:text-xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
           {displayTitle}
         </h3>
 
         {/* Original vs Edited Version Switcher */}
         {hasEditedVersion && (
           <div className="mt-3 pt-3 border-t border-[#1E1F1C]/8 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-[#EFECE5] dark:bg-[#171816]">
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#EFECE5] dark:bg-[#171816]">
               <button
                 type="button"
                 onClick={() => setViewVersion('working')}
@@ -385,7 +388,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                     : 'text-[#5D5B55] dark:text-[#9D9A93]'
                 }`}
               >
-                個人編修版本（{record.editedMessages?.length ?? 0} 則）
+                {d.workingVersionTab(record.editedMessages?.length ?? 0)}
               </button>
               <button
                 type="button"
@@ -396,11 +399,11 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                     : 'text-[#5D5B55] dark:text-[#9D9A93]'
                 }`}
               >
-                原始匯入保護版本（{record.rawMessages.length} 則）
+                {d.originalVersionTab(record.rawMessages.length)}
               </button>
             </div>
             <span className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
-              原始匯入版本受到唯讀保護，不會因編修或刪減訊息而遺失
+              {d.originalReadOnlyNote}
             </span>
           </div>
         )}
@@ -408,11 +411,11 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
 
       {/* Personal Notes (Stored Separately from Original Transcript) */}
       {showNotePanel && (
-        <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5">
+        <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2 mb-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
               <StickyNote className="w-4 h-4 text-[#8C6D3F]" />
-              <span>個人補充筆記（獨立保存，不影響原始對話）</span>
+              <span>{d.personalNotesHeading}</span>
             </div>
           </div>
           <textarea
@@ -425,51 +428,50 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                 updatedAt: Date.now(),
               })
             }
-            placeholder="寫下這份外部 AI 對話帶給你的靈感、矛盾點或想保留的原因⋯"
+            placeholder={d.personalNotesPlaceholder}
             className="w-full rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 px-3 py-2 text-xs leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
           />
         </div>
       )}
 
       {/* Selective Buddy Access Permissions Panel */}
-      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5">
+      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <Shield className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96]" />
-              <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-                Buddy 選擇性讀取授權
+              <Shield className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96] shrink-0" />
+              <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
+                {d.buddyAccessHeading}
               </h4>
             </div>
-            <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-1">
-              未授權的內容對「Chat with buddies」完全不可見；全域 AI 設定不會覆蓋此處的個別權限，且夥伴永遠無法修改或刪除紀錄。
+            <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-1 wrap-anywhere">
+              {d.buddyAccessDesc}
             </p>
           </div>
 
-          <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer shrink-0">
+          <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer max-w-full">
             <input
               type="checkbox"
               checked={buddyAccess.allowWholeConversation}
               onChange={toggleWholeConversationAccess}
-              className="w-4 h-4 accent-[#2F5E4E] cursor-pointer"
+              className="w-4 h-4 accent-[#2F5E4E] cursor-pointer shrink-0"
             />
-            <span>授權整份對話給夥伴讀取</span>
+            <span className="wrap-anywhere">{d.allowWholeConversation}</span>
           </label>
         </div>
 
-        <div className="mt-2.5 text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] font-tabular">
-          目前授權狀態：{authorisedMessageCount} / {displayMessages.length} 則訊息可供夥伴讀取
-          {!buddyAccess.allowWholeConversation &&
-            '（可在下方針對單一提問或 AI 回應個別授權）'}
+        <div className="mt-2.5 text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] font-tabular wrap-anywhere">
+          {d.buddyAccessStatus(authorisedMessageCount, displayMessages.length)}
+          {!buddyAccess.allowWholeConversation && d.buddyAccessHint}
         </div>
       </div>
 
       {/* Individual Message Selection Mode Bar */}
       {selectionMode && (
-        <div className="sticky top-[54px] z-10 rounded-xl bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/30 px-4 py-3 space-y-2.5">
+        <div className="md:sticky md:top-[56px] z-10 rounded-xl bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/30 px-4 py-3 space-y-2.5 max-w-full">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
-              訊息選取模式 · 已選取 {selectedMsgIds.length} 則訊息
+              {d.selectionModeStatus(selectedMsgIds.length)}
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -477,14 +479,14 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                 onClick={handleSelectAll}
                 className="px-2.5 py-1 text-xs rounded bg-white dark:bg-[#1C1D1B] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
               >
-                全選
+                {d.selectAll}
               </button>
               <button
                 type="button"
                 onClick={handleDeselectAll}
                 className="px-2.5 py-1 text-xs rounded bg-white dark:bg-[#1C1D1B] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
               >
-                取消全選
+                {d.deselectAll}
               </button>
               <button
                 type="button"
@@ -492,7 +494,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                 onClick={() => handleBatchAuthorizeSelected(true)}
                 className="px-2.5 py-1 text-xs rounded bg-[#2F5E4E] text-white disabled:opacity-40 cursor-pointer"
               >
-                授權已選給夥伴
+                {d.authoriseSelected}
               </button>
               <button
                 type="button"
@@ -500,7 +502,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                 onClick={() => handleBatchAuthorizeSelected(false)}
                 className="px-2.5 py-1 text-xs rounded bg-white dark:bg-[#1C1D1B] border border-[#1E1F1C]/12 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5] disabled:opacity-40 cursor-pointer"
               >
-                撤銷已選授權
+                {d.revokeSelected}
               </button>
               <button
                 type="button"
@@ -508,37 +510,35 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                 onClick={() => setConfirmDeleteMessages(true)}
                 className="px-2.5 py-1 text-xs rounded bg-red-700 text-white disabled:opacity-40 cursor-pointer"
               >
-                刪除已選
+                {d.deleteSelected}
               </button>
               <button
                 type="button"
                 onClick={handleCancelSelection}
                 className="px-2.5 py-1 text-xs text-[#4F4D47] dark:text-[#C2BEB5] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
               >
-                取消選取
+                {d.cancelSelection}
               </button>
             </div>
           </div>
 
           {confirmDeleteMessages && selectedMsgIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2F5E4E]/20 text-xs text-red-900 dark:text-red-200">
-              <span>
-                確定從個人編修版本中刪除這 {selectedMsgIds.length} 則訊息？（「原始匯入保護版本」仍會完整保留）
-              </span>
+              <span>{d.confirmDeleteMsgsText(selectedMsgIds.length)}</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleDeleteSelectedMessages}
                   className="px-2.5 py-1 rounded bg-red-700 text-white cursor-pointer"
                 >
-                  確定刪除訊息
+                  {d.confirmDeleteMsgsBtn}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteMessages(false)}
                   className="px-2.5 py-1 rounded bg-white dark:bg-[#1C1D1B] border border-[#1E1F1C]/15 cursor-pointer"
                 >
-                  取消
+                  {t.chat.cancel}
                 </button>
               </div>
             </div>
@@ -547,24 +547,24 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
       )}
 
       {/* Conversation Transcript */}
-      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#1E1F1C]/8 dark:border-white/10">
+      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#1E1F1C]/8 dark:border-white/10">
           <div className="flex items-center gap-2 text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
             <FileText className="w-4 h-4 text-[#6E6C66] dark:text-[#9D9A93]" />
             <span>
               {viewVersion === 'original'
-                ? '原始匯入對話全文（唯讀保護）'
-                : '個人編修版本對話內容'}
+                ? d.transcriptOriginalTitle
+                : d.transcriptWorkingTitle}
             </span>
           </div>
           <span className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
-            共 {displayMessages.length} 則訊息
+            {d.totalMessagesCount(displayMessages.length)}
           </span>
         </div>
 
         {displayMessages.length === 0 ? (
           <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] py-6 text-center">
-            目前這個編修版本沒有剩餘訊息，可切換至「原始匯入保護版本」檢視或於編輯模式還原。
+            {d.noWorkingMessages}
           </p>
         ) : (
           <div className="space-y-3.5">
@@ -588,25 +588,25 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                       type="checkbox"
                       checked={isChecked}
                       onChange={() => toggleSelectMsg(msg.id)}
-                      aria-label={`選取訊息 ${msg.id}`}
+                      aria-label={d.selectMsgAria(msg.id)}
                       className="mt-1 w-4 h-4 accent-[#2F5E4E] cursor-pointer shrink-0"
                     />
                   )}
 
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mb-1.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                        <span className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
                           {msg.speakerName ||
                             (msg.role === 'user'
-                              ? '使用者提問'
+                              ? d.speakerUser
                               : msg.role === 'assistant'
-                                ? 'AI 回應'
-                                : '系統訊息')}
+                                ? d.speakerAi
+                                : d.speakerSystem)}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-tabular">
-                          {formatFullDateTime(msg.timestamp)}
+                          {formatFullDateTime(msg.timestamp, language)}
                         </span>
                       </div>
 
@@ -616,29 +616,29 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                         onClick={() => toggleSingleMessageAccess(msg.id)}
                         title={
                           buddyAccess.allowWholeConversation
-                            ? '已授權整份對話'
+                            ? d.msgWholeAuthorisedTitle
                             : isMsgAuthorised
-                              ? '點擊撤銷此則訊息授權'
-                              : '點擊授權此則訊息給夥伴讀取'
+                              ? d.msgRevokeTitle
+                              : d.msgAuthoriseTitle
                         }
-                        className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer disabled:cursor-default ${
+                        className={`flex items-center gap-1 px-2.5 py-1 rounded text-[11px] transition-colors cursor-pointer disabled:cursor-default max-w-full ${
                           isMsgAuthorised
                             ? 'text-[#2F5E4E] dark:text-[#78C4A8] bg-[#EBF2EF] dark:bg-[#22352E]'
                             : 'text-[#7A7770] dark:text-[#9D9A93] hover:bg-[#EFECE5] dark:hover:bg-white/10'
                         }`}
                       >
                         {isMsgAuthorised ? (
-                          <Shield className="w-3 h-3" />
+                          <Shield className="w-3 h-3 shrink-0" />
                         ) : (
-                          <ShieldOff className="w-3 h-3" />
+                          <ShieldOff className="w-3 h-3 shrink-0" />
                         )}
-                        <span>
-                          {isMsgAuthorised ? '已授權夥伴讀取' : '未授權夥伴'}
+                        <span className="wrap-anywhere">
+                          {isMsgAuthorised ? d.msgAuthorised : d.msgUnauthorised}
                         </span>
                       </button>
                     </div>
 
-                    <div className="text-[13.5px] leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] whitespace-pre-wrap">
+                    <div className="text-[13.5px] leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] whitespace-pre-wrap wrap-anywhere">
                       {msg.content}
                     </div>
                   </div>

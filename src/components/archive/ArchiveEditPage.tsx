@@ -7,6 +7,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 import { ArchiveMessage, ArchiveRecord } from '../../types/models';
 import { formatFullDateTime } from '../../utils/formatters';
 
@@ -21,6 +22,9 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
   onSaveAndReturn,
   onCancelReturn,
 }) => {
+  const { language, t } = useI18n();
+  const ep = t.archive.editPage;
+
   const [titleDraft, setTitleDraft] = useState(
     record.editedTitle ?? record.title
   );
@@ -43,7 +47,7 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
     const newMsg: ArchiveMessage = {
       id: `edit_msg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       role: 'user',
-      speakerName: '編修補充',
+      speakerName: language === 'en' ? 'Working Note' : '編修補充',
       content: '',
       timestamp: Date.now(),
     };
@@ -66,39 +70,39 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-5">
+    <div className="max-w-4xl mx-auto space-y-5 min-w-0">
       {/* Top Editing Bar */}
-      <div className="sticky top-0 z-20 rounded-xl bg-white/95 dark:bg-[#232421]/95 backdrop-blur-xs border border-[#1E1F1C]/12 dark:border-white/12 px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      <div className="md:sticky md:top-0 z-20 rounded-xl bg-white/95 dark:bg-[#232421]/95 backdrop-blur-xs border border-[#1E1F1C]/12 dark:border-white/12 px-3 sm:px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={onCancelReturn}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-2 md:py-1.5 text-xs font-medium rounded-md text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>返回閱讀模式</span>
+            <span>{ep.backToRead}</span>
           </button>
-          <span className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-            編輯模式（個人編修版本）
+          <span className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
+            {ep.modeTitle}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
           <button
             type="button"
             onClick={handleRestoreOriginal}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#EFECE5] dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2 md:py-1.5 text-xs font-medium rounded-md bg-[#EFECE5] dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>載入原始匯入版本</span>
+            <span>{ep.restoreOriginal}</span>
           </button>
           <button
             type="button"
             onClick={handleSave}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer"
+            className="flex items-center gap-1.5 px-3.5 py-2 md:py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
-            <span>儲存編修並返回</span>
+            <span>{ep.saveAndReturn}</span>
           </button>
         </div>
       </div>
@@ -106,19 +110,19 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
       {/* Original Import Protection Banner */}
       <div className="rounded-xl bg-[#EFECE5] dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 px-4 py-3 flex items-start gap-2.5 text-xs text-[#46443F] dark:text-[#C2BEB5]">
         <Lock className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96] shrink-0 mt-0.5" />
-        <div>
+        <div className="min-w-0 flex-1 wrap-anywhere">
           <strong className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-            原始匯入內容受保護：
+            {ep.protectionTitle}{' '}
           </strong>
-          此頁面修改的是獨立保存的「個人編修版本」。原本匯入的 {record.rawMessages.length} 則原始訊息與時間戳記會完整封存，不會被覆寫或破壞。
+          {ep.protectionDesc(record.rawMessages.length)}
         </div>
       </div>
 
       {/* Working Title & Personal Notes */}
-      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 space-y-4">
+      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 space-y-4">
         <div>
           <label className="block text-xs font-medium text-[#5D5B55] dark:text-[#A8A49B] mb-1.5">
-            編修版本標題
+            {ep.workingTitleLabel}
           </label>
           <input
             type="text"
@@ -130,31 +134,31 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
 
         <div>
           <label className="block text-xs font-medium text-[#5D5B55] dark:text-[#A8A49B] mb-1.5">
-            個人補充筆記
+            {ep.personalNotesLabel}
           </label>
           <textarea
             rows={3}
             value={notesDraft}
             onChange={(e) => setNotesDraft(e.target.value)}
-            placeholder="整理這段外部 AI 對話的創作脈絡或提醒⋯"
+            placeholder={ep.personalNotesPlaceholder}
             className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
           />
         </div>
       </div>
 
       {/* Editable Working Messages */}
-      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
+      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-            編修對話訊息（共 {messagesDraft.length} 則）
+            {ep.messagesHeading(messagesDraft.length)}
           </h4>
           <button
             type="button"
             onClick={handleAddWorkingNoteMsg}
-            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#EFECE5] dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#E5E0D5] cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#EFECE5] dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>新增補充段落</span>
+            <span>{ep.addParagraph}</span>
           </button>
         </div>
 
@@ -162,10 +166,10 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
           {messagesDraft.map((msg) => (
             <div
               key={msg.id}
-              className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 p-3.5 space-y-2"
+              className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 p-3 sm:p-3.5 space-y-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                   <select
                     value={msg.role}
                     onChange={(e) =>
@@ -173,12 +177,12 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
                         role: e.target.value as ArchiveMessage['role'],
                       })
                     }
-                    aria-label="說話者角色"
+                    aria-label={ep.roleAria}
                     className="px-2 py-1 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4]"
                   >
-                    <option value="user">使用者</option>
-                    <option value="assistant">AI 回應</option>
-                    <option value="system">系統</option>
+                    <option value="user">{ep.roleUser}</option>
+                    <option value="assistant">{ep.roleAssistant}</option>
+                    <option value="system">{ep.roleSystem}</option>
                   </select>
                   <input
                     type="text"
@@ -186,20 +190,20 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
                     onChange={(e) =>
                       handleUpdateMsg(msg.id, { speakerName: e.target.value })
                     }
-                    placeholder="顯示名稱（選填）"
-                    className="px-2 py-1 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] w-36"
+                    placeholder={ep.speakerPlaceholder}
+                    className="px-2 py-1 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] w-full sm:w-40"
                   />
                   <span className="text-[11px] text-[#7A7770] font-tabular">
-                    {formatFullDateTime(msg.timestamp)}
+                    {formatFullDateTime(msg.timestamp, language)}
                   </span>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => handleRemoveMsg(msg.id)}
-                  title="從編修版本移除"
-                  aria-label="從編修版本移除"
-                  className="p-1 text-[#8A8780] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+                  title={ep.removeFromWorking}
+                  aria-label={ep.removeFromWorking}
+                  className="p-1.5 text-[#8A8780] hover:text-red-700 dark:hover:text-red-400 cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -211,7 +215,7 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
                 onChange={(e) =>
                   handleUpdateMsg(msg.id, { content: e.target.value })
                 }
-                className="w-full px-3 py-2 text-[13px] leading-relaxed rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
+                className="w-full min-w-0 px-3 py-2 text-[13px] leading-relaxed rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
               />
             </div>
           ))}

@@ -67,12 +67,30 @@ export interface ChatMessage {
   origin?: RecordOrigin;
 }
 
+export interface ChatFolder {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatTag {
+  id: string;
+  name: string;
+  color?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ChatThread {
   id: string;
   title: string;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
+  isStarred?: boolean;
+  folderId?: string | null;
+  tagIds?: string[];
   isArchived?: boolean;
   archivedAt?: number;
   origin?: RecordOrigin;
@@ -584,6 +602,9 @@ export interface WorkspaceExportBundle {
     title: string;
     createdAt: number;
     updatedAt: number;
+    isStarred?: boolean;
+    folderId?: string | null;
+    tagIds?: string[];
     isArchived?: boolean;
     archivedAt?: number;
     messages: Array<
@@ -594,6 +615,8 @@ export interface WorkspaceExportBundle {
       }
     >;
   }>;
+  chatFolders?: ChatFolder[];
+  chatTags?: ChatTag[];
   archiveRecords: ArchiveRecord[];
   archiveProjects?: ArchiveProject[];
   archiveFolders?: ArchiveFolder[];

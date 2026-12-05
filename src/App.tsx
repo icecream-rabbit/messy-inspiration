@@ -13,7 +13,9 @@ import {
   CanvasItem,
   CanvasItemType,
   ChatAttachment,
+  ChatFolder,
   ChatMessage,
+  ChatTag,
   ChatThread,
   CreativeCanvasDoc,
   CreativePreviewData,
@@ -46,6 +48,8 @@ import {
   saveArchiveRecord,
   saveArchiveTags,
   saveCanvasItem,
+  saveChatFolders,
+  saveChatTags,
   saveChatThread,
   saveCreativeCanvas,
   saveCreativePreview,
@@ -146,6 +150,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [creativeCanvases, setCreativeCanvases] = useState<CreativeCanvasDoc[]>([]);
   const [activeCreativeCanvasId, setActiveCreativeCanvasId] = useState<string>('');
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
+  const [chatFolders, setChatFolders] = useState<ChatFolder[]>([]);
+  const [chatTags, setChatTags] = useState<ChatTag[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const [archiveRecords, setArchiveRecords] = useState<ArchiveRecord[]>([]);
   const [archiveProjects, setArchiveProjects] = useState<ArchiveProject[]>([]);
@@ -280,6 +286,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           : data.creativeCanvases[0]?.id ?? ''
       );
       setChatThreads(data.chatThreads);
+      setChatFolders(data.chatFolders);
+      setChatTags(data.chatTags);
       setActiveThreadId((prev) =>
         data.chatThreads.some((th) => th.id === prev)
           ? prev
@@ -627,12 +635,189 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setChatThreads((prev) =>
       prev.map((th) => {
         if (th.id !== id) return th;
-        // Idempotent status toggle — preserves exact ID and messages, zero duplicate creation
+        // Idempotent status toggle — preserves exact ID, messages, star, folder, and tags
         if (Boolean(th.isArchived) === archive) return th;
         const updated: ChatThread = {
           ...th,
           isArchived: archive,
           archivedAt: archive ? Date.now() : undefined,
+        };
+        void saveChatThread(updated);
+        return updated;
+      })
+    );
+  }, []);
+
+  const handleToggleStarThread = useCallback((id: string) => {
+    setChatThreads((prev) =>
+      prev.map((th) => {
+        if (th.id !== id) return th;
+        const updated: ChatThread = {
+          ...th,
+          isStarred: !Boolean(th.isStarred),
+        };
+        void saveChatThread(updated);
+        return updated;
+      })
+    );
+  }, []);
+
+  const handleMoveThreadToFolder = useCallback(
+    (id: string, folderId: string | null) => {
+      const targetFolderId = folderId || null;
+      setChatThreads((prev) =>
+        prev.map((th) => {
+          if (th.id !== id) return th;
+          // Idempotent folder move — preserves exact ID, messages, star, tags, and archive state
+          if ((th.folderId ?? null) === targetFolderId) return th;
+          const updated: ChatThread = {
+            ...th,
+            folderId: targetFolderId,
+          };
+          void saveChatThread(updated);
+          return updated;
+        })
+      );
+    },
+    []
+  );
+
+  const handleToggleThreadTag = useCallback((id: string, tagId: string) => {
+    setChatThreads((prev) =>
+      prev.map((th) => {
+        if (th.id !== id) return th;
+        const existing = th.tagIds ?? [];
+        const nextTags = existing.includes(tagId)
+          ? existing.filter((tid) => tid !== tagId)
+          : Array.from(new Set([...existing, tagId]));
+        const updated: ChatThread = {
+          ...th,
+          tagIds: nextTags,
+        };
+        void saveChatThread(updated);
+        return updated;
+      })
+    );
+  }, []);
+
+  const handleCreateChatFolder = useCallback(
+    (name: string): ChatFolder | null => {
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+      const existing = chatFolders.find(
+        (f) => f.name.toLowerCase() === trimmed.toLowerCase()
+      );
+      if (existing) return existing;
+      const now = Date.now();
+      const created: ChatFolder = {
+        id: `cfolder_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const next = [...chatFolders, created];
+      setChatFolders(next);
+      void saveChatFolders(next);
+      return created;
+    },
+    [chatFolders]
+  );
+
+  const handleRenameChatFolder = useCallback((id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    setChatFolders((prev) => {
+      const duplicate = prev.some(
+        (f) => f.id !== id && f.name.toLowerCase() === trimmed.toLowerCase()
+      );
+      if (duplicate) return prev;
+      const next = prev.map((f) =>
+        f.id === id ? { ...f, name: trimmed, updatedAt: now } : f
+      );
+      void saveChatFolders(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteChatFolder = useCallback(
+    (id: string, moveToFolderId: string | null = null) => {
+      const targetId =
+        moveToFolderId && moveToFolderId !== id ? moveToFolderId : null;
+      setChatFolders((prev) => {
+        const next = prev.filter((f) => f.id !== id);
+        void saveChatFolders(next);
+        return next;
+      });
+      // Never delete Buddy conversations when deleting a folder
+      setChatThreads((prev) =>
+        prev.map((th) => {
+          if (th.folderId !== id) return th;
+          const updated: ChatThread = {
+            ...th,
+            folderId: targetId,
+          };
+          void saveChatThread(updated);
+          return updated;
+        })
+      );
+    },
+    []
+  );
+
+  const handleCreateChatTag = useCallback(
+    (name: string): ChatTag | null => {
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+      const existing = chatTags.find(
+        (tg) => tg.name.toLowerCase() === trimmed.toLowerCase()
+      );
+      if (existing) return existing;
+      const now = Date.now();
+      const created: ChatTag = {
+        id: `ctag_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        color: ARCHIVE_TAG_COLORS[chatTags.length % ARCHIVE_TAG_COLORS.length],
+        createdAt: now,
+        updatedAt: now,
+      };
+      const next = [...chatTags, created];
+      setChatTags(next);
+      void saveChatTags(next);
+      return created;
+    },
+    [chatTags]
+  );
+
+  const handleRenameChatTag = useCallback((id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    setChatTags((prev) => {
+      const duplicate = prev.some(
+        (tg) => tg.id !== id && tg.name.toLowerCase() === trimmed.toLowerCase()
+      );
+      if (duplicate) return prev;
+      const next = prev.map((tg) =>
+        tg.id === id ? { ...tg, name: trimmed, updatedAt: now } : tg
+      );
+      void saveChatTags(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteChatTag = useCallback((id: string) => {
+    setChatTags((prev) => {
+      const next = prev.filter((tg) => tg.id !== id);
+      void saveChatTags(next);
+      return next;
+    });
+    setChatThreads((prev) =>
+      prev.map((th) => {
+        if (!th.tagIds?.includes(id)) return th;
+        const updated: ChatThread = {
+          ...th,
+          tagIds: th.tagIds.filter((tid) => tid !== id),
         };
         void saveChatThread(updated);
         return updated;
@@ -1488,10 +1673,21 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               <div className="w-full h-full">
                 <ChatPanel
                   threads={chatThreads}
+                  folders={chatFolders}
+                  tags={chatTags}
                   activeThreadId={activeThreadId}
                   onSelectThread={setActiveThreadId}
                   onCreateThread={handleCreateThread}
                   onRenameThread={handleRenameThread}
+                  onToggleStarThread={handleToggleStarThread}
+                  onMoveThreadToFolder={handleMoveThreadToFolder}
+                  onToggleThreadTag={handleToggleThreadTag}
+                  onCreateFolder={handleCreateChatFolder}
+                  onRenameFolder={handleRenameChatFolder}
+                  onDeleteFolder={handleDeleteChatFolder}
+                  onCreateTag={handleCreateChatTag}
+                  onRenameTag={handleRenameChatTag}
+                  onDeleteTag={handleDeleteChatTag}
                   onToggleArchiveThread={handleToggleArchiveThread}
                   onDeleteThread={handleDeleteThread}
                   onSendMessage={handleSendMessage}
@@ -1612,10 +1808,21 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[100vw] sm:w-[390px] sm:max-w-[92vw] lg:static lg:z-auto lg:w-[380px] xl:w-[420px] shrink-0 h-full border-l border-[#1E1F1C]/10 dark:border-white/10 flex flex-col shadow-xl lg:shadow-none bg-[#FAF9F5] dark:bg-[#1C1D1B]">
             <ChatPanel
               threads={chatThreads}
+              folders={chatFolders}
+              tags={chatTags}
               activeThreadId={activeThreadId}
               onSelectThread={setActiveThreadId}
               onCreateThread={handleCreateThread}
               onRenameThread={handleRenameThread}
+              onToggleStarThread={handleToggleStarThread}
+              onMoveThreadToFolder={handleMoveThreadToFolder}
+              onToggleThreadTag={handleToggleThreadTag}
+              onCreateFolder={handleCreateChatFolder}
+              onRenameFolder={handleRenameChatFolder}
+              onDeleteFolder={handleDeleteChatFolder}
+              onCreateTag={handleCreateChatTag}
+              onRenameTag={handleRenameChatTag}
+              onDeleteTag={handleDeleteChatTag}
               onToggleArchiveThread={handleToggleArchiveThread}
               onDeleteThread={handleDeleteThread}
               onSendMessage={handleSendMessage}

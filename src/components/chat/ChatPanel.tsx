@@ -3,33 +3,62 @@ import {
   Archive,
   ArchiveRestore,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Eraser,
   FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   Image as ImageIcon,
   MessageSquarePlus,
+  MoreHorizontal,
   PanelRightClose,
-  Pencil,
   Paperclip,
+  Pencil,
+  Plus,
   RotateCw,
   Search,
   Send,
   Shield,
+  SlidersHorizontal,
+  Star,
+  Tag,
   Trash2,
   WifiOff,
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
-import { ChatAttachment, ChatMessage, ChatThread } from '../../types/models';
+import {
+  ChatAttachment,
+  ChatFolder,
+  ChatMessage,
+  ChatTag,
+  ChatThread,
+} from '../../types/models';
+import { filterChatThreads } from '../../utils/chatFilter';
 import { formatFileSize, formatRelativeOrDate } from '../../utils/formatters';
+
+const THREAD_LIST_PAGE_SIZE = 30;
 
 interface ChatPanelProps {
   threads: ChatThread[];
+  folders: ChatFolder[];
+  tags: ChatTag[];
   activeThreadId: string;
   onSelectThread: (id: string) => void;
   onCreateThread: () => void;
   onRenameThread: (id: string, newTitle: string) => void;
+  onToggleStarThread: (id: string) => void;
+  onMoveThreadToFolder: (id: string, folderId: string | null) => void;
+  onToggleThreadTag: (id: string, tagId: string) => void;
+  onCreateFolder: (name: string) => ChatFolder | null;
+  onRenameFolder: (id: string, name: string) => void;
+  onDeleteFolder: (id: string, moveToFolderId: string | null) => void;
+  onCreateTag: (name: string) => ChatTag | null;
+  onRenameTag: (id: string, name: string) => void;
+  onDeleteTag: (id: string) => void;
   onToggleArchiveThread: (id: string, archive: boolean) => void;
   onDeleteThread: (id: string) => void;
   onSendMessage: (
@@ -54,7 +83,9 @@ interface ChatPanelProps {
   onCollapseSidebar?: () => void;
 }
 
-const AttachmentThumb: React.FC<{ attachment: ChatAttachment }> = ({ attachment }) => {
+const AttachmentThumb: React.FC<{ attachment: ChatAttachment }> = ({
+  attachment,
+}) => {
   const { language } = useI18n();
   const url = useMemo(() => {
     if (!attachment.blob) return null;
@@ -96,10 +127,21 @@ const AttachmentThumb: React.FC<{ attachment: ChatAttachment }> = ({ attachment 
 
 export const ChatPanel: React.FC<ChatPanelProps> = ({
   threads,
+  folders,
+  tags,
   activeThreadId,
   onSelectThread,
   onCreateThread,
   onRenameThread,
+  onToggleStarThread,
+  onMoveThreadToFolder,
+  onToggleThreadTag,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onCreateTag,
+  onRenameTag,
+  onDeleteTag,
   onToggleArchiveThread,
   onDeleteThread,
   onSendMessage,
@@ -116,6 +158,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onCollapseSidebar,
 }) => {
   const { language, t } = useI18n();
+  const org = t.chat.org;
+
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.matchMedia('(max-width: 767px)').matches;
@@ -133,17 +177,65 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [threadSidebarOpen, setThreadSidebarOpen] = useState(() => {
     if (isSidebarMode) return false;
-    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches) {
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(max-width: 767px)').matches
+    ) {
       return false;
     }
     return true;
   });
+
+  // Search & lightweight filtering
   const [threadSearch, setThreadSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(threadSearch);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [threadSearch]);
+
+  const [showFilters, setShowFilters] = useState(false);
+  const [folderFilter, setFolderFilter] = useState<string>('all');
+  const [tagFilterIds, setTagFilterIds] = useState<string[]>([]);
+  const [visibleMatchLimit, setVisibleMatchLimit] = useState(THREAD_LIST_PAGE_SIZE);
+  const [visibleRecentLimit, setVisibleRecentLimit] = useState(THREAD_LIST_PAGE_SIZE);
+
+  // Sidebar collapsible sections
+  const [showStarredList, setShowStarredList] = useState(true);
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [showUngroupedOldList, setShowUngroupedOldList] = useState(true);
   const [showArchivedList, setShowArchivedList] = useState(false);
+
+  // Lightweight inline Folder & Tag management
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [folderMenuId, setFolderMenuId] = useState<string | null>(null);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = useState('');
+  const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
+  const [deleteFolderMoveTo, setDeleteFolderMoveTo] = useState<string>('');
+
+  const [showTagManager, setShowTagManager] = useState(false);
+  const [newTagManagerName, setNewTagManagerName] = useState('');
+  const [renamingTagId, setRenamingTagId] = useState<string | null>(null);
+  const [renameTagDraft, setRenameTagDraft] = useState('');
+  const [confirmDeleteTagId, setConfirmDeleteTagId] = useState<string | null>(null);
+
+  // Conversation row popover & inline rename / delete
+  const [openThreadMenuKey, setOpenThreadMenuKey] = useState<string | null>(null);
+  const [inlineNewFolderDraft, setInlineNewFolderDraft] = useState('');
+  const [inlineNewTagDraft, setInlineNewTagDraft] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Active conversation header quick popovers
+  const [headerFolderMenuOpen, setHeaderFolderMenuOpen] = useState(false);
+  const [headerTagMenuOpen, setHeaderTagMenuOpen] = useState(false);
+  const [headerTagDraft, setHeaderTagDraft] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messageEndRef = useRef<HTMLDivElement>(null);
@@ -153,7 +245,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   useEffect(() => {
     if (prefillPrompt && prefillPrompt.trim().length > 0) {
-      setInputValue((prev) => (prev ? `${prev}\n\n${prefillPrompt}` : prefillPrompt));
+      setInputValue((prev) =>
+        prev ? `${prev}\n\n${prefillPrompt}` : prefillPrompt
+      );
       onConsumePrefill?.();
     }
   }, [prefillPrompt, onConsumePrefill]);
@@ -162,28 +256,128 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     messageEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeThread?.messages.length]);
 
-  const { recentThreads, previousThreads, archivedThreads } = useMemo(() => {
-    const q = threadSearch.trim().toLowerCase();
-    const matches = threads
-      .filter((tItem) => {
-        if (!q) return true;
-        return (
-          tItem.title.toLowerCase().includes(q) ||
-          tItem.messages.some((m) => m.content.toLowerCase().includes(q))
-        );
-      })
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+  useEffect(() => {
+    setVisibleMatchLimit(THREAD_LIST_PAGE_SIZE);
+  }, [debouncedSearch, folderFilter, tagFilterIds]);
 
-    const active = matches.filter((tItem) => !tItem.isArchived);
-    const archived = matches.filter((tItem) => Boolean(tItem.isArchived));
+  // Clear stale folder/tag filters if deleted
+  useEffect(() => {
+    if (
+      folderFilter !== 'all' &&
+      folderFilter !== 'ungrouped' &&
+      !folders.some((f) => f.id === folderFilter)
+    ) {
+      setFolderFilter('all');
+    }
+  }, [folders, folderFilter]);
+
+  useEffect(() => {
+    setTagFilterIds((prev) => prev.filter((tid) => tags.some((tg) => tg.id === tid)));
+  }, [tags]);
+
+  const foldersById = useMemo(
+    () => new Map(folders.map((f) => [f.id, f])),
+    [folders]
+  );
+  const tagsById = useMemo(() => new Map(tags.map((tg) => [tg.id, tg])), [tags]);
+
+  const hasActiveQueryOrFilters =
+    debouncedSearch.trim().length > 0 ||
+    folderFilter !== 'all' ||
+    tagFilterIds.length > 0;
+
+  const activeFilterCount =
+    (folderFilter !== 'all' ? 1 : 0) + tagFilterIds.length;
+
+  const {
+    matchingActiveThreads,
+    matchingArchivedThreads,
+    recentThreads,
+    starredThreads,
+    ungroupedPreviousThreads,
+    archivedThreads,
+    activeThreadsByFolder,
+    totalThreadsByFolder,
+    tagUsageCounts,
+  } = useMemo(() => {
+    const sorted = [...threads].sort((a, b) => b.updatedAt - a.updatedAt);
+
+    const activeAll = sorted.filter((tItem) => !tItem.isArchived);
+    const archivedAll = sorted.filter((tItem) => Boolean(tItem.isArchived));
+
+    const filtered = hasActiveQueryOrFilters
+      ? filterChatThreads(sorted, {
+          searchQuery: debouncedSearch,
+          folderFilter,
+          tagIds: tagFilterIds,
+          foldersById,
+          tagsById,
+        })
+      : sorted;
+
+    const matchActive = filtered.filter((tItem) => !tItem.isArchived);
+    const matchArchived = filtered.filter((tItem) => Boolean(tItem.isArchived));
+
     const sevenDaysAgo = Date.now() - 86400000 * 7;
+    const recent = activeAll.filter((tItem) => tItem.updatedAt >= sevenDaysAgo);
+    const starred = activeAll.filter((tItem) => Boolean(tItem.isStarred));
+    const ungroupedPrev = activeAll.filter(
+      (tItem) => !tItem.folderId && tItem.updatedAt < sevenDaysAgo
+    );
+
+    const activeFolderMap = new Map<string, ChatThread[]>();
+    const totalFolderMap = new Map<string, number>();
+    const tagCounts = new Map<string, number>();
+
+    sorted.forEach((th) => {
+      if (th.folderId) {
+        totalFolderMap.set(th.folderId, (totalFolderMap.get(th.folderId) ?? 0) + 1);
+        if (!th.isArchived) {
+          const list = activeFolderMap.get(th.folderId) ?? [];
+          list.push(th);
+          activeFolderMap.set(th.folderId, list);
+        }
+      }
+      (th.tagIds ?? []).forEach((tid) => {
+        tagCounts.set(tid, (tagCounts.get(tid) ?? 0) + 1);
+      });
+    });
 
     return {
-      recentThreads: active.filter((tItem) => tItem.updatedAt >= sevenDaysAgo),
-      previousThreads: active.filter((tItem) => tItem.updatedAt < sevenDaysAgo),
-      archivedThreads: archived,
+      matchingActiveThreads: matchActive,
+      matchingArchivedThreads: matchArchived,
+      recentThreads: recent,
+      starredThreads: starred,
+      ungroupedPreviousThreads: ungroupedPrev,
+      archivedThreads: archivedAll,
+      activeThreadsByFolder: activeFolderMap,
+      totalThreadsByFolder: totalFolderMap,
+      tagUsageCounts: tagCounts,
     };
-  }, [threads, threadSearch]);
+  }, [
+    threads,
+    hasActiveQueryOrFilters,
+    debouncedSearch,
+    folderFilter,
+    tagFilterIds,
+    foldersById,
+    tagsById,
+  ]);
+
+  const clearSearchAndFilters = () => {
+    setThreadSearch('');
+    setDebouncedSearch('');
+    setFolderFilter('all');
+    setTagFilterIds([]);
+  };
+
+  const toggleTagFilter = (tagId: string) => {
+    setTagFilterIds((prev) =>
+      prev.includes(tagId)
+        ? prev.filter((id) => id !== tagId)
+        : [...prev, tagId]
+    );
+  };
 
   const handleAttachFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -192,7 +386,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     for (const file of Array.from(fileList)) {
       const isImage = file.type.startsWith('image/');
       let textExcerpt: string | undefined;
-      if (!isImage && (file.type.startsWith('text/') || /\.(txt|md|json)$/i.test(file.name))) {
+      if (
+        !isImage &&
+        (file.type.startsWith('text/') || /\.(txt|md|json)$/i.test(file.name))
+      ) {
         try {
           textExcerpt = (await file.text()).slice(0, 600);
         } catch {
@@ -231,6 +428,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   };
 
   const startRename = (thread: ChatThread) => {
+    setOpenThreadMenuKey(null);
     setRenamingId(thread.id);
     setRenameDraft(thread.title);
   };
@@ -245,15 +443,23 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   const shouldOverlaySidebar = isSidebarMode || isMobileViewport;
 
-  const renderThreadRow = (thread: ChatThread) => {
+  const renderThreadRow = (thread: ChatThread, sectionPrefix: string) => {
+    const rowKey = `${sectionPrefix}_${thread.id}`;
     const isCurrent = thread.id === activeThread?.id;
     const isRenaming = renamingId === thread.id;
     const isConfirmingDel = confirmDeleteId === thread.id;
+    const isMenuOpen = openThreadMenuKey === rowKey;
+    const threadFolder = thread.folderId
+      ? foldersById.get(thread.folderId) ?? null
+      : null;
+    const threadTags = (thread.tagIds ?? [])
+      .map((tid) => tagsById.get(tid))
+      .filter((tg): tg is ChatTag => Boolean(tg));
 
     return (
       <div
-        key={thread.id}
-        className={`group rounded-lg px-2.5 py-2 transition-colors ${
+        key={rowKey}
+        className={`relative group rounded-lg px-2.5 py-2 transition-colors min-w-0 ${
           isCurrent
             ? 'bg-white dark:bg-[#2A2C29] shadow-xs border border-[#1E1F1C]/8 dark:border-white/10'
             : 'hover:bg-white/65 dark:hover:bg-white/5'
@@ -278,13 +484,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             <button
               type="submit"
               aria-label={t.chat.confirmRenameAria}
-              className="p-1.5 text-[#2F5E4E] dark:text-[#6BAF96] cursor-pointer"
+              className="p-1.5 text-[#2F5E4E] dark:text-[#6BAF96] cursor-pointer shrink-0"
             >
               <Check className="w-3.5 h-3.5" />
             </button>
           </form>
         ) : isConfirmingDel ? (
-          <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center justify-between gap-2 text-xs min-w-0">
             <span className="text-red-700 dark:text-red-400 truncate">
               {t.chat.confirmDeleteShort}
             </span>
@@ -309,56 +515,251 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </div>
           </div>
         ) : (
-          <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-start justify-between gap-1 min-w-0">
             <button
               type="button"
               onClick={() => {
                 onSelectThread(thread.id);
+                setOpenThreadMenuKey(null);
                 if (shouldOverlaySidebar) setThreadSidebarOpen(false);
               }}
               className="flex-1 min-w-0 text-left cursor-pointer py-0.5"
             >
-              <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
-                {thread.title}
+              <div className="flex items-center gap-1 min-w-0">
+                {thread.isStarred && (
+                  <Star className="w-3 h-3 text-[#C28D38] fill-[#C28D38] shrink-0" />
+                )}
+                <span className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                  {thread.title}
+                </span>
               </div>
-              <div className="text-[10.5px] text-[#7A7770] dark:text-[#9D9A93] mt-0.5 font-tabular">
+              <div className="text-[10.5px] text-[#7A7770] dark:text-[#9D9A93] mt-0.5 font-tabular truncate">
                 {t.chat.messageCount(thread.messages.length)} ·{' '}
                 {formatRelativeOrDate(thread.updatedAt, language)}
               </div>
+
+              {(threadFolder || threadTags.length > 0) && (
+                <div className="flex flex-wrap items-center gap-1 mt-1 min-w-0">
+                  {threadFolder && sectionPrefix !== `folder_${threadFolder.id}` && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#E7ECE9] dark:bg-[#22322B] text-[10px] text-[#2F5E4E] dark:text-[#78C4A8] max-w-[120px] truncate">
+                      <Folder className="w-2.5 h-2.5 shrink-0" />
+                      <span className="truncate">{threadFolder.name}</span>
+                    </span>
+                  )}
+                  {threadTags.slice(0, 2).map((tg) => (
+                    <span
+                      key={tg.id}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#EFECE5] dark:bg-[#232421] text-[10px] text-[#4F4D47] dark:text-[#C2BEB5] max-w-[90px] truncate"
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: tg.color ?? '#2F5E4E' }}
+                      />
+                      <span className="truncate">{tg.name}</span>
+                    </span>
+                  ))}
+                  {threadTags.length > 2 && (
+                    <span className="text-[10px] text-[#7A7770] dark:text-[#9D9A93]">
+                      +{threadTags.length - 2}
+                    </span>
+                  )}
+                </div>
+              )}
             </button>
 
-            <div className="flex items-center gap-0.5 opacity-100 md:opacity-80 md:group-hover:opacity-100 shrink-0">
+            <div className="flex items-center gap-0.5 shrink-0 pt-0.5">
+              <button
+                type="button"
+                onClick={() => onToggleStarThread(thread.id)}
+                title={thread.isStarred ? org.unstarThread : org.starThread}
+                aria-label={thread.isStarred ? org.unstarThread : org.starThread}
+                className={`p-1 rounded cursor-pointer transition-opacity ${
+                  thread.isStarred
+                    ? 'text-[#C28D38] opacity-100'
+                    : 'text-[#6E6C66] dark:text-[#9D9A93] opacity-75 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 hover:text-[#C28D38]'
+                }`}
+              >
+                <Star
+                  className={`w-3.5 h-3.5 ${
+                    thread.isStarred ? 'fill-[#C28D38]' : ''
+                  }`}
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenThreadMenuKey((prev) => (prev === rowKey ? null : rowKey));
+                  setInlineNewFolderDraft('');
+                  setInlineNewTagDraft('');
+                }}
+                title={org.moreActionsAria}
+                aria-label={org.moreActionsAria}
+                aria-expanded={isMenuOpen}
+                className="p-1 rounded text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Lightweight Inline Three-Dot Popover Menu */}
+        {isMenuOpen && !isRenaming && !isConfirmingDel && (
+          <div className="mt-2 p-2.5 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-md space-y-2.5 text-xs min-w-0">
+            {/* Folder Assignment */}
+            <div className="space-y-1">
+              <div className="text-[10.5px] font-semibold text-[#6E6C66] dark:text-[#9D9A93] flex items-center gap-1">
+                <Folder className="w-3 h-3" />
+                <span>{org.moveToFolder}</span>
+              </div>
+              <select
+                value={thread.folderId ?? ''}
+                onChange={(e) =>
+                  onMoveThreadToFolder(thread.id, e.target.value || null)
+                }
+                aria-label={org.moveToFolder}
+                className="w-full min-w-0 px-2 py-1 text-xs rounded bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
+              >
+                <option value="">{org.ungroupedFolder}</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const created = onCreateFolder(inlineNewFolderDraft);
+                  if (created) {
+                    onMoveThreadToFolder(thread.id, created.id);
+                    setExpandedFolders((prev) => ({ ...prev, [created.id]: true }));
+                    setInlineNewFolderDraft('');
+                  }
+                }}
+                className="flex items-center gap-1 pt-0.5"
+              >
+                <input
+                  type="text"
+                  value={inlineNewFolderDraft}
+                  onChange={(e) => setInlineNewFolderDraft(e.target.value)}
+                  placeholder={org.newFolderPlaceholder}
+                  className="flex-1 min-w-0 px-2 py-1 text-[11px] rounded bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-2 py-1 text-[11px] font-medium rounded bg-[#EFECE5] dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] cursor-pointer shrink-0"
+                >
+                  {org.createFolderBtn}
+                </button>
+              </form>
+            </div>
+
+            {/* Tag Assignment */}
+            <div className="space-y-1 pt-1.5 border-t border-[#1E1F1C]/8 dark:border-white/10">
+              <div className="text-[10.5px] font-semibold text-[#6E6C66] dark:text-[#9D9A93] flex items-center gap-1">
+                <Tag className="w-3 h-3" />
+                <span>{org.tagsLabel}</span>
+              </div>
+              {tags.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {tags.map((tg) => {
+                    const selected = (thread.tagIds ?? []).includes(tg.id);
+                    return (
+                      <button
+                        key={tg.id}
+                        type="button"
+                        onClick={() => onToggleThreadTag(thread.id, tg.id)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border transition-colors cursor-pointer max-w-full ${
+                          selected
+                            ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                            : 'bg-[#FAF9F5] dark:bg-[#171816] text-[#4F4D47] dark:text-[#C2BEB5] border-[#1E1F1C]/12 dark:border-white/12'
+                        }`}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: selected
+                              ? '#FFFFFF'
+                              : (tg.color ?? '#2F5E4E'),
+                          }}
+                        />
+                        <span className="truncate">{tg.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const created = onCreateTag(inlineNewTagDraft);
+                  if (created) {
+                    if (!(thread.tagIds ?? []).includes(created.id)) {
+                      onToggleThreadTag(thread.id, created.id);
+                    }
+                    setInlineNewTagDraft('');
+                  }
+                }}
+                className="flex items-center gap-1 pt-0.5"
+              >
+                <input
+                  type="text"
+                  value={inlineNewTagDraft}
+                  onChange={(e) => setInlineNewTagDraft(e.target.value)}
+                  placeholder={org.addTagPlaceholder}
+                  className="flex-1 min-w-0 px-2 py-1 text-[11px] rounded bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-2 py-1 text-[11px] font-medium rounded bg-[#EFECE5] dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] cursor-pointer shrink-0"
+                >
+                  {org.addTagBtn}
+                </button>
+              </form>
+            </div>
+
+            {/* Row Management Actions: Rename / Archive / Delete */}
+            <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t border-[#1E1F1C]/8 dark:border-white/10">
               <button
                 type="button"
                 onClick={() => startRename(thread)}
-                title={t.chat.renameThread}
-                aria-label={t.chat.renameThread}
-                className="p-1.5 rounded text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 cursor-pointer"
+                className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
               >
-                <Pencil className="w-3.5 h-3.5" />
+                <Pencil className="w-3 h-3" />
+                <span>{t.chat.renameThread}</span>
               </button>
               <button
                 type="button"
-                onClick={() => onToggleArchiveThread(thread.id, !thread.isArchived)}
-                title={thread.isArchived ? t.chat.unarchiveThread : t.chat.archiveThread}
-                aria-label={thread.isArchived ? t.chat.unarchiveThread : t.chat.archiveThread}
-                className="p-1.5 rounded text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#2F5E4E] dark:hover:text-[#6BAF96] hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 cursor-pointer"
+                onClick={() => {
+                  onToggleArchiveThread(thread.id, !thread.isArchived);
+                  setOpenThreadMenuKey(null);
+                }}
+                className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
               >
                 {thread.isArchived ? (
-                  <ArchiveRestore className="w-3.5 h-3.5" />
+                  <ArchiveRestore className="w-3 h-3" />
                 ) : (
-                  <Archive className="w-3.5 h-3.5" />
+                  <Archive className="w-3 h-3" />
                 )}
+                <span>
+                  {thread.isArchived
+                    ? t.chat.unarchiveThread
+                    : t.chat.archiveThread}
+                </span>
               </button>
               {threads.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => setConfirmDeleteId(thread.id)}
-                  title={t.chat.deleteThread}
-                  aria-label={t.chat.deleteThread}
-                  className="p-1.5 rounded text-[#6E6C66] dark:text-[#9D9A93] hover:text-red-700 dark:hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                  onClick={() => {
+                    setOpenThreadMenuKey(null);
+                    setConfirmDeleteId(thread.id);
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-red-700 dark:text-red-400 hover:bg-red-500/10 cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-3 h-3" />
+                  <span>{t.chat.deleteThread}</span>
                 </button>
               )}
             </div>
@@ -367,6 +768,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       </div>
     );
   };
+
+  const activeThreadFolder = activeThread?.folderId
+    ? foldersById.get(activeThread.folderId) ?? null
+    : null;
+  const activeThreadTags = (activeThread?.tagIds ?? [])
+    .map((tid) => tagsById.get(tid))
+    .filter((tg): tg is ChatTag => Boolean(tg));
 
   return (
     <section
@@ -394,19 +802,20 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         />
       )}
 
-      {/* Persistent Recent Chats Sidebar (Inline on Desktop/Tablet, Drawer on Mobile / Right-Column Mode) */}
+      {/* Persistent Lightweight Chat Sidebar */}
       {threadSidebarOpen && (
         <aside
           aria-label={t.chat.sidebarAria}
           className={`${
             isSidebarMode
-              ? 'absolute inset-y-0 left-0 z-30 w-[272px] max-w-[85%] shadow-xl'
+              ? 'absolute inset-y-0 left-0 z-30 w-[280px] max-w-[88%] shadow-xl'
               : isMobileViewport
-                ? 'absolute inset-y-0 left-0 z-30 w-[85vw] max-w-[300px] shadow-xl'
-                : 'w-[252px] shrink-0'
-          } flex flex-col bg-[#F2EFE8] dark:bg-[#171816] border-r border-[#1E1F1C]/10 dark:border-white/10`}
+                ? 'absolute inset-y-0 left-0 z-30 w-[86vw] max-w-[310px] shadow-xl'
+                : 'w-[272px] shrink-0'
+          } flex flex-col bg-[#F2EFE8] dark:bg-[#171816] border-r border-[#1E1F1C]/10 dark:border-white/10 min-w-0`}
         >
-          <div className="p-3 border-b border-[#1E1F1C]/8 dark:border-white/10 space-y-2.5">
+          {/* Sidebar Header: New Chat + Collapse + Search + Filter Toggle */}
+          <div className="p-3 border-b border-[#1E1F1C]/8 dark:border-white/10 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -414,183 +823,1038 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   onCreateThread();
                   if (shouldOverlaySidebar) setThreadSidebarOpen(false);
                 }}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white transition-colors cursor-pointer"
+                className="flex-1 min-w-0 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white transition-colors cursor-pointer"
               >
-                <MessageSquarePlus className="w-3.5 h-3.5" />
-                <span>{t.chat.newChat}</span>
+                <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t.chat.newChat}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setThreadSidebarOpen(false)}
                 title={t.chat.closeRecentDrawer}
                 aria-label={t.chat.closeRecentDrawer}
-                className="p-2 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 cursor-pointer"
+                className="p-2 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 cursor-pointer shrink-0"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="relative flex items-center">
-              <Search className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] absolute left-2.5 pointer-events-none" />
-              <input
-                type="text"
-                value={threadSearch}
-                onChange={(e) => setThreadSearch(e.target.value)}
-                placeholder={t.chat.searchPlaceholder}
-                aria-label={t.chat.searchAria}
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] placeholder:text-[#8A8780] focus:outline-none focus:border-[#2F5E4E]"
-              />
-            </div>
-          </div>
-
-          <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-4">
-            {/* Recent Chats */}
-            <div>
-              <div className="px-2 mb-1 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
-                {t.chat.recentHeading(recentThreads.length)}
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0 flex items-center">
+                <Search className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] absolute left-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={threadSearch}
+                  onChange={(e) => setThreadSearch(e.target.value)}
+                  placeholder={t.chat.searchPlaceholder}
+                  aria-label={t.chat.searchAria}
+                  className="w-full min-w-0 pl-8 pr-7 py-1.5 text-xs rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] placeholder:text-[#8A8780] focus:outline-none focus:border-[#2F5E4E]"
+                />
+                {threadSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setThreadSearch('');
+                      setDebouncedSearch('');
+                    }}
+                    aria-label={org.clearSearchAndFilters}
+                    className="absolute right-2 p-0.5 text-[#7A7770] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
-              {recentThreads.length === 0 ? (
-                <p className="px-2 py-1.5 text-xs text-[#8A8780] dark:text-[#78756E]">
-                  {t.chat.noRecentThreads}
-                </p>
-              ) : (
-                <div className="space-y-1">{recentThreads.map(renderThreadRow)}</div>
-              )}
-            </div>
 
-            {/* Previous Conversations */}
-            {previousThreads.length > 0 && (
-              <div>
-                <div className="px-2 mb-1 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
-                  {t.chat.previousHeading(previousThreads.length)}
-                </div>
-                <div className="space-y-1">{previousThreads.map(renderThreadRow)}</div>
-              </div>
-            )}
-
-            {/* Archived Conversations */}
-            <div className="pt-2 border-t border-[#1E1F1C]/8 dark:border-white/10">
               <button
                 type="button"
-                onClick={() => setShowArchivedList((prev) => !prev)}
-                className="w-full flex items-center justify-between px-2 py-1.5 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                onClick={() => setShowFilters((prev) => !prev)}
+                aria-label={org.filterToggleAria}
+                aria-expanded={showFilters}
+                className={`relative p-1.5 rounded-md border transition-colors cursor-pointer shrink-0 ${
+                  showFilters || activeFilterCount > 0
+                    ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                    : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/10 dark:border-white/12 text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white'
+                }`}
               >
-                <span className="font-tabular">
-                  {t.chat.archivedHeading(archivedThreads.length)}
-                </span>
-                <span>{showArchivedList ? t.chat.hide : t.chat.show}</span>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                {activeFilterCount > 0 && (
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#C28D38] text-[9px] font-bold text-white flex items-center justify-center">
+                    {activeFilterCount}
+                  </span>
+                )}
               </button>
-              {showArchivedList && (
-                <div className="mt-1 space-y-1">
-                  {archivedThreads.length === 0 ? (
-                    <p className="px-2 py-1 text-xs text-[#8A8780]">
-                      {t.chat.noArchivedThreads}
-                    </p>
-                  ) : (
-                    archivedThreads.map(renderThreadRow)
+            </div>
+
+            {/* Compact Folder & Tag Filter Strip */}
+            {(showFilters || activeFilterCount > 0) && (
+              <div className="p-2 rounded-lg bg-white/80 dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <select
+                    value={folderFilter}
+                    onChange={(e) => setFolderFilter(e.target.value)}
+                    aria-label={org.filterFolderAria}
+                    className="flex-1 min-w-0 px-2 py-1 text-[11px] rounded bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none"
+                  >
+                    <option value="all">{org.allFolders}</option>
+                    <option value="ungrouped">{org.ungroupedFolder}</option>
+                    {folders.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  {hasActiveQueryOrFilters && (
+                    <button
+                      type="button"
+                      onClick={clearSearchAndFilters}
+                      className="text-[11px] text-[#2F5E4E] dark:text-[#78C4A8] hover:underline shrink-0 cursor-pointer"
+                    >
+                      {org.clearSearchAndFilters}
+                    </button>
                   )}
                 </div>
-              )}
-            </div>
+
+                {tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {tags.map((tg) => {
+                      const active = tagFilterIds.includes(tg.id);
+                      return (
+                        <button
+                          key={tg.id}
+                          type="button"
+                          onClick={() => toggleTagFilter(tg.id)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] border transition-colors cursor-pointer max-w-full ${
+                            active
+                              ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                              : 'bg-[#FAF9F5] dark:bg-[#171816] text-[#4F4D47] dark:text-[#C2BEB5] border-[#1E1F1C]/10 dark:border-white/12'
+                          }`}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: active
+                                ? '#FFFFFF'
+                                : (tg.color ?? '#2F5E4E'),
+                            }}
+                          />
+                          <span className="truncate">{tg.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Sidebar Scrollable Sections */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-4">
+            {hasActiveQueryOrFilters ? (
+              /* Search & Filtered View */
+              <div className="space-y-3">
+                <div className="flex items-center justify-between px-2">
+                  <span className="text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
+                    {org.matchingHeading(matchingActiveThreads.length)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearSearchAndFilters}
+                    className="text-[11px] text-[#2F5E4E] dark:text-[#78C4A8] hover:underline cursor-pointer"
+                  >
+                    {org.clearSearchAndFilters}
+                  </button>
+                </div>
+
+                {matchingActiveThreads.length === 0 &&
+                matchingArchivedThreads.length === 0 ? (
+                  <div className="px-2 py-5 text-center space-y-2">
+                    <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93]">
+                      {org.noMatchingThreads}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={clearSearchAndFilters}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
+                    >
+                      {org.clearSearchAndFilters}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1">
+                      {matchingActiveThreads
+                        .slice(0, visibleMatchLimit)
+                        .map((th) => renderThreadRow(th, 'match'))}
+                    </div>
+                    {matchingActiveThreads.length > visibleMatchLimit && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleMatchLimit(
+                            (prev) => prev + THREAD_LIST_PAGE_SIZE
+                          )
+                        }
+                        className="w-full py-1.5 text-[11px] font-medium rounded-md bg-white/75 dark:bg-[#232421] text-[#2F5E4E] dark:text-[#78C4A8] hover:bg-white dark:hover:bg-[#2A2C29] cursor-pointer"
+                      >
+                        {org.showMoreBtn(
+                          matchingActiveThreads.length - visibleMatchLimit
+                        )}
+                      </button>
+                    )}
+
+                    {matchingArchivedThreads.length > 0 && (
+                      <div className="pt-2 border-t border-[#1E1F1C]/8 dark:border-white/10">
+                        <div className="px-2 mb-1 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
+                          {t.chat.archivedHeading(matchingArchivedThreads.length)}
+                        </div>
+                        <div className="space-y-1">
+                          {matchingArchivedThreads.map((th) =>
+                            renderThreadRow(th, 'match_arch')
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              /* Standard Lightweight Organization View */
+              <>
+                {/* Starred Section */}
+                {starredThreads.length > 0 && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowStarredList((prev) => !prev)}
+                      className="w-full flex items-center justify-between px-2 mb-1 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1 font-tabular">
+                        <Star className="w-3 h-3 text-[#C28D38] fill-[#C28D38]" />
+                        <span>{org.starredHeading(starredThreads.length)}</span>
+                      </span>
+                      {showStarredList ? (
+                        <ChevronDown className="w-3 h-3" />
+                      ) : (
+                        <ChevronRight className="w-3 h-3" />
+                      )}
+                    </button>
+                    {showStarredList && (
+                      <div className="space-y-1">
+                        {starredThreads.map((th) =>
+                          renderThreadRow(th, 'starred')
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Recent Chats */}
+                <div>
+                  <div className="px-2 mb-1 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
+                    {t.chat.recentHeading(recentThreads.length)}
+                  </div>
+                  {recentThreads.length === 0 ? (
+                    <p className="px-2 py-1.5 text-xs text-[#8A8780] dark:text-[#78756E]">
+                      {t.chat.noRecentThreads}
+                    </p>
+                  ) : (
+                    <>
+                      <div className="space-y-1">
+                        {recentThreads
+                          .slice(0, visibleRecentLimit)
+                          .map((th) => renderThreadRow(th, 'recent'))}
+                      </div>
+                      {recentThreads.length > visibleRecentLimit && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleRecentLimit(
+                              (prev) => prev + THREAD_LIST_PAGE_SIZE
+                            )
+                          }
+                          className="w-full mt-1 py-1.5 text-[11px] font-medium rounded-md bg-white/75 dark:bg-[#232421] text-[#2F5E4E] dark:text-[#78C4A8] hover:bg-white dark:hover:bg-[#2A2C29] cursor-pointer"
+                        >
+                          {org.showMoreBtn(
+                            recentThreads.length - visibleRecentLimit
+                          )}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Folders (1-level) + Lightweight Tag Manager Trigger */}
+                <div className="pt-2 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1 px-2">
+                    <span className="text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
+                      {org.foldersHeading(folders.length)}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowTagManager((prev) => !prev)}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] cursor-pointer transition-colors ${
+                          showTagManager
+                            ? 'bg-[#2F5E4E] text-white'
+                            : 'text-[#6E6C66] dark:text-[#9D9A93] hover:bg-white/70 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        <Tag className="w-3 h-3" />
+                        <span>{org.manageTagsBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreatingFolder((prev) => !prev);
+                          setNewFolderName('');
+                        }}
+                        title={org.newFolderBtn}
+                        aria-label={org.newFolderBtn}
+                        className="p-1 rounded text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        <FolderPlus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Inline New Folder Input */}
+                  {creatingFolder && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const created = onCreateFolder(newFolderName);
+                        if (created) {
+                          setExpandedFolders((prev) => ({
+                            ...prev,
+                            [created.id]: true,
+                          }));
+                          setNewFolderName('');
+                          setCreatingFolder(false);
+                        }
+                      }}
+                      className="flex items-center gap-1 px-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={newFolderName}
+                        onChange={(e) => setNewFolderName(e.target.value)}
+                        placeholder={org.newFolderPlaceholder}
+                        autoFocus
+                        className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-white dark:bg-[#232421] border border-[#2F5E4E] text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="px-2 py-1 text-[11px] font-medium rounded bg-[#2F5E4E] text-white cursor-pointer shrink-0"
+                      >
+                        {org.createFolderBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCreatingFolder(false)}
+                        className="p-1 text-[#7A7770] cursor-pointer shrink-0"
+                        aria-label={t.chat.cancel}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  )}
+
+                  {/* Compact Inline Tag Manager */}
+                  {showTagManager && (
+                    <div className="mx-1 p-2 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                          {org.tagsLabel} ({tags.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowTagManager(false)}
+                          className="p-0.5 text-[#7A7770] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                          aria-label={t.chat.cancel}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (onCreateTag(newTagManagerName)) {
+                            setNewTagManagerName('');
+                          }
+                        }}
+                        className="flex items-center gap-1"
+                      >
+                        <input
+                          type="text"
+                          value={newTagManagerName}
+                          onChange={(e) => setNewTagManagerName(e.target.value)}
+                          placeholder={org.addTagPlaceholder}
+                          className="flex-1 min-w-0 px-2 py-1 text-[11px] rounded bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="px-2 py-1 text-[11px] font-medium rounded bg-[#2F5E4E] text-white cursor-pointer shrink-0"
+                        >
+                          {org.addTagBtn}
+                        </button>
+                      </form>
+
+                      {tags.length === 0 ? (
+                        <p className="text-[11px] text-[#8A8780]">
+                          {org.noTagsYet}
+                        </p>
+                      ) : (
+                        <div className="space-y-1 max-h-40 overflow-y-auto">
+                          {tags.map((tg) => {
+                            const count = tagUsageCounts.get(tg.id) ?? 0;
+                            const isRen = renamingTagId === tg.id;
+                            const isDel = confirmDeleteTagId === tg.id;
+                            return (
+                              <div
+                                key={tg.id}
+                                className="rounded px-1.5 py-1 bg-[#FAF9F5] dark:bg-[#171816] text-[11px] space-y-1"
+                              >
+                                {isRen ? (
+                                  <form
+                                    onSubmit={(e) => {
+                                      e.preventDefault();
+                                      onRenameTag(tg.id, renameTagDraft);
+                                      setRenamingTagId(null);
+                                    }}
+                                    className="flex items-center gap-1"
+                                  >
+                                    <input
+                                      type="text"
+                                      value={renameTagDraft}
+                                      onChange={(e) =>
+                                        setRenameTagDraft(e.target.value)
+                                      }
+                                      autoFocus
+                                      className="flex-1 min-w-0 px-1.5 py-0.5 text-[11px] rounded bg-white dark:bg-[#232421] border border-[#2F5E4E] text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none"
+                                    />
+                                    <button
+                                      type="submit"
+                                      className="p-0.5 text-[#2F5E4E] dark:text-[#78C4A8] cursor-pointer"
+                                      aria-label={t.chat.confirmRenameAria}
+                                    >
+                                      <Check className="w-3 h-3" />
+                                    </button>
+                                  </form>
+                                ) : isDel ? (
+                                  <div className="space-y-1">
+                                    <div className="text-[10.5px] text-red-700 dark:text-red-400 break-words">
+                                      {org.deleteTagConfirm(tg.name, count)}
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onDeleteTag(tg.id);
+                                          setConfirmDeleteTagId(null);
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-red-700 text-white text-[10.5px] cursor-pointer"
+                                      >
+                                        {t.chat.delete}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteTagId(null)}
+                                        className="px-2 py-0.5 rounded bg-[#EFECE5] dark:bg-[#2A2C29] text-[10.5px] cursor-pointer"
+                                      >
+                                        {t.chat.cancel}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-between gap-1 min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleTagFilter(tg.id)}
+                                      className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                                    >
+                                      <span
+                                        className="w-2 h-2 rounded-full shrink-0"
+                                        style={{
+                                          backgroundColor: tg.color ?? '#2F5E4E',
+                                        }}
+                                      />
+                                      <span className="truncate text-[#1E1F1C] dark:text-[#ECEAE4]">
+                                        {tg.name}
+                                      </span>
+                                      <span className="text-[10px] text-[#8A8780] font-tabular shrink-0">
+                                        ({count})
+                                      </span>
+                                    </button>
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRenamingTagId(tg.id);
+                                          setRenameTagDraft(tg.name);
+                                        }}
+                                        aria-label={org.renameTag}
+                                        className="p-1 text-[#7A7770] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteTagId(tg.id)}
+                                        aria-label={org.deleteTag}
+                                        className="p-1 text-[#7A7770] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Folder List */}
+                  {folders.length === 0 ? (
+                    <p className="px-2 py-1 text-xs text-[#8A8780]">
+                      {org.noFoldersYet}
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {folders.map((folder) => {
+                        const folderActiveThreads =
+                          activeThreadsByFolder.get(folder.id) ?? [];
+                        const totalInFolder =
+                          totalThreadsByFolder.get(folder.id) ?? 0;
+                        const isExpanded = expandedFolders[folder.id] ?? false;
+                        const isRenaming = renamingFolderId === folder.id;
+                        const isDeleting = deletingFolderId === folder.id;
+                        const isMenuOpen = folderMenuId === folder.id;
+
+                        return (
+                          <div key={folder.id} className="space-y-1 min-w-0">
+                            {isRenaming ? (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  onRenameFolder(folder.id, renameFolderDraft);
+                                  setRenamingFolderId(null);
+                                }}
+                                className="flex items-center gap-1 px-1.5 py-1"
+                              >
+                                <input
+                                  type="text"
+                                  value={renameFolderDraft}
+                                  onChange={(e) =>
+                                    setRenameFolderDraft(e.target.value)
+                                  }
+                                  autoFocus
+                                  className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-white dark:bg-[#232421] border border-[#2F5E4E] text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  aria-label={t.chat.confirmRenameAria}
+                                  className="p-1 text-[#2F5E4E] dark:text-[#78C4A8] cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                              </form>
+                            ) : isDeleting ? (
+                              <div className="mx-1 p-2 rounded-lg bg-white dark:bg-[#232421] border border-red-200 dark:border-red-900/60 space-y-2 text-[11px]">
+                                <p className="text-[#1E1F1C] dark:text-[#ECEAE4] break-words">
+                                  {org.deleteFolderPrompt(
+                                    folder.name,
+                                    totalInFolder
+                                  )}
+                                </p>
+                                {totalInFolder > 0 && (
+                                  <select
+                                    value={deleteFolderMoveTo}
+                                    onChange={(e) =>
+                                      setDeleteFolderMoveTo(e.target.value)
+                                    }
+                                    className="w-full min-w-0 px-2 py-1 rounded bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4]"
+                                  >
+                                    <option value="">
+                                      {org.deleteFolderMoveUngrouped}
+                                    </option>
+                                    {folders
+                                      .filter((other) => other.id !== folder.id)
+                                      .map((other) => (
+                                        <option key={other.id} value={other.id}>
+                                          {org.deleteFolderMoveTarget}:{' '}
+                                          {other.name}
+                                        </option>
+                                      ))}
+                                  </select>
+                                )}
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteFolder(
+                                        folder.id,
+                                        deleteFolderMoveTo || null
+                                      );
+                                      setDeletingFolderId(null);
+                                      setDeleteFolderMoveTo('');
+                                    }}
+                                    className="px-2 py-1 rounded bg-red-700 text-white font-medium cursor-pointer"
+                                  >
+                                    {org.deleteFolderConfirmBtn}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeletingFolderId(null)}
+                                    className="px-2 py-1 rounded bg-[#EFECE5] dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
+                                  >
+                                    {t.chat.cancel}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-md hover:bg-white/60 dark:hover:bg-white/5 min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedFolders((prev) => ({
+                                      ...prev,
+                                      [folder.id]: !isExpanded,
+                                    }))
+                                  }
+                                  className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-[#6E6C66] shrink-0" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-[#6E6C66] shrink-0" />
+                                  )}
+                                  {isExpanded ? (
+                                    <FolderOpen className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
+                                  ) : (
+                                    <Folder className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
+                                  )}
+                                  <span className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                                    {folder.name}
+                                  </span>
+                                  <span className="text-[10.5px] text-[#7A7770] dark:text-[#9D9A93] font-tabular shrink-0">
+                                    ({folderActiveThreads.length})
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFolderMenuId((prev) =>
+                                      prev === folder.id ? null : folder.id
+                                    )
+                                  }
+                                  aria-label={org.folderOptionsAria}
+                                  className="p-1 rounded text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer shrink-0"
+                                >
+                                  <MoreHorizontal className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+
+                            {isMenuOpen && !isRenaming && !isDeleting && (
+                              <div className="mx-2 p-1.5 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 flex items-center gap-1 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFolderMenuId(null);
+                                    setRenamingFolderId(folder.id);
+                                    setRenameFolderDraft(folder.name);
+                                  }}
+                                  className="flex items-center gap-1 px-2 py-1 rounded text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>{org.renameFolder}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFolderMenuId(null);
+                                    setDeletingFolderId(folder.id);
+                                    setDeleteFolderMoveTo('');
+                                  }}
+                                  className="flex items-center gap-1 px-2 py-1 rounded text-red-700 dark:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>{org.deleteFolder}</span>
+                                </button>
+                              </div>
+                            )}
+
+                            {isExpanded && (
+                              <div className="pl-3 space-y-1 border-l border-[#1E1F1C]/8 dark:border-white/10 ml-2.5">
+                                {folderActiveThreads.length === 0 ? (
+                                  <p className="px-2 py-1 text-[11px] text-[#8A8780]">
+                                    {t.chat.noRecentThreads}
+                                  </p>
+                                ) : (
+                                  folderActiveThreads.map((th) =>
+                                    renderThreadRow(th, `folder_${folder.id}`)
+                                  )
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Older Ungrouped Conversations */}
+                {ungroupedPreviousThreads.length > 0 && (
+                  <div className="pt-2 border-t border-[#1E1F1C]/8 dark:border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setShowUngroupedOldList((prev) => !prev)}
+                      className="w-full flex items-center justify-between px-2 mb-1 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                    >
+                      <span className="font-tabular">
+                        {t.chat.previousHeading(ungroupedPreviousThreads.length)}
+                      </span>
+                      {showUngroupedOldList ? (
+                        <ChevronDown className="w-3 h-3" />
+                      ) : (
+                        <ChevronRight className="w-3 h-3" />
+                      )}
+                    </button>
+                    {showUngroupedOldList && (
+                      <div className="space-y-1">
+                        {ungroupedPreviousThreads.map((th) =>
+                          renderThreadRow(th, 'prev')
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Archived Conversations */}
+                <div className="pt-2 border-t border-[#1E1F1C]/8 dark:border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedList((prev) => !prev)}
+                    className="w-full flex items-center justify-between px-2 py-1.5 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                  >
+                    <span className="font-tabular">
+                      {t.chat.archivedHeading(archivedThreads.length)}
+                    </span>
+                    <span>{showArchivedList ? t.chat.hide : t.chat.show}</span>
+                  </button>
+                  {showArchivedList && (
+                    <div className="mt-1 space-y-1">
+                      {archivedThreads.length === 0 ? (
+                        <p className="px-2 py-1 text-xs text-[#8A8780]">
+                          {t.chat.noArchivedThreads}
+                        </p>
+                      ) : (
+                        archivedThreads.map((th) =>
+                          renderThreadRow(th, 'archived')
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </aside>
       )}
 
       {/* Main Conversation Pane */}
       <div className="flex-1 min-w-0 flex flex-col h-full">
-        {/* Header with upper-left < / > Recent Chats toggle */}
-        <header className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#1C1D1B] shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setThreadSidebarOpen((prev) => !prev)}
-              title={
-                threadSidebarOpen
-                  ? t.chat.collapseRecentSidebar
-                  : t.chat.expandRecentSidebar
-              }
-              aria-label={
-                threadSidebarOpen
-                  ? t.chat.collapseRecentSidebar
-                  : t.chat.expandRecentSidebar
-              }
-              aria-expanded={threadSidebarOpen}
-              className="p-1.5 rounded-md border border-[#1E1F1C]/10 dark:border-white/12 bg-white dark:bg-[#232421] text-[#4F4D47] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-            >
-              {threadSidebarOpen ? (
-                <ChevronLeft className="w-4 h-4" />
-              ) : (
-                <ChevronRight className="w-4 h-4" />
+        {/* Header with upper-left < / > Recent Chats toggle & lightweight org pills */}
+        <header className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#1C1D1B] shrink-0 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => setThreadSidebarOpen((prev) => !prev)}
+                title={
+                  threadSidebarOpen
+                    ? t.chat.collapseRecentSidebar
+                    : t.chat.expandRecentSidebar
+                }
+                aria-label={
+                  threadSidebarOpen
+                    ? t.chat.collapseRecentSidebar
+                    : t.chat.expandRecentSidebar
+                }
+                aria-expanded={threadSidebarOpen}
+                className="p-1.5 rounded-md border border-[#1E1F1C]/10 dark:border-white/12 bg-white dark:bg-[#232421] text-[#4F4D47] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              >
+                {threadSidebarOpen ? (
+                  <ChevronLeft className="w-4 h-4" />
+                ) : (
+                  <ChevronRight className="w-4 h-4" />
+                )}
+              </button>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[14px] sm:text-[14.5px] font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                  {t.chat.headerTitle}
+                </h2>
+                <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] truncate">
+                  {activeThread?.title || t.chat.unnamedThread}
+                  {activeThread?.isArchived ? t.chat.archivedSuffix : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {activeThread && (
+                <button
+                  type="button"
+                  onClick={() => onToggleStarThread(activeThread.id)}
+                  title={
+                    activeThread.isStarred
+                      ? org.unstarThread
+                      : org.starThread
+                  }
+                  aria-label={
+                    activeThread.isStarred
+                      ? org.unstarThread
+                      : org.starThread
+                  }
+                  className={`p-1.5 rounded-md hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer ${
+                    activeThread.isStarred
+                      ? 'text-[#C28D38]'
+                      : 'text-[#4F4D47] dark:text-[#A8A49B]'
+                  }`}
+                >
+                  <Star
+                    className={`w-4 h-4 ${
+                      activeThread.isStarred ? 'fill-[#C28D38]' : ''
+                    }`}
+                  />
+                </button>
               )}
-            </button>
-            <div className="min-w-0">
-              <h2 className="text-[14px] sm:text-[14.5px] font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
-                {t.chat.headerTitle}
-              </h2>
-              <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] truncate">
-                {activeThread?.title || t.chat.unnamedThread}
-                {activeThread?.isArchived ? t.chat.archivedSuffix : ''}
-              </p>
+              <button
+                type="button"
+                onClick={onCreateThread}
+                title={t.chat.newChat}
+                aria-label={t.chat.newChat}
+                className="p-1.5 rounded-md text-[#4F4D47] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <MessageSquarePlus className="w-4 h-4" />
+              </button>
+              {activeThread && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onToggleArchiveThread(
+                      activeThread.id,
+                      !activeThread.isArchived
+                    )
+                  }
+                  title={
+                    activeThread.isArchived
+                      ? t.chat.unarchiveThread
+                      : t.chat.archiveThread
+                  }
+                  aria-label={
+                    activeThread.isArchived
+                      ? t.chat.unarchiveThread
+                      : t.chat.archiveThread
+                  }
+                  className="p-1.5 rounded-md text-[#4F4D47] dark:text-[#A8A49B] hover:text-[#2F5E4E] dark:hover:text-[#6BAF96] hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  {activeThread.isArchived ? (
+                    <ArchiveRestore className="w-4 h-4" />
+                  ) : (
+                    <Archive className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setConfirmClear((prev) => !prev)}
+                disabled={!activeThread || activeThread.messages.length === 0}
+                title={t.chat.clearMessagesTitle}
+                aria-label={t.chat.clearMessagesTitle}
+                className="p-1.5 rounded-md text-[#4F4D47] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 hover:bg-red-500/8 disabled:opacity-35 transition-colors cursor-pointer"
+              >
+                <Eraser className="w-4 h-4" />
+              </button>
+              {isSidebarMode && onCollapseSidebar && (
+                <button
+                  type="button"
+                  onClick={onCollapseSidebar}
+                  title={t.chat.collapseRightPanelTitle}
+                  aria-label={t.chat.collapseRightPanelTitle}
+                  className="p-1.5 rounded-md text-[#4F4D47] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <PanelRightClose className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={onCreateThread}
-              title={t.chat.newChat}
-              aria-label={t.chat.newChat}
-              className="p-1.5 rounded-md text-[#4F4D47] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
-            >
-              <MessageSquarePlus className="w-4 h-4" />
-            </button>
-            {activeThread && (
+          {/* Unobtrusive Active Folder & Tag Bar */}
+          {activeThread && (
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0 relative">
               <button
                 type="button"
-                onClick={() =>
-                  onToggleArchiveThread(activeThread.id, !activeThread.isArchived)
-                }
-                title={
-                  activeThread.isArchived
-                    ? t.chat.unarchiveThread
-                    : t.chat.archiveThread
-                }
-                aria-label={
-                  activeThread.isArchived
-                    ? t.chat.unarchiveThread
-                    : t.chat.archiveThread
-                }
-                className="p-1.5 rounded-md text-[#4F4D47] dark:text-[#A8A49B] hover:text-[#2F5E4E] dark:hover:text-[#6BAF96] hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                onClick={() => {
+                  setHeaderFolderMenuOpen((prev) => !prev);
+                  setHeaderTagMenuOpen(false);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EFECE5] dark:bg-[#232421] hover:bg-[#E5E0D5] dark:hover:bg-[#2D2F2B] text-[11px] text-[#4F4D47] dark:text-[#C2BEB5] cursor-pointer max-w-[170px]"
               >
-                {activeThread.isArchived ? (
-                  <ArchiveRestore className="w-4 h-4" />
-                ) : (
-                  <Archive className="w-4 h-4" />
-                )}
+                <Folder className="w-3 h-3 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
+                <span className="truncate">
+                  {activeThreadFolder
+                    ? activeThreadFolder.name
+                    : org.ungroupedFolder}
+                </span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setConfirmClear((prev) => !prev)}
-              disabled={!activeThread || activeThread.messages.length === 0}
-              title={t.chat.clearMessagesTitle}
-              aria-label={t.chat.clearMessagesTitle}
-              className="p-1.5 rounded-md text-[#4F4D47] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 hover:bg-red-500/8 disabled:opacity-35 transition-colors cursor-pointer"
-            >
-              <Eraser className="w-4 h-4" />
-            </button>
-            {isSidebarMode && onCollapseSidebar && (
+
+              {activeThreadTags.map((tg) => (
+                <span
+                  key={tg.id}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 text-[11px] text-[#1E1F1C] dark:text-[#ECEAE4] max-w-[140px]"
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: tg.color ?? '#2F5E4E' }}
+                  />
+                  <span className="truncate">{tg.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => onToggleThreadTag(activeThread.id, tg.id)}
+                    aria-label={`${org.deleteTag}: ${tg.name}`}
+                    className="text-[#8A8780] hover:text-red-700 dark:hover:text-red-400 cursor-pointer shrink-0"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              ))}
+
               <button
                 type="button"
-                onClick={onCollapseSidebar}
-                title={t.chat.collapseRightPanelTitle}
-                aria-label={t.chat.collapseRightPanelTitle}
-                className="p-1.5 rounded-md text-[#4F4D47] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                onClick={() => {
+                  setHeaderTagMenuOpen((prev) => !prev);
+                  setHeaderFolderMenuOpen(false);
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-dashed border-[#1E1F1C]/20 dark:border-white/20 text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
               >
-                <PanelRightClose className="w-4 h-4" />
+                <Plus className="w-2.5 h-2.5" />
+                <span>{org.tagsLabel}</span>
               </button>
-            )}
-          </div>
+
+              {headerFolderMenuOpen && (
+                <div className="absolute left-0 top-full mt-1 z-20 w-56 max-w-full p-2 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-lg space-y-1.5 text-xs">
+                  <div className="text-[10.5px] font-semibold text-[#6E6C66] dark:text-[#9D9A93]">
+                    {org.moveToFolder}
+                  </div>
+                  <div className="max-h-40 overflow-y-auto space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onMoveThreadToFolder(activeThread.id, null);
+                        setHeaderFolderMenuOpen(false);
+                      }}
+                      className={`w-full text-left px-2 py-1 rounded flex items-center justify-between cursor-pointer ${
+                        !activeThread.folderId
+                          ? 'bg-[#EBF2EF] dark:bg-[#22352E] text-[#2F5E4E] dark:text-[#78C4A8] font-medium'
+                          : 'hover:bg-[#FAF9F5] dark:hover:bg-white/5'
+                      }`}
+                    >
+                      <span className="truncate">{org.ungroupedFolder}</span>
+                      {!activeThread.folderId && <Check className="w-3 h-3" />}
+                    </button>
+                    {folders.map((f) => {
+                      const active = activeThread.folderId === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            onMoveThreadToFolder(activeThread.id, f.id);
+                            setHeaderFolderMenuOpen(false);
+                          }}
+                          className={`w-full text-left px-2 py-1 rounded flex items-center justify-between gap-1 cursor-pointer ${
+                            active
+                              ? 'bg-[#EBF2EF] dark:bg-[#22352E] text-[#2F5E4E] dark:text-[#78C4A8] font-medium'
+                              : 'hover:bg-[#FAF9F5] dark:hover:bg-white/5'
+                          }`}
+                        >
+                          <span className="truncate">{f.name}</span>
+                          {active && <Check className="w-3 h-3 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {headerTagMenuOpen && (
+                <div className="absolute left-0 top-full mt-1 z-20 w-60 max-w-full p-2 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-lg space-y-2 text-xs">
+                  <div className="text-[10.5px] font-semibold text-[#6E6C66] dark:text-[#9D9A93]">
+                    {org.tagsLabel}
+                  </div>
+                  {tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+                      {tags.map((tg) => {
+                        const selected = (activeThread.tagIds ?? []).includes(
+                          tg.id
+                        );
+                        return (
+                          <button
+                            key={tg.id}
+                            type="button"
+                            onClick={() =>
+                              onToggleThreadTag(activeThread.id, tg.id)
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border cursor-pointer max-w-full ${
+                              selected
+                                ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                                : 'bg-[#FAF9F5] dark:bg-[#171816] text-[#4F4D47] dark:text-[#C2BEB5] border-[#1E1F1C]/12 dark:border-white/12'
+                            }`}
+                          >
+                            <span className="truncate">{tg.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const created = onCreateTag(headerTagDraft);
+                      if (created) {
+                        if (!(activeThread.tagIds ?? []).includes(created.id)) {
+                          onToggleThreadTag(activeThread.id, created.id);
+                        }
+                        setHeaderTagDraft('');
+                      }
+                    }}
+                    className="flex items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      value={headerTagDraft}
+                      onChange={(e) => setHeaderTagDraft(e.target.value)}
+                      placeholder={org.addTagPlaceholder}
+                      className="flex-1 min-w-0 px-2 py-1 text-[11px] rounded bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="px-2 py-1 text-[11px] font-medium rounded bg-[#2F5E4E] text-white cursor-pointer shrink-0"
+                    >
+                      {org.addTagBtn}
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+          )}
         </header>
 
         {/* Connection Mode & Authorised External Context Banner */}
@@ -738,7 +2002,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       {onRetryOfflineMessage && activeThread && (
                         <button
                           type="button"
-                          onClick={() => onRetryOfflineMessage(activeThread.id, msg.id)}
+                          onClick={() =>
+                            onRetryOfflineMessage(activeThread.id, msg.id)
+                          }
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-800/60 text-amber-950 dark:text-amber-100 font-medium cursor-pointer"
                         >
                           <RotateCw className="w-3 h-3" />
@@ -772,7 +2038,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))
+                      setPendingAttachments((prev) =>
+                        prev.filter((x) => x.id !== att.id)
+                      )
                     }
                     aria-label={t.chat.removeAttachmentAria(att.name)}
                     className="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"

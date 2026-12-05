@@ -9,6 +9,8 @@ import {
   ArchiveRecord,
   ArchiveTag,
   CanvasItem,
+  ChatFolder,
+  ChatTag,
   ChatThread,
   CreativeCanvasDoc,
   CreativePreviewData,
@@ -190,6 +192,9 @@ function clearStore(storeName: string): Promise<void> {
 function normalizeChatThread(thread: ChatThread): ChatThread {
   return {
     ...thread,
+    isStarred: Boolean(thread.isStarred),
+    folderId: thread.folderId ?? null,
+    tagIds: Array.isArray(thread.tagIds) ? thread.tagIds : [],
     isArchived: Boolean(thread.isArchived),
     messages: (thread.messages ?? []).map((m) => ({
       ...m,
@@ -220,6 +225,8 @@ export interface InitialWorkspaceData {
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
+  chatFolders: ChatFolder[];
+  chatTags: ChatTag[];
   archiveRecords: ArchiveRecord[];
   archiveProjects: ArchiveProject[];
   archiveFolders: ArchiveFolder[];
@@ -289,6 +296,8 @@ export async function initializeWorkspaceStorage(
     projectsMeta,
     foldersMeta,
     tagsMeta,
+    chatFoldersMeta,
+    chatTagsMeta,
     previewMediaModeMeta,
   ] = await Promise.all([
     getAllFromStore<CanvasItem>(STORES.CANVAS),
@@ -317,6 +326,14 @@ export async function initializeWorkspaceStorage(
     getByKey<{ key: string; value: ArchiveTag[] }>(
       STORES.META,
       'archive_tags'
+    ),
+    getByKey<{ key: string; value: ChatFolder[] }>(
+      STORES.META,
+      'chat_folders'
+    ),
+    getByKey<{ key: string; value: ChatTag[] }>(
+      STORES.META,
+      'chat_tags'
     ),
     getByKey<{ key: string; value: PreviewMediaDisplayMode }>(
       STORES.META,
@@ -348,6 +365,8 @@ export async function initializeWorkspaceStorage(
       chatThreads.map(normalizeChatThread),
       activeLanguage
     ).sort((a, b) => b.updatedAt - a.updatedAt),
+    chatFolders: Array.isArray(chatFoldersMeta?.value) ? chatFoldersMeta.value : [],
+    chatTags: Array.isArray(chatTagsMeta?.value) ? chatTagsMeta.value : [],
     archiveRecords: localizeDemoArchiveRecords(
       archiveRecords.map(normalizeArchiveRecord),
       activeLanguage
@@ -507,6 +526,8 @@ export async function resetToDemoDataExplicit(
     putInStore(STORES.META, { key: 'archive_projects', value: [] }),
     putInStore(STORES.META, { key: 'archive_folders', value: [] }),
     putInStore(STORES.META, { key: 'archive_tags', value: [] }),
+    putInStore(STORES.META, { key: 'chat_folders', value: [] }),
+    putInStore(STORES.META, { key: 'chat_tags', value: [] }),
   ]);
   await seedInitialDemoDataIfEmpty(activeLanguage);
 }
@@ -803,6 +824,15 @@ export async function saveArchiveFolders(
 
 export async function saveArchiveTags(tags: ArchiveTag[]): Promise<void> {
   await putInStore(STORES.META, { key: 'archive_tags', value: tags });
+}
+
+// Chat with Buddies Organization (Folders & Tags — strictly separate from External Archive)
+export async function saveChatFolders(folders: ChatFolder[]): Promise<void> {
+  await putInStore(STORES.META, { key: 'chat_folders', value: folders });
+}
+
+export async function saveChatTags(tags: ChatTag[]): Promise<void> {
+  await putInStore(STORES.META, { key: 'chat_tags', value: tags });
 }
 
 // Creative Preview Related Images & Materials Display Preference

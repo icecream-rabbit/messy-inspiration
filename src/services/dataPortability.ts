@@ -10,6 +10,8 @@ import {
   ArchiveRecord,
   ArchiveTag,
   CanvasItem,
+  ChatFolder,
+  ChatTag,
   ChatThread,
   CreativeCanvasDoc,
   CreativePreviewData,
@@ -32,6 +34,8 @@ import {
   saveArchiveRecord,
   saveArchiveTags,
   saveCanvasItem,
+  saveChatFolders,
+  saveChatTags,
   saveChatThread,
   saveCreativeCanvas,
   saveCreativePreview,
@@ -279,6 +283,8 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       canvasItems: serializedCanvas,
       creativeCanvases: serializedCreativeCanvases,
       chatThreads: serializedThreads,
+      chatFolders: includeChat ? data.chatFolders : undefined,
+      chatTags: includeChat ? data.chatTags : undefined,
       archiveRecords: filteredArchive,
       archiveProjects: includeArchive ? data.archiveProjects : undefined,
       archiveFolders: includeArchive ? data.archiveFolders : undefined,
@@ -388,6 +394,8 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     canvasItems: serializedCanvas,
     creativeCanvases: serializedCreativeCanvases,
     chatThreads: serializedThreads,
+    chatFolders: includeChat ? data.chatFolders : undefined,
+    chatTags: includeChat ? data.chatTags : undefined,
     archiveRecords: filteredArchive,
     archiveProjects: includeArchive ? data.archiveProjects : undefined,
     archiveFolders: includeArchive ? data.archiveFolders : undefined,
@@ -415,6 +423,8 @@ export interface ParsedBackupPackage {
   canvasItems: CanvasItem[];
   creativeCanvases?: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
+  chatFolders?: ChatFolder[];
+  chatTags?: ChatTag[];
   archiveRecords: ArchiveRecord[];
   archiveProjects?: ArchiveProject[];
   archiveFolders?: ArchiveFolder[];
@@ -525,6 +535,8 @@ export async function parseBackupImportFile(
       canvasItems,
       creativeCanvases,
       chatThreads,
+      chatFolders: parsed.chatFolders,
+      chatTags: parsed.chatTags,
       archiveRecords: parsed.archiveRecords ?? [],
       archiveProjects: parsed.archiveProjects,
       archiveFolders: parsed.archiveFolders,
@@ -638,6 +650,8 @@ export async function parseBackupImportFile(
     canvasItems,
     creativeCanvases,
     chatThreads,
+    chatFolders: parsed.chatFolders,
+    chatTags: parsed.chatTags,
     archiveRecords: parsed.archiveRecords ?? [],
     archiveProjects: parsed.archiveProjects,
     archiveFolders: parsed.archiveFolders,
@@ -757,6 +771,24 @@ export async function applyBackupImportPackage(
       });
       report.updated++;
     }
+  }
+
+  // 2b. Buddy Chat Folders & Tags (independent of External Archive)
+  if (pkg.chatFolders?.length) {
+    const existingIds = new Set(existing.chatFolders.map((f) => f.id));
+    const merged = [
+      ...existing.chatFolders,
+      ...pkg.chatFolders.filter((f) => !existingIds.has(f.id)),
+    ];
+    await saveChatFolders(merged);
+  }
+  if (pkg.chatTags?.length) {
+    const existingIds = new Set(existing.chatTags.map((tg) => tg.id));
+    const merged = [
+      ...existing.chatTags,
+      ...pkg.chatTags.filter((tg) => !existingIds.has(tg.id)),
+    ];
+    await saveChatTags(merged);
   }
 
   // 3. External AI Archive Records

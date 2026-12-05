@@ -1,0 +1,384 @@
+# UI, Organization and Reading Experience Improvements
+
+Please inspect the existing Messy Inspiration codebase and implement the following improvements.
+
+**IMPORTANT DEVELOPMENT RULES**
+
+- Do not rebuild the application.
+- Do not reset, delete, or migrate existing IndexedDB data unnecessarily.
+- Do not remove existing features or replace real user data with demo content.
+- Preserve all existing functionality unless a change is explicitly requested below.
+- Reuse the existing components, data structures, and styling system wherever possible.
+- Ensure that changes work across desktop, tablet, and mobile layouts.
+- Support both Traditional Chinese and English interfaces.
+- Do not translate or modify user-created content automatically.
+
+---
+
+## 1. AI Conversation Archive (External Imports)
+
+### 1.1 Simplify the introductory section on mobile
+
+The current introductory text:
+
+"Dedicated archive for transcripts imported from ChatGPT, Claude, Gemini, Perplexity, and other AI platforms — kept separate from Chat with buddies."
+
+takes up unnecessary screen space and disrupts the archive browsing experience.
+
+On mobile:
+
+- Move this introductory description into a collapsible dropdown or expandable information section.
+- Keep it accessible, but collapsed by default.
+- The Import button should remain prominent and easy to find.
+- Do not let the introductory text dominate the archive interface.
+
+Desktop and tablet layouts should also avoid unnecessary visual clutter.
+
+### 1.2 Add Project Grouping
+
+Users should be able to group imported conversations into Projects.
+
+This is particularly useful because AI platforms such as ChatGPT and Grok already support project-based conversation organization.
+
+Requirements:
+
+- Create, rename, and delete projects.
+- Assign conversations to projects.
+- Move conversations between projects.
+- Allow users to view conversations belonging to a specific project.
+- Deleting a project must NOT automatically delete its conversations. Ask the user whether to move them to an ungrouped area or handle them another way.
+
+### 1.3 Add Folders
+
+In addition to Projects, support folders for users who want another level of organization.
+
+Requirements:
+
+- Create, rename, and delete folders.
+- Move conversations into and between folders.
+- Allow folders to exist within projects if the existing architecture supports this naturally.
+- Avoid forcing users to organize every conversation.
+
+Projects and folders should complement each other rather than create an unnecessarily complicated hierarchy.
+
+### 1.4 Add Tags
+
+Allow users to create and assign multiple tags to conversations.
+
+Requirements:
+
+- Create, rename, and delete tags.
+- Assign multiple tags to one conversation.
+- Filter conversations by one or more tags.
+- Make tags easy to manage and reuse.
+- Do not require every conversation to have a tag.
+
+### 1.5 Improve Search and Filtering
+
+The archive may contain hundreds or thousands of conversations, so basic browsing is insufficient.
+
+Implement a practical search and filtering system.
+
+Users should be able to:
+
+- Search conversation titles.
+- Search conversation content where supported.
+- Filter by project.
+- Filter by folder.
+- Filter by tags.
+- Combine search queries with filters.
+- Clear filters easily.
+- Understand which filters are currently active.
+
+Search must remain responsive with large archives. Avoid loading and rendering every conversation unnecessarily if the existing data architecture supports pagination, virtualization, or lazy loading.
+
+Preserve the existing conversation IDs and imported content.
+
+---
+
+## 2. Creative Preview
+
+### 2.1 Fix Long Titles and Text Wrapping
+
+The current demo title:
+
+"Ashharbor & the Seventeen-Minute Delay (Concept Sketch)"
+
+is too long for the available title area.
+
+The title should wrap naturally onto multiple lines instead of being truncated or overflowing.
+
+Requirements:
+
+- Support long titles in all Creative Preview modes and layouts.
+- Apply proper word wrapping and responsive sizing.
+- Prevent horizontal overflow.
+- Ensure that long titles remain readable on mobile, tablet, and desktop.
+- Do not impose an unnecessarily short character limit on user-created titles.
+
+Apply the same principle to other text elements where appropriate.
+
+### 2.2 Related Images & Materials: Add Two Display Modes
+
+I want two different ways to display Related Images & Materials.
+
+**Mode A: Album Mode**
+
+A visual gallery inspired by Google Photos.
+
+Requirements:
+
+- Display images in a responsive grid.
+- Use image thumbnails with consistent spacing.
+- Allow users to browse images visually without large amounts of accompanying text.
+- Preserve image proportions and avoid unwanted distortion.
+- Clicking an image should open a larger preview or image viewer.
+- Support mobile, tablet, and desktop layouts.
+
+The experience should feel like browsing a photo album.
+
+**Mode B: Captions Mode**
+
+Keep the original presentation style, where images and their accompanying text or captions are displayed together.
+
+Requirements:
+
+- Preserve the existing image-and-text presentation.
+- Keep captions readable and associated with the correct images.
+- Do not remove existing material descriptions or metadata.
+- Ensure that long captions wrap correctly.
+
+Users should be able to switch between Album Mode and Captions Mode.
+
+Remember their selected display preference if the existing settings architecture allows it.
+
+Switching modes must not modify or duplicate the original materials.
+
+### 2.3 Fix AI Summary Mode's Vertical Text
+
+There is a serious display problem in Creative Preview's AI Summary mode: the text is displayed vertically instead of horizontally.
+
+Please investigate and fix the underlying layout or CSS issue.
+
+Requirements:
+
+- Text must display horizontally, following the normal writing direction of the selected interface language.
+- Traditional Chinese and English must both render correctly.
+- Check writing-mode, text-orientation, text containers, flex/grid layouts, and responsive CSS for conflicting styles.
+- Ensure that paragraphs, headings, lists, and citations remain readable.
+- Verify the layout on mobile, tablet, and desktop.
+
+Do not merely shrink the text to hide the problem.
+
+### 2.4 Remove Unnecessary Explanatory Text
+
+Remove this sentence from the Creative Preview interface:
+
+"Mode 2 (AI Summary): Generate a source-grounded summary with citations from selected materials without altering Mode 1 or original data."
+
+It is unnecessary interface text and makes the interface feel cluttered.
+
+Important:
+
+- Remove only this explanatory sentence from the user interface.
+- Do NOT remove AI Summary mode.
+- Do NOT remove source-grounded summaries or citations.
+- Do NOT alter the original source materials or Mode 1.
+- Keep the actual functionality intact.
+
+---
+
+## 3. Verification and Final Report
+
+After implementation:
+
+1. Verify that existing imported conversations remain intact.
+2. Verify that Projects, Folders, and Tags work without losing existing conversation associations.
+3. Test searching and filtering with a large number of conversations.
+4. Test long titles in every Creative Preview mode.
+5. Test both Related Images & Materials display modes.
+6. Verify horizontal text rendering in AI Summary mode.
+7. Test Traditional Chinese and English.
+8. Check mobile, tablet, and desktop layouts.
+
+Please provide a concise implementation report containing:
+
+- Features implemented.
+- Files or components modified.
+- Any existing limitations.
+- Verification results.
+- Any issues that could not be resolved.
+
+Do not claim that a feature has been tested unless it has actually been tested.
+-----------------------------------------------------------------------------------
+# Chat with Buddies — Lightweight Organization Enhancement
+
+Please enhance the existing **Chat with Buddies** workspace with lightweight conversation organization features.
+
+The goal is to make conversations easier to find and manage without turning Chat with Buddies into a complicated archive management system.
+
+**IMPORTANT: Chat with Buddies and AI Conversation Archive (External Imports) are two completely separate features. They must remain separate in their data, interface, storage, and management logic.**
+
+## 1. Development Rules
+
+Before making changes:
+
+- Inspect the existing Chat with Buddies implementation.
+- Reuse the current conversation data structures and sidebar components wherever possible.
+- Do not rebuild the chat interface.
+- Do not duplicate the entire organization system from AI Conversation Archive.
+- Do not modify or interfere with External Imports.
+- Do not reset, delete, or unnecessarily migrate existing IndexedDB data.
+- Preserve all existing Buddy conversations, message history, conversation IDs, timestamps, and relationships.
+- Ensure that existing conversations remain accessible after the enhancement.
+- Keep the interface responsive across desktop, tablet, and mobile.
+- Support Traditional Chinese and English.
+
+## 2. Lightweight Folder System
+
+Allow users to create folders to organize their Buddy conversations.
+
+Requirements:
+
+- Create folders.
+- Rename folders.
+- Delete folders.
+- Move conversations into folders.
+- Move conversations between folders.
+- Allow conversations to remain ungrouped.
+- Display folders in the Chat with Buddies sidebar.
+- Allow users to expand and collapse folder sections.
+- Show the number of conversations inside each folder where appropriate.
+
+Important behavior:
+
+- Deleting a folder must NOT delete the conversations inside it.
+- Ask users what should happen to the conversations when deleting a folder, or move them safely back to the ungrouped area.
+- Do not force users to place every conversation inside a folder.
+- Avoid deeply nested folder structures. One level of folders is sufficient.
+
+## 3. Lightweight Tag System
+
+Allow users to assign tags to Buddy conversations.
+
+Requirements:
+
+- Create tags.
+- Rename tags.
+- Delete tags.
+- Assign multiple tags to one conversation.
+- Remove tags from conversations.
+- Display tags in conversation details or an appropriate management area.
+- Allow users to filter conversations by tags.
+
+Tags should be optional.
+
+Users should not be forced to tag every conversation.
+
+Keep tag management simple and visually unobtrusive.
+
+Do not duplicate tags or create unnecessary copies of the same tag.
+
+## 4. Search and Query
+
+Add a search feature to help users find conversations, especially when their chat history becomes large.
+
+Requirements:
+
+- Search conversation titles.
+- Search message content within conversations.
+- Display relevant matching conversations.
+- Allow users to filter search results by folder.
+- Allow users to filter search results by tag.
+- Support combining a search query with folder and tag filters.
+- Provide an easy way to clear the search and filters.
+- Show a helpful empty state when no matching conversations are found.
+
+Search should be responsive and should not unnecessarily load or render the entire conversation history at once.
+
+If the existing architecture supports it, use efficient indexing, lazy loading, or pagination.
+
+Search results must open the correct existing conversation.
+
+Do not create duplicate conversations during searching or filtering.
+
+## 5. Preserve Existing Lightweight Chat Management
+
+Keep the existing functionality:
+
+- New Chat
+- Recent Chats
+- Rename
+- Star / Unstar
+- Archive
+- Delete
+
+The sidebar should remain simple.
+
+Suggested organization:
+
+Chat with Buddies
+- New Chat
+- Search
+- Recent Chats
+- Folders
+- Starred
+- Archived
+
+The exact visual arrangement may follow the existing interface, provided that the navigation remains intuitive.
+
+Do not add Projects or advanced archive management features.
+
+## 6. Conversation Management Behavior
+
+Ensure the following:
+
+- A conversation can belong to one folder at a time.
+- A conversation can have multiple tags.
+- A conversation can be starred independently of its folder and tags.
+- A conversation can be archived independently of its folder and tags.
+- Moving a conversation must not change its messages or conversation ID.
+- Archiving a conversation must not remove its folder or tag associations.
+- Unarchiving a conversation must restore its previous organization.
+- Deleting a conversation must require appropriate confirmation.
+
+Prevent duplicate operations, especially when users repeatedly click Archive, Move, or other management actions.
+
+Use stable conversation IDs and idempotent operations.
+
+## 7. User Experience
+
+The overall experience should remain lightweight and familiar.
+
+- Do not overwhelm the sidebar with too many controls.
+- Use unobtrusive context menus or three-dot menus where appropriate.
+- Make folder and tag actions easy to discover.
+- Avoid excessive modal dialogs.
+- Ensure the interface works well on narrow mobile screens.
+- Do not let long folder names, tags, or conversation titles cause horizontal overflow.
+- Keep the current conversation open when the sidebar is expanded, collapsed, or when folders are browsed.
+
+## 8. Data Safety and Verification
+
+After implementation, verify:
+
+1. Existing Buddy conversations are preserved.
+2. Folder creation, renaming, deletion, and moving work correctly.
+3. Deleting folders does not delete conversations.
+4. Tags can be assigned, removed, and used for filtering.
+5. Search can find both titles and message content.
+6. Combined search and filters work correctly.
+7. Starred and Archived conversations retain their organization.
+8. Sidebar expansion and collapse do not interrupt the active conversation.
+9. Mobile, tablet, and desktop layouts remain usable.
+10. AI Conversation Archive (External Imports) remains completely unaffected.
+
+Do not claim that a feature has been tested unless it has actually been tested.
+
+At the end, provide a concise report of:
+
+- What was implemented.
+- Which existing components were reused or modified.
+- How existing conversation data was preserved.
+- What was actually tested.
+- Any remaining limitations.

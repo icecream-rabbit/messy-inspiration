@@ -5,7 +5,10 @@ import {
   AiSummaryRecord,
   AppLanguage,
   AppearanceMode,
+  ArchiveFolder,
+  ArchiveProject,
   ArchiveRecord,
+  ArchiveTag,
   CanvasItem,
   ChatThread,
   CreativeCanvasDoc,
@@ -24,7 +27,10 @@ import {
   saveAiFeatureRouting,
   saveAiSummary,
   saveAppearanceMode,
+  saveArchiveFolders,
+  saveArchiveProjects,
   saveArchiveRecord,
+  saveArchiveTags,
   saveCanvasItem,
   saveChatThread,
   saveCreativeCanvas,
@@ -274,6 +280,9 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       creativeCanvases: serializedCreativeCanvases,
       chatThreads: serializedThreads,
       archiveRecords: filteredArchive,
+      archiveProjects: includeArchive ? data.archiveProjects : undefined,
+      archiveFolders: includeArchive ? data.archiveFolders : undefined,
+      archiveTags: includeArchive ? data.archiveTags : undefined,
       creativePreview: includePreview ? data.creativePreview : undefined,
       aiSummaries: includePreview ? data.aiSummaries : undefined,
       aiConnections: includeSettings
@@ -380,6 +389,9 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     creativeCanvases: serializedCreativeCanvases,
     chatThreads: serializedThreads,
     archiveRecords: filteredArchive,
+    archiveProjects: includeArchive ? data.archiveProjects : undefined,
+    archiveFolders: includeArchive ? data.archiveFolders : undefined,
+    archiveTags: includeArchive ? data.archiveTags : undefined,
     creativePreview: includePreview ? data.creativePreview : undefined,
     aiSummaries: includePreview ? data.aiSummaries : undefined,
     aiConnections: includeSettings
@@ -404,6 +416,9 @@ export interface ParsedBackupPackage {
   creativeCanvases?: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
+  archiveProjects?: ArchiveProject[];
+  archiveFolders?: ArchiveFolder[];
+  archiveTags?: ArchiveTag[];
   creativePreview?: CreativePreviewData;
   aiSummaries?: AiSummaryRecord[];
   aiConnections?: AiConnectionProfile[];
@@ -511,6 +526,9 @@ export async function parseBackupImportFile(
       creativeCanvases,
       chatThreads,
       archiveRecords: parsed.archiveRecords ?? [],
+      archiveProjects: parsed.archiveProjects,
+      archiveFolders: parsed.archiveFolders,
+      archiveTags: parsed.archiveTags,
       creativePreview: parsed.creativePreview,
       aiSummaries: parsed.aiSummaries,
       aiConnections: parsed.aiConnections as AiConnectionProfile[] | undefined,
@@ -621,6 +639,9 @@ export async function parseBackupImportFile(
     creativeCanvases,
     chatThreads,
     archiveRecords: parsed.archiveRecords ?? [],
+    archiveProjects: parsed.archiveProjects,
+    archiveFolders: parsed.archiveFolders,
+    archiveTags: parsed.archiveTags,
     creativePreview: parsed.creativePreview,
     aiSummaries: parsed.aiSummaries,
     aiConnections: parsed.aiConnections as AiConnectionProfile[] | undefined,
@@ -760,6 +781,32 @@ export async function applyBackupImportPackage(
       });
       report.updated++;
     }
+  }
+
+  // 3b. Archive Projects, Folders, Tags
+  if (pkg.archiveProjects?.length) {
+    const existingIds = new Set(existing.archiveProjects.map((p) => p.id));
+    const merged = [
+      ...existing.archiveProjects,
+      ...pkg.archiveProjects.filter((p) => !existingIds.has(p.id)),
+    ];
+    await saveArchiveProjects(merged);
+  }
+  if (pkg.archiveFolders?.length) {
+    const existingIds = new Set(existing.archiveFolders.map((f) => f.id));
+    const merged = [
+      ...existing.archiveFolders,
+      ...pkg.archiveFolders.filter((f) => !existingIds.has(f.id)),
+    ];
+    await saveArchiveFolders(merged);
+  }
+  if (pkg.archiveTags?.length) {
+    const existingIds = new Set(existing.archiveTags.map((tg) => tg.id));
+    const merged = [
+      ...existing.archiveTags,
+      ...pkg.archiveTags.filter((tg) => !existingIds.has(tg.id)),
+    ];
+    await saveArchiveTags(merged);
   }
 
   // 4. Creative Preview & Mode 2 AI Summaries

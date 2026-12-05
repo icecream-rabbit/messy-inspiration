@@ -102,6 +102,32 @@ export interface ArchiveMessage {
   attachmentNames?: string[];
 }
 
+export interface ArchiveProject {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ArchiveFolder {
+  id: string;
+  name: string;
+  projectId?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ArchiveTag {
+  id: string;
+  name: string;
+  color?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type PreviewMediaDisplayMode = 'album' | 'captions';
+
 export interface ArchiveRecord {
   id: string;
   schemaVersion: number;
@@ -115,6 +141,9 @@ export interface ArchiveRecord {
   isStarred: boolean;
   isArchived?: boolean;
   archivedAt?: number;
+  projectId?: string | null;
+  folderId?: string | null;
+  tagIds?: string[];
   providerMeta: {
     category: AiProviderCategory;
     providerName: string;
@@ -566,6 +595,9 @@ export interface WorkspaceExportBundle {
     >;
   }>;
   archiveRecords: ArchiveRecord[];
+  archiveProjects?: ArchiveProject[];
+  archiveFolders?: ArchiveFolder[];
+  archiveTags?: ArchiveTag[];
   creativeCanvases?: SerializedCreativeCanvasDoc[];
   creativePreview?: CreativePreviewData;
   aiSummaries?: AiSummaryRecord[];

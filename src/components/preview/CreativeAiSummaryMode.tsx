@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -83,6 +83,53 @@ const EPISTEMIC_STYLES: Record<
     textClass: 'text-[#6E6C66] dark:text-[#9D9A93]',
     borderClass: 'border-[#1E1F1C]/15 dark:border-white/15',
   },
+};
+
+const AutoWrapSummaryTitleInput: React.FC<{
+  value: string;
+  onChange: (next: string) => void;
+  ariaLabel: string;
+}> = ({ value, onChange, ariaLabel }) => {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  const syncHeight = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, []);
+
+  useEffect(() => {
+    syncHeight();
+  }, [value, syncHeight]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncHeight());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [syncHeight]);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={value}
+      onChange={(e) => {
+        onChange(e.target.value.replace(/\r?\n/g, ' '));
+        syncHeight();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+      aria-label={ariaLabel}
+      className="w-full min-w-0 block resize-none overflow-hidden break-words [writing-mode:horizontal-tb] leading-snug font-editorial text-lg sm:text-xl md:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#2F5E4E] rounded-md px-3 py-1.5 focus:outline-none"
+    />
+  );
 };
 
 export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
@@ -660,14 +707,14 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
   );
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col min-w-0 max-w-full bg-[#F6F5F0] dark:bg-[#161715]">
+    <div className="flex-1 min-h-0 flex flex-col min-w-0 max-w-full bg-[#F6F5F0] dark:bg-[#161715] @container [writing-mode:horizontal-tb]">
       {/* AI Connection Status & Picker Bar */}
       <div className="px-4 sm:px-6 py-3 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
         {configuredConnections.length === 0 ? (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg bg-[#EFECE5] dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 px-4 py-3">
-            <div className="flex items-start gap-2.5 min-w-0">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
               <Cpu className="w-4 h-4 text-[#8C6D3F] dark:text-[#D9B675] mt-0.5 shrink-0" />
-              <div className="text-xs leading-relaxed text-[#46443F] dark:text-[#C2BEB5] min-w-0 wrap-anywhere">
+              <div className="text-xs leading-relaxed text-[#46443F] dark:text-[#C2BEB5] min-w-0 break-words">
                 <span className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
                   {m2.needConnectionTitle}{' '}
                 </span>
@@ -716,12 +763,12 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
         )}
       </div>
 
-      {/* Mobile & Tablet Switcher (< lg) */}
-      <div className="lg:hidden px-4 py-2 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 flex items-center gap-1.5 shrink-0">
+      {/* Compact Switcher whenever Mode 2 container is narrower than @3xl (768px) */}
+      <div className="@3xl:hidden px-4 py-2 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onClick={() => setMobileViewTab('sources')}
-          className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+          className={`flex-1 py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer truncate ${
             mobileViewTab === 'sources'
               ? 'bg-[#2F5E4E] text-white'
               : 'bg-[#EFECE5] dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5]'
@@ -732,7 +779,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
         <button
           type="button"
           onClick={() => setMobileViewTab('summary')}
-          className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+          className={`flex-1 py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer truncate ${
             mobileViewTab === 'summary'
               ? 'bg-[#2F5E4E] text-white'
               : 'bg-[#EFECE5] dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5]'
@@ -743,7 +790,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
         <button
           type="button"
           onClick={() => setMobileViewTab('versions')}
-          className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+          className={`flex-1 py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer truncate ${
             mobileViewTab === 'versions'
               ? 'bg-[#2F5E4E] text-white'
               : 'bg-[#EFECE5] dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5]'
@@ -755,16 +802,16 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
 
       {/* Alerts */}
       {generationError && (
-        <div className="px-4 sm:px-6 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900 text-xs text-red-900 dark:text-red-200 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{generationError}</span>
+        <div className="px-4 sm:px-6 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900 text-xs text-red-900 dark:text-red-200 flex items-start justify-between gap-2 shrink-0">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="min-w-0 break-words">{generationError}</span>
           </div>
           <button
             type="button"
             onClick={() => setGenerationError(null)}
             aria-label={m2.closeErrorAria}
-            className="cursor-pointer"
+            className="cursor-pointer shrink-0 p-0.5"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -772,26 +819,26 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
       )}
 
       {versionNotice && (
-        <div className="px-4 sm:px-6 py-2.5 bg-[#EBF2EF] dark:bg-[#22352E] border-b border-[#2F5E4E]/20 text-xs text-[#2F5E4E] dark:text-[#88C7B0] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
-            <Check className="w-4 h-4 shrink-0" />
-            <span>{versionNotice}</span>
+        <div className="px-4 sm:px-6 py-2.5 bg-[#EBF2EF] dark:bg-[#22352E] border-b border-[#2F5E4E]/20 text-xs text-[#2F5E4E] dark:text-[#88C7B0] flex items-start justify-between gap-2 shrink-0">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <Check className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="min-w-0 break-words">{versionNotice}</span>
           </div>
           <button
             type="button"
             onClick={() => setVersionNotice(null)}
             aria-label={m2.closeNoticeAria}
-            className="cursor-pointer"
+            className="cursor-pointer shrink-0 p-0.5"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Main Split Workspace */}
-      <div className="flex-1 min-h-0 flex">
-        {/* Desktop Left Panel (Sources & Versions) */}
-        <aside className="hidden lg:flex w-[340px] xl:w-[370px] shrink-0 border-r border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#1C1D1B] flex-col min-h-0">
+      {/* Main Split Workspace — sidebar side-by-side only when container >= @3xl (768px) */}
+      <div className="flex-1 min-h-0 flex min-w-0">
+        {/* Wide Container Left Panel (Sources & Versions) */}
+        <aside className="hidden @3xl:flex w-[320px] @5xl:w-[360px] shrink-0 border-r border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#1C1D1B] flex-col min-h-0">
           <div className="p-2.5 border-b border-[#1E1F1C]/8 dark:border-white/10 shrink-0">
             <div className="flex items-center gap-1 p-1 rounded-lg bg-[#EFECE5] dark:bg-[#171816]">
               <button
@@ -824,15 +871,15 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
           </div>
         </aside>
 
-        {/* Mobile/Tablet Views for Sources & Versions */}
+        {/* Compact Views for Sources & Versions (< @3xl) */}
         {mobileViewTab === 'sources' && (
-          <div className="lg:hidden flex-1 min-h-0 min-w-0 flex flex-col bg-[#FAF9F5] dark:bg-[#1C1D1B]">
+          <div className="@3xl:hidden flex-1 min-h-0 min-w-0 w-full flex flex-col bg-[#FAF9F5] dark:bg-[#1C1D1B]">
             {renderSourceSelectorPanel()}
           </div>
         )}
 
         {mobileViewTab === 'versions' && (
-          <div className="lg:hidden flex-1 min-h-0 min-w-0 flex flex-col bg-[#FAF9F5] dark:bg-[#1C1D1B]">
+          <div className="@3xl:hidden flex-1 min-h-0 min-w-0 w-full flex flex-col bg-[#FAF9F5] dark:bg-[#1C1D1B]">
             {renderVersionsPanel()}
           </div>
         )}
@@ -840,34 +887,34 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
         {/* Right / Main Summary Reader & Editor Pane */}
         <div
           className={`${
-            mobileViewTab === 'summary' ? 'flex' : 'hidden lg:flex'
+            mobileViewTab === 'summary' ? 'flex w-full' : 'hidden @3xl:flex'
           } flex-1 min-w-0 flex-col min-h-0`}
         >
           {!renderedSummary ? (
-            <div className="flex-1 flex items-center justify-center p-6">
-              <div className="max-w-md text-center space-y-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-6">
+            <div className="flex-1 flex items-center justify-center p-6 min-w-0">
+              <div className="w-full max-w-md text-center space-y-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-6">
                 <BookOpen className="w-7 h-7 text-[#2F5E4E] dark:text-[#78C4A8] mx-auto" />
-                <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] break-words">
                   {m2.emptySummaryTitle}
                 </h3>
-                <p className="text-xs leading-relaxed text-[#5D5B55] dark:text-[#A8A49B]">
+                <p className="text-xs leading-relaxed text-[#5D5B55] dark:text-[#A8A49B] break-words">
                   {m2.emptySummaryDesc}
                 </p>
               </div>
             </div>
           ) : (
-            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 sm:py-6">
-              <div className="max-w-4xl mx-auto space-y-6">
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 sm:py-6 min-w-0">
+              <div className="max-w-4xl mx-auto space-y-6 min-w-0">
                 {/* Summary Header Card */}
-                <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-6 space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular mb-1.5">
+                <section className="@container rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-6 space-y-4 min-w-0">
+                  <div className="flex flex-col @md:flex-row @md:items-start @md:justify-between gap-3 min-w-0">
+                    <div className="min-w-0 @md:flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular mb-1.5">
                         <span className="font-semibold text-[#2F5E4E] dark:text-[#78C4A8]">
                           {m2.versionLabel(renderedSummary.versionNumber)}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{renderedSummary.modelLabel}</span>
+                        <span className="break-words">{renderedSummary.modelLabel}</span>
                         <span aria-hidden="true">·</span>
                         <span>
                           {m2.updatedAtLabel(
@@ -888,18 +935,16 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                       </div>
 
                       {isEditingSummary ? (
-                        <input
-                          type="text"
+                        <AutoWrapSummaryTitleInput
                           value={renderedSummary.title}
-                          onChange={(e) =>
+                          onChange={(nextTitle) =>
                             draftSummary &&
-                            setDraftSummary({ ...draftSummary, title: e.target.value })
+                            setDraftSummary({ ...draftSummary, title: nextTitle })
                           }
-                          aria-label={t.archive.detail.edit}
-                          className="w-full min-w-0 font-editorial text-xl sm:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#2F5E4E] rounded-md px-3 py-1.5 focus:outline-none"
+                          ariaLabel={t.archive.detail.edit}
                         />
                       ) : (
-                        <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
+                        <h3 className="font-editorial text-lg sm:text-xl md:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] break-words leading-snug">
                           {renderedSummary.title}
                         </h3>
                       )}
@@ -950,7 +995,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                           onClick={() =>
                             setInspectedCitation({ snapshot: snap, quote: '' })
                           }
-                          className="text-[11px] px-2.5 py-1 rounded-md bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:border-[#2F5E4E] transition-colors cursor-pointer max-w-full min-w-0 text-left whitespace-normal wrap-anywhere"
+                          className="text-[11px] px-2.5 py-1 rounded-md bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:border-[#2F5E4E] transition-colors cursor-pointer max-w-full min-w-0 text-left whitespace-normal break-words"
                         >
                           {snap.title}
                         </button>
@@ -960,20 +1005,20 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                 </section>
 
                 {/* Structured Summary Sections */}
-                <div className="space-y-4">
+                <div className="space-y-4 min-w-0">
                   {sectionMeta.map((meta) => {
                     const statements = renderedSummary.sections[meta.key] ?? [];
                     return (
                       <section
                         key={meta.key}
-                        className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 space-y-3 min-w-0"
+                        className="@container rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 space-y-3 min-w-0"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
+                        <div className="flex flex-col @sm:flex-row @sm:items-center @sm:justify-between gap-2 min-w-0">
+                          <div className="min-w-0 @sm:flex-1">
+                            <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] break-words">
                               {meta.title}
                             </h4>
-                            <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] wrap-anywhere">
+                            <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] break-words">
                               {meta.description}
                             </p>
                           </div>
@@ -982,7 +1027,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                             <button
                               type="button"
                               onClick={() => addDraftStatement(meta.key)}
-                              className="flex items-center gap-1 text-xs text-[#2F5E4E] dark:text-[#78C4A8] hover:underline cursor-pointer"
+                              className="flex items-center gap-1 text-xs text-[#2F5E4E] dark:text-[#78C4A8] hover:underline cursor-pointer shrink-0 self-start @sm:self-auto"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>{m2.addStatementBtn}</span>
@@ -991,18 +1036,18 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                         </div>
 
                         {statements.length === 0 ? (
-                          <p className="text-xs text-[#8A8780] italic">
+                          <p className="text-xs text-[#8A8780] italic break-words">
                             {m2.noSupportingContent}
                           </p>
                         ) : (
-                          <div className="space-y-2.5">
+                          <div className="space-y-2.5 min-w-0">
                             {statements.map((stmt) => {
                               const epStyle =
                                 EPISTEMIC_STYLES[stmt.epistemicType];
                               return (
                                 <div
                                   key={stmt.id}
-                                  className={`rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border ${epStyle.borderClass} p-3.5 space-y-2`}
+                                  className={`rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border ${epStyle.borderClass} p-3.5 space-y-2 min-w-0`}
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     {isEditingSummary ? (

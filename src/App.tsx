@@ -6,7 +6,10 @@ import {
   AiSummaryRecord,
   AppLanguage,
   AppearanceMode,
+  ArchiveFolder,
+  ArchiveProject,
   ArchiveRecord,
+  ArchiveTag,
   CanvasItem,
   CanvasItemType,
   ChatAttachment,
@@ -15,6 +18,7 @@ import {
   CreativeCanvasDoc,
   CreativePreviewData,
   NavigationView,
+  PreviewMediaDisplayMode,
   RecentActivityItem,
   SearchHit,
   SettingsSection,
@@ -37,11 +41,15 @@ import {
   saveAiSummary,
   saveAppLanguage,
   saveAppearanceMode,
+  saveArchiveFolders,
+  saveArchiveProjects,
   saveArchiveRecord,
+  saveArchiveTags,
   saveCanvasItem,
   saveChatThread,
   saveCreativeCanvas,
   saveCreativePreview,
+  savePreviewMediaMode,
   syncDemoRecordsForLanguage,
 } from './services/db';
 import {
@@ -95,6 +103,27 @@ function readInitialRightChatOpen(): boolean {
   return window.innerWidth >= 1024;
 }
 
+function readInitialCachedPreviewMediaMode(): PreviewMediaDisplayMode {
+  try {
+    const cached = localStorage.getItem('messy_preview_media_mode');
+    if (cached === 'album' || cached === 'captions') {
+      return cached;
+    }
+  } catch {
+    // Ignore storage read issues
+  }
+  return 'captions';
+}
+
+const ARCHIVE_TAG_COLORS = [
+  '#2F5E4E',
+  '#4C6473',
+  '#8C6D3F',
+  '#6E5A7A',
+  '#8A5248',
+  '#3B6B68',
+];
+
 interface WorkspaceShellProps {
   onSyncLanguageFromDb: (lang: AppLanguage) => void;
 }
@@ -119,8 +148,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const [archiveRecords, setArchiveRecords] = useState<ArchiveRecord[]>([]);
+  const [archiveProjects, setArchiveProjects] = useState<ArchiveProject[]>([]);
+  const [archiveFolders, setArchiveFolders] = useState<ArchiveFolder[]>([]);
+  const [archiveTags, setArchiveTags] = useState<ArchiveTag[]>([]);
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
   const [creativePreview, setCreativePreview] = useState<CreativePreviewData | null>(null);
+  const [previewMediaMode, setPreviewMediaMode] = useState<PreviewMediaDisplayMode>(
+    readInitialCachedPreviewMediaMode
+  );
   const [aiSummaries, setAiSummaries] = useState<AiSummaryRecord[]>([]);
   const [aiConnections, setAiConnections] = useState<AiConnectionProfile[]>([]);
   const [aiFeatureRouting, setAiFeatureRouting] = useState<AiFeatureRouting[]>([]);
@@ -251,12 +286,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           : data.chatThreads[0]?.id ?? ''
       );
       setArchiveRecords(data.archiveRecords);
+      setArchiveProjects(data.archiveProjects);
+      setArchiveFolders(data.archiveFolders);
+      setArchiveTags(data.archiveTags);
       setSelectedArchiveId((prev) =>
         data.archiveRecords.some((a) => a.id === prev)
           ? prev
           : data.archiveRecords[0]?.id ?? null
       );
       setCreativePreview(data.creativePreview);
+      setPreviewMediaMode(data.previewMediaMode);
       setAiSummaries(data.aiSummaries);
       setAiConnections(data.aiConnections);
       setAiFeatureRouting(data.aiFeatureRouting);
@@ -830,11 +869,198 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [selectedArchiveId]
   );
 
+  // Archive Projects, Folders & Tags Handlers (non-destructive)
+  const handleCreateArchiveProject = useCallback((name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    const project: ArchiveProject = {
+      id: `proj_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      name: trimmed,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setArchiveProjects((prev) => {
+      const next = [...prev, project];
+      void saveArchiveProjects(next);
+      return next;
+    });
+  }, []);
+
+  const handleRenameArchiveProject = useCallback((id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    setArchiveProjects((prev) => {
+      const next = prev.map((p) =>
+        p.id === id ? { ...p, name: trimmed, updatedAt: now } : p
+      );
+      void saveArchiveProjects(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteArchiveProject = useCallback(
+    (id: string, moveToProjectId: string | null) => {
+      const targetProjectId = moveToProjectId && moveToProjectId !== id ? moveToProjectId : null;
+      setArchiveProjects((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        void saveArchiveProjects(next);
+        return next;
+      });
+      setArchiveFolders((prev) => {
+        let changed = false;
+        const next = prev.map((f) => {
+          if (f.projectId !== id) return f;
+          changed = true;
+          return { ...f, projectId: targetProjectId, updatedAt: Date.now() };
+        });
+        if (changed) void saveArchiveFolders(next);
+        return next;
+      });
+      // Never delete conversations when deleting a project — reassign or make ungrouped
+      setArchiveRecords((prev) =>
+        prev.map((rec) => {
+          if (rec.projectId !== id) return rec;
+          const updated: ArchiveRecord = {
+            ...rec,
+            projectId: targetProjectId,
+            folderId: targetProjectId ? rec.folderId : null,
+            updatedAt: Date.now(),
+          };
+          void saveArchiveRecord(updated);
+          return updated;
+        })
+      );
+    },
+    []
+  );
+
+  const handleCreateArchiveFolder = useCallback(
+    (name: string, projectId: string | null) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const now = Date.now();
+      const folder: ArchiveFolder = {
+        id: `fld_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        projectId: projectId || null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setArchiveFolders((prev) => {
+        const next = [...prev, folder];
+        void saveArchiveFolders(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleRenameArchiveFolder = useCallback((id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    setArchiveFolders((prev) => {
+      const next = prev.map((f) =>
+        f.id === id ? { ...f, name: trimmed, updatedAt: now } : f
+      );
+      void saveArchiveFolders(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteArchiveFolder = useCallback((id: string) => {
+    setArchiveFolders((prev) => {
+      const next = prev.filter((f) => f.id !== id);
+      void saveArchiveFolders(next);
+      return next;
+    });
+    // Never delete conversations when deleting a folder
+    setArchiveRecords((prev) =>
+      prev.map((rec) => {
+        if (rec.folderId !== id) return rec;
+        const updated: ArchiveRecord = {
+          ...rec,
+          folderId: null,
+          updatedAt: Date.now(),
+        };
+        void saveArchiveRecord(updated);
+        return updated;
+      })
+    );
+  }, []);
+
+  const handleCreateArchiveTag = useCallback(
+    (name: string): ArchiveTag | null => {
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+      const existing = archiveTags.find(
+        (tg) => tg.name.toLowerCase() === trimmed.toLowerCase()
+      );
+      if (existing) return existing;
+      const now = Date.now();
+      const created: ArchiveTag = {
+        id: `tag_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        color: ARCHIVE_TAG_COLORS[archiveTags.length % ARCHIVE_TAG_COLORS.length],
+        createdAt: now,
+        updatedAt: now,
+      };
+      const next = [...archiveTags, created];
+      setArchiveTags(next);
+      void saveArchiveTags(next);
+      return created;
+    },
+    [archiveTags]
+  );
+
+  const handleRenameArchiveTag = useCallback((id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    setArchiveTags((prev) => {
+      const next = prev.map((tg) =>
+        tg.id === id ? { ...tg, name: trimmed, updatedAt: now } : tg
+      );
+      void saveArchiveTags(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteArchiveTag = useCallback((id: string) => {
+    setArchiveTags((prev) => {
+      const next = prev.filter((tg) => tg.id !== id);
+      void saveArchiveTags(next);
+      return next;
+    });
+    setArchiveRecords((prev) =>
+      prev.map((rec) => {
+        if (!rec.tagIds?.includes(id)) return rec;
+        const updated: ArchiveRecord = {
+          ...rec,
+          tagIds: rec.tagIds.filter((tid) => tid !== id),
+          updatedAt: Date.now(),
+        };
+        void saveArchiveRecord(updated);
+        return updated;
+      })
+    );
+  }, []);
+
   // Creative Preview Handler
   const handleUpdateCreativePreview = useCallback(
     (updated: CreativePreviewData) => {
       setCreativePreview(updated);
       void saveCreativePreview(updated);
+    },
+    []
+  );
+
+  const handleChangePreviewMediaMode = useCallback(
+    (mode: PreviewMediaDisplayMode) => {
+      setPreviewMediaMode(mode);
+      void savePreviewMediaMode(mode);
     },
     []
   );
@@ -1290,11 +1516,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           {activeView === 'archive' && (
             <AiArchiveView
               records={archiveRecords}
+              projects={archiveProjects}
+              folders={archiveFolders}
+              tags={archiveTags}
               selectedRecordId={selectedArchiveId}
               onSelectRecord={setSelectedArchiveId}
               onImportRecords={handleImportExternalArchiveRecords}
               onUpdateRecord={handleUpdateArchiveRecord}
               onDeleteRecord={handleDeleteArchiveRecord}
+              onCreateProject={handleCreateArchiveProject}
+              onRenameProject={handleRenameArchiveProject}
+              onDeleteProject={handleDeleteArchiveProject}
+              onCreateFolder={handleCreateArchiveFolder}
+              onRenameFolder={handleRenameArchiveFolder}
+              onDeleteFolder={handleDeleteArchiveFolder}
+              onCreateTag={handleCreateArchiveTag}
+              onRenameTag={handleRenameArchiveTag}
+              onDeleteTag={handleDeleteArchiveTag}
               mobileOpenDetailSignal={archiveJumpNonce}
             />
           )}
@@ -1308,6 +1546,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               aiConnections={aiConnections}
               aiFeatureRouting={aiFeatureRouting}
               aiSummaries={aiSummaries}
+              mediaDisplayMode={previewMediaMode}
+              onChangeMediaDisplayMode={handleChangePreviewMediaMode}
               onUpdatePreview={handleUpdateCreativePreview}
               onSaveSummary={handleSaveAiSummary}
               onDeleteSummary={handleDeleteAiSummary}

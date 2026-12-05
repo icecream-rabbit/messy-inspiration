@@ -6,21 +6,36 @@ import {
   CheckSquare,
   Copy,
   FileText,
+  Folder,
+  FolderKanban,
   Pencil,
+  Plus,
   Shield,
   ShieldOff,
   Sparkles,
   Star,
   StickyNote,
+  Tag,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
-import { ArchiveMessage, ArchiveRecord } from '../../types/models';
+import {
+  ArchiveFolder,
+  ArchiveMessage,
+  ArchiveProject,
+  ArchiveRecord,
+  ArchiveTag,
+} from '../../types/models';
 import { getExternalPlatformLabels } from '../../services/archiveImporter';
 import { formatFullDateTime } from '../../utils/formatters';
 
 interface ArchiveDetailPageProps {
   record: ArchiveRecord;
+  projects: ArchiveProject[];
+  folders: ArchiveFolder[];
+  tags: ArchiveTag[];
+  onCreateTag: (name: string) => ArchiveTag | null;
   onEnterEditMode: () => void;
   onUpdateRecord: (updated: ArchiveRecord) => void;
   onDeleteRecord: (id: string) => void;
@@ -28,6 +43,10 @@ interface ArchiveDetailPageProps {
 
 export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   record,
+  projects,
+  folders,
+  tags,
+  onCreateTag,
   onEnterEditMode,
   onUpdateRecord,
   onDeleteRecord,
@@ -51,6 +70,84 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
   const [confirmDeleteMessages, setConfirmDeleteMessages] = useState(false);
+  const [inlineTagInput, setInlineTagInput] = useState('');
+
+  const availableFolders = useMemo(() => {
+    const recProjectId = record.projectId || null;
+    if (!recProjectId) return folders;
+    return folders.filter((f) => !f.projectId || f.projectId === recProjectId);
+  }, [folders, record.projectId]);
+
+  const recordTagIds = record.tagIds ?? [];
+  const assignedTags = useMemo(
+    () => tags.filter((tg) => recordTagIds.includes(tg.id)),
+    [tags, recordTagIds]
+  );
+  const unassignedTags = useMemo(
+    () => tags.filter((tg) => !recordTagIds.includes(tg.id)),
+    [tags, recordTagIds]
+  );
+
+  const handleAssignProject = (nextProjectId: string) => {
+    const normalizedProj = nextProjectId || null;
+    const currentFolder = folders.find((f) => f.id === record.folderId);
+    const keepFolder =
+      !currentFolder ||
+      !currentFolder.projectId ||
+      currentFolder.projectId === normalizedProj;
+    onUpdateRecord({
+      ...record,
+      projectId: normalizedProj,
+      folderId: keepFolder ? record.folderId ?? null : null,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleAssignFolder = (nextFolderId: string) => {
+    const normalizedFolderId = nextFolderId || null;
+    const targetFolder = normalizedFolderId
+      ? folders.find((f) => f.id === normalizedFolderId)
+      : null;
+    onUpdateRecord({
+      ...record,
+      folderId: normalizedFolderId,
+      projectId:
+        targetFolder && targetFolder.projectId
+          ? targetFolder.projectId
+          : record.projectId ?? null,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleToggleTagOnRecord = (tagId: string) => {
+    const exists = recordTagIds.includes(tagId);
+    const nextTagIds = exists
+      ? recordTagIds.filter((id) => id !== tagId)
+      : [...recordTagIds, tagId];
+    onUpdateRecord({
+      ...record,
+      tagIds: nextTagIds,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleInlineAddTag = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = inlineTagInput.trim().replace(/^#/, '');
+    if (!clean) return;
+    const existing = tags.find(
+      (tg) => tg.name.toLowerCase() === clean.toLowerCase()
+    );
+    const tagObj = existing ?? onCreateTag(clean);
+    if (tagObj && !recordTagIds.includes(tagObj.id)) {
+      onUpdateRecord({
+        ...record,
+        tagIds: [...recordTagIds, tagObj.id],
+        updatedAt: Date.now(),
+      });
+    }
+    setInlineTagInput('');
+  };
 
   const hasEditedVersion = Boolean(record.editedMessages);
   const displayTitle =
@@ -374,6 +471,110 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
         <h3 className="text-lg sm:text-xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
           {displayTitle}
         </h3>
+
+        {/* Project, Folder & Tags Assignment Controls */}
+        <div className="mt-3.5 pt-3 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 max-w-full min-w-0">
+              <FolderKanban className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
+              <select
+                value={record.projectId ?? ''}
+                onChange={(e) => handleAssignProject(e.target.value)}
+                aria-label={t.archive.org.assignProjectAria}
+                className="bg-transparent text-xs text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none max-w-full min-w-0 cursor-pointer"
+              >
+                <option value="">{t.archive.org.noProjectOption}</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 max-w-full min-w-0">
+              <Folder className="w-3.5 h-3.5 text-[#4C6473] dark:text-[#7DA4B8] shrink-0" />
+              <select
+                value={record.folderId ?? ''}
+                onChange={(e) => handleAssignFolder(e.target.value)}
+                aria-label={t.archive.org.assignFolderAria}
+                className="bg-transparent text-xs text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none max-w-full min-w-0 cursor-pointer"
+              >
+                <option value="">{t.archive.org.noFolderOption}</option>
+                {availableFolders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {/* Multi-Tag Chips & Quick Inline Tag Adder */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mr-0.5">
+              <Tag className="w-3 h-3" />
+              <span>{t.archive.org.assignTagsLabel}</span>
+            </span>
+
+            {assignedTags.map((tg) => (
+              <span
+                key={tg.id}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/25 text-[#2F5E4E] dark:text-[#88C7B0] text-[11px] font-medium max-w-full"
+              >
+                <span className="wrap-anywhere">#{tg.name}</span>
+                <button
+                  type="button"
+                  onClick={() => handleToggleTagOnRecord(tg.id)}
+                  aria-label={`${t.archive.org.deleteBtn} #${tg.name}`}
+                  className="hover:text-red-700 dark:hover:text-red-400 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+
+            {unassignedTags.length > 0 && (
+              <select
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) handleToggleTagOnRecord(e.target.value);
+                }}
+                aria-label={t.archive.org.assignTagsLabel}
+                className="px-2 py-1 text-[11px] rounded-md bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-[#5D5B55] dark:text-[#C2BEB5] cursor-pointer max-w-full"
+              >
+                <option value="">+ {t.archive.org.tagsTab}</option>
+                {unassignedTags.map((tg) => (
+                  <option key={tg.id} value={tg.id}>
+                    #{tg.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <form
+              onSubmit={handleInlineAddTag}
+              className="inline-flex items-center gap-1 max-w-full"
+            >
+              <input
+                type="text"
+                value={inlineTagInput}
+                onChange={(e) => setInlineTagInput(e.target.value)}
+                placeholder={t.archive.org.addInlineTagPlaceholder}
+                className="w-32 sm:w-36 px-2 py-1 text-[11px] rounded-md bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
+              />
+              {inlineTagInput.trim() && (
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-0.5 px-2 py-1 text-[11px] rounded-md bg-[#2F5E4E] text-white cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{t.archive.org.addTagBtn}</span>
+                </button>
+              )}
+            </form>
+          </div>
+        </div>
 
         {/* Original vs Edited Version Switcher */}
         {hasEditedVersion && (

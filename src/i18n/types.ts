@@ -166,6 +166,7 @@ export interface TranslationSchema {
   archive: {
     title: string;
     subtitle: string;
+    aboutArchiveBtn: string;
     importBtn: string;
     openListMobile: (count: number) => string;
     backToListMobile: string;
@@ -181,6 +182,8 @@ export interface TranslationSchema {
     parseAndSaveBtn: string;
     sidebarAria: string;
     listHeading: (count: number) => string;
+    showingCountOfTotal: (shown: number, total: number) => string;
+    loadMoreBtn: (remaining: number) => string;
     collapseListBtn: string;
     collapseListTitle: string;
     expandListBtn: (count: number) => string;
@@ -195,6 +198,54 @@ export interface TranslationSchema {
     starRemove: string;
     emptySelectionPrompt: string;
     platforms: Record<ExternalAiPlatform, string>;
+    org: {
+      manageBtn: string;
+      filtersLabel: string;
+      clearFilters: string;
+      activeFiltersSummary: (count: number) => string;
+      projectLabel: string;
+      allProjects: string;
+      ungroupedProject: string;
+      folderLabel: string;
+      allFolders: string;
+      unfiledFolder: string;
+      tagsFilterLabel: string;
+      noTagsYet: string;
+      projectBadge: (name: string) => string;
+      folderBadge: (name: string) => string;
+      managerTitle: string;
+      managerDesc: string;
+      projectsTab: string;
+      foldersTab: string;
+      tagsTab: string;
+      newProjectPlaceholder: string;
+      newFolderPlaceholder: string;
+      newTagPlaceholder: string;
+      createBtn: string;
+      renameBtn: string;
+      saveBtn: string;
+      cancelBtn: string;
+      deleteBtn: string;
+      topLevelFolderOption: string;
+      folderProjectScopeLabel: string;
+      noProjectsYet: string;
+      noFoldersYet: string;
+      countConversations: (count: number) => string;
+      deleteProjectTitle: (name: string) => string;
+      deleteProjectSafeNote: (count: number) => string;
+      deleteProjectMoveUngrouped: string;
+      deleteProjectMoveTarget: string;
+      deleteProjectConfirmBtn: string;
+      deleteFolderConfirm: (name: string, count: number) => string;
+      deleteTagConfirm: (name: string, count: number) => string;
+      assignProjectAria: string;
+      assignFolderAria: string;
+      assignTagsLabel: string;
+      addInlineTagPlaceholder: string;
+      addTagBtn: string;
+      noProjectOption: string;
+      noFolderOption: string;
+    };
     detail: {
       toolbarAria: string;
       edit: string;
@@ -273,7 +324,6 @@ export interface TranslationSchema {
   preview: {
     title: string;
     mode1Desc: string;
-    mode2Desc: string;
     switcherAria: string;
     mode1Tab: string;
     mode2Tab: string;
@@ -304,6 +354,15 @@ export interface TranslationSchema {
     addItem: string;
     deleteItemAria: string;
     mediaTitle: string;
+    mediaModeAria: string;
+    mediaAlbumMode: string;
+    mediaCaptionsMode: string;
+    mediaViewerClose: string;
+    mediaViewerPrev: string;
+    mediaViewerNext: string;
+    mediaViewerJump: string;
+    mediaViewerUnlink: string;
+    mediaViewerCount: (index: number, total: number) => string;
     pickFromSpaceBtn: string;
     donePickingBtn: string;
     pickFromSpacePrompt: string;

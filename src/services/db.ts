@@ -4,11 +4,15 @@ import {
   AiSummaryRecord,
   AppLanguage,
   AppearanceMode,
+  ArchiveFolder,
+  ArchiveProject,
   ArchiveRecord,
+  ArchiveTag,
   CanvasItem,
   ChatThread,
   CreativeCanvasDoc,
   CreativePreviewData,
+  PreviewMediaDisplayMode,
   StorageHealthInfo,
   SyncConflictItem,
   SyncEntityType,
@@ -207,6 +211,7 @@ function normalizeArchiveRecord(record: ArchiveRecord): ArchiveRecord {
     sourcePlatform: record.sourcePlatform ?? 'other',
     originalFormat: record.originalFormat ?? 'seed',
     importedAt: record.importedAt ?? record.createdAt,
+    tagIds: Array.isArray(record.tagIds) ? record.tagIds : [],
     buddyAccess: existingBuddyAccess,
   };
 }
@@ -216,7 +221,11 @@ export interface InitialWorkspaceData {
   creativeCanvases: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
+  archiveProjects: ArchiveProject[];
+  archiveFolders: ArchiveFolder[];
+  archiveTags: ArchiveTag[];
   creativePreview: CreativePreviewData;
+  previewMediaMode: PreviewMediaDisplayMode;
   aiSummaries: AiSummaryRecord[];
   aiConnections: AiConnectionProfile[];
   aiFeatureRouting: AiFeatureRouting[];
@@ -277,6 +286,10 @@ export async function initializeWorkspaceStorage(
     aiConnections,
     routingMeta,
     appearanceMeta,
+    projectsMeta,
+    foldersMeta,
+    tagsMeta,
+    previewMediaModeMeta,
   ] = await Promise.all([
     getAllFromStore<CanvasItem>(STORES.CANVAS),
     getAllFromStore<CreativeCanvasDoc>(STORES.CREATIVE_CANVASES),
@@ -293,11 +306,35 @@ export async function initializeWorkspaceStorage(
       STORES.META,
       'appearance_mode'
     ),
+    getByKey<{ key: string; value: ArchiveProject[] }>(
+      STORES.META,
+      'archive_projects'
+    ),
+    getByKey<{ key: string; value: ArchiveFolder[] }>(
+      STORES.META,
+      'archive_folders'
+    ),
+    getByKey<{ key: string; value: ArchiveTag[] }>(
+      STORES.META,
+      'archive_tags'
+    ),
+    getByKey<{ key: string; value: PreviewMediaDisplayMode }>(
+      STORES.META,
+      'preview_media_mode'
+    ),
   ]);
 
   const rawPreview = previewList[0] ?? createDemoCreativePreview(activeLanguage);
   const rawConnections =
     aiConnections.length > 0 ? aiConnections : existingConnections;
+
+  let cachedPreviewMode: PreviewMediaDisplayMode = 'captions';
+  try {
+    const lsMode = localStorage.getItem('messy_preview_media_mode');
+    if (lsMode === 'album' || lsMode === 'captions') cachedPreviewMode = lsMode;
+  } catch {
+    // ignore storage read issues
+  }
 
   return {
     canvasItems: localizeDemoCanvasItems(canvasItems, activeLanguage).sort(
@@ -315,7 +352,11 @@ export async function initializeWorkspaceStorage(
       archiveRecords.map(normalizeArchiveRecord),
       activeLanguage
     ).sort((a, b) => b.createdAt - a.createdAt),
+    archiveProjects: Array.isArray(projectsMeta?.value) ? projectsMeta.value : [],
+    archiveFolders: Array.isArray(foldersMeta?.value) ? foldersMeta.value : [],
+    archiveTags: Array.isArray(tagsMeta?.value) ? tagsMeta.value : [],
     creativePreview: localizeDemoCreativePreview(rawPreview, activeLanguage),
+    previewMediaMode: previewMediaModeMeta?.value ?? cachedPreviewMode,
     aiSummaries: aiSummaries.sort((a, b) => b.updatedAt - a.updatedAt),
     aiConnections: localizeDemoConnectionProfiles(rawConnections, activeLanguage),
     aiFeatureRouting: normalizeAiFeatureRouting(routingMeta?.value, activeLanguage),
@@ -463,6 +504,9 @@ export async function resetToDemoDataExplicit(
     clearStore(STORES.AI_SUMMARIES),
     clearStore(STORES.AI_CONNECTIONS),
     clearStore(STORES.SYNC_QUEUE),
+    putInStore(STORES.META, { key: 'archive_projects', value: [] }),
+    putInStore(STORES.META, { key: 'archive_folders', value: [] }),
+    putInStore(STORES.META, { key: 'archive_tags', value: [] }),
   ]);
   await seedInitialDemoDataIfEmpty(activeLanguage);
 }
@@ -739,6 +783,35 @@ export async function saveAppLanguage(language: AppLanguage): Promise<void> {
   await putInStore(STORES.META, { key: 'app_language', value: language });
   try {
     localStorage.setItem('messy_inspiration_lang', language);
+  } catch {
+    // Ignore localStorage quota issues
+  }
+}
+
+// Archive Organization (Projects, Folders, Tags)
+export async function saveArchiveProjects(
+  projects: ArchiveProject[]
+): Promise<void> {
+  await putInStore(STORES.META, { key: 'archive_projects', value: projects });
+}
+
+export async function saveArchiveFolders(
+  folders: ArchiveFolder[]
+): Promise<void> {
+  await putInStore(STORES.META, { key: 'archive_folders', value: folders });
+}
+
+export async function saveArchiveTags(tags: ArchiveTag[]): Promise<void> {
+  await putInStore(STORES.META, { key: 'archive_tags', value: tags });
+}
+
+// Creative Preview Related Images & Materials Display Preference
+export async function savePreviewMediaMode(
+  mode: PreviewMediaDisplayMode
+): Promise<void> {
+  await putInStore(STORES.META, { key: 'preview_media_mode', value: mode });
+  try {
+    localStorage.setItem('messy_preview_media_mode', mode);
   } catch {
     // Ignore localStorage quota issues
   }

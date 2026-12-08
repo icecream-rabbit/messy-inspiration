@@ -5,6 +5,7 @@ import {
   AppLanguage,
 } from '../types/models';
 import { getTranslations } from '../i18n/I18nContext';
+import { assertAiModeAllowed } from './workspaceMode';
 
 export function getAiProviderCategoryLabels(
   language: AppLanguage = 'zh-TW'
@@ -19,88 +20,118 @@ export function getDefaultAiConnectionProfiles(
   language: AppLanguage = 'zh-TW'
 ): AiConnectionProfile[] {
   const now = Date.now();
-  if (language === 'en') {
-    return [
-      {
-        id: 'conn_local_slot',
-        displayName: 'Local Model Endpoint (Ollama / LM Studio)',
-        category: 'local_model',
-        endpointUrl: 'http://localhost:11434/v1',
-        modelIdentifier: '',
-        hasApiKeyConfigured: false,
-        keyHintLabel: 'Local endpoints usually do not need an API key',
-        status: 'prototype_unconnected',
-        notes: 'For locally hosted OpenAI-compatible endpoints or Ollama.',
-        createdAt: now - 86400000 * 3,
-        origin: 'demo',
-      },
-      {
-        id: 'conn_open_slot',
-        displayName: 'Open-Source / Self-Hosted Inference',
-        category: 'open_source',
-        endpointUrl: '',
-        modelIdentifier: '',
-        hasApiKeyConfigured: false,
-        keyHintLabel: 'No credentials configured yet',
-        status: 'prototype_unconnected',
-        notes: 'Reserved for vLLM, TGI, or self-hosted OpenAI-compatible endpoints.',
-        createdAt: now - 86400000 * 2,
-        origin: 'demo',
-      },
-      {
-        id: 'conn_commercial_slot',
-        displayName: 'External Commercial Model API',
-        category: 'commercial_api',
-        endpointUrl: '',
-        modelIdentifier: '',
-        hasApiKeyConfigured: false,
-        keyHintLabel: 'No API key configured yet',
-        status: 'prototype_unconnected',
-        notes:
-          'Provider-agnostic slot for any compatible Chat Completions endpoint, model, and API key.',
-        createdAt: now - 86400000,
-        origin: 'demo',
-      },
-    ];
-  }
+
+  const COPY: Record<
+    AppLanguage,
+    {
+      localName: string;
+      localKey: string;
+      localNotes: string;
+      openName: string;
+      openKey: string;
+      openNotes: string;
+      commName: string;
+      commKey: string;
+      commNotes: string;
+    }
+  > = {
+    en: {
+      localName: 'Local Model Endpoint (Ollama / LM Studio)',
+      localKey: 'Local endpoints usually do not need an API key',
+      localNotes: 'For locally hosted OpenAI-compatible endpoints or Ollama.',
+      openName: 'Open-Source / Self-Hosted Inference',
+      openKey: 'No credentials configured yet',
+      openNotes: 'Reserved for vLLM, TGI, or self-hosted OpenAI-compatible endpoints.',
+      commName: 'External Commercial Model API',
+      commKey: 'No API key configured yet',
+      commNotes:
+        'Provider-agnostic slot for any compatible Chat Completions endpoint, model, and API key.',
+    },
+    'zh-TW': {
+      localName: '本機模型端點（Ollama / LM Studio）',
+      localKey: '本機端點通常不需金鑰',
+      localNotes: '適合在本機運行的 OpenAI 相容端點或 Ollama 服務。',
+      openName: '開源／自架推理服務',
+      openKey: '尚未設定存取憑證',
+      openNotes: '預留給 vLLM、TGI 或個人自架的 OpenAI 相容端點。',
+      commName: '外部商業模型 API',
+      commKey: '尚未設定金鑰',
+      commNotes: '不預設特定廠商，可填入相容的 Chat Completions 端點、模型名稱與金鑰。',
+    },
+    'zh-CN': {
+      localName: '本地模型端点（Ollama / LM Studio）',
+      localKey: '本地端点通常无需密钥',
+      localNotes: '适用于本地运行的 OpenAI 兼容端点或 Ollama 服务。',
+      openName: '开源 / 自建推理服务',
+      openKey: '尚未配置访问凭证',
+      openNotes: '预留给 vLLM、TGI 或个人自建的 OpenAI 兼容端点。',
+      commName: '外部商业模型 API',
+      commKey: '尚未配置密钥',
+      commNotes: '不绑定特定厂商，可填入兼容的 Chat Completions 端点、模型名称与密钥。',
+    },
+    ja: {
+      localName: 'ローカルモデルエンドポイント（Ollama / LM Studio）',
+      localKey: 'ローカルエンドポイントは通常 API キー不要です',
+      localNotes: 'ローカル実行の OpenAI 互換エンドポイントや Ollama 向け。',
+      openName: 'オープンソース／セルフホスト推論',
+      openKey: '認証情報はまだ設定されていません',
+      openNotes: 'vLLM、TGI、または個人セルフホストの OpenAI 互換エンドポイント用。',
+      commName: '外部商用モデル API',
+      commKey: 'API キーはまだ設定されていません',
+      commNotes: '特定のベンダーを前提とせず、互換 Chat Completions エンドポイントとキーを設定できます。',
+    },
+    ko: {
+      localName: '로컬 모델 엔드포인트 (Ollama / LM Studio)',
+      localKey: '로컬 엔드포인트는 보통 API 키가 필요하지 않습니다',
+      localNotes: '로컬에서 실행하는 OpenAI 호환 엔드포인트 또는 Ollama용입니다.',
+      openName: '오픈소스 / 자체 호스팅 추론 서버',
+      openKey: '인증 정보가 아직 설정되지 않았습니다',
+      openNotes: 'vLLM, TGI 또는 개인 자체 호스팅 OpenAI 호환 엔드포인트용입니다.',
+      commName: '외부 상용 모델 API',
+      commKey: 'API 키가 아직 설정되지 않았습니다',
+      commNotes: '특정 공급자에 종속되지 않으며 호환되는 Chat Completions 엔드포인트와 키를 입력할 수 있습니다.',
+    },
+  };
+
+  const c = COPY[language] ?? COPY['zh-TW'];
 
   return [
     {
       id: 'conn_local_slot',
-      displayName: '本機模型端點（Ollama / LM Studio）',
+      displayName: c.localName,
       category: 'local_model',
       endpointUrl: 'http://localhost:11434/v1',
       modelIdentifier: '',
       hasApiKeyConfigured: false,
-      keyHintLabel: '本機端點通常不需金鑰',
+      keyHintLabel: c.localKey,
       status: 'prototype_unconnected',
-      notes: '適合在本機運行的 OpenAI 相容端點或 Ollama 服務。',
+      notes: c.localNotes,
       createdAt: now - 86400000 * 3,
       origin: 'demo',
     },
     {
       id: 'conn_open_slot',
-      displayName: '開源／自架推理服務',
+      displayName: c.openName,
       category: 'open_source',
       endpointUrl: '',
       modelIdentifier: '',
       hasApiKeyConfigured: false,
-      keyHintLabel: '尚未設定存取憑證',
+      keyHintLabel: c.openKey,
       status: 'prototype_unconnected',
-      notes: '預留給 vLLM、TGI 或個人自架的 OpenAI 相容端點。',
+      notes: c.openNotes,
       createdAt: now - 86400000 * 2,
       origin: 'demo',
     },
     {
       id: 'conn_commercial_slot',
-      displayName: '外部商業模型 API',
+      displayName: c.commName,
       category: 'commercial_api',
       endpointUrl: '',
       modelIdentifier: '',
       hasApiKeyConfigured: false,
-      keyHintLabel: '尚未設定金鑰',
+      keyHintLabel: c.commKey,
       status: 'prototype_unconnected',
-      notes: '不預設特定廠商，可填入相容的 Chat Completions 端點、模型名稱與金鑰。',
+      notes: c.commNotes,
       createdAt: now - 86400000,
       origin: 'demo',
     },
@@ -110,34 +141,30 @@ export function getDefaultAiConnectionProfiles(
 export const DEFAULT_AI_CONNECTION_PROFILES: AiConnectionProfile[] =
   getDefaultAiConnectionProfiles('zh-TW');
 
+const ALL_LANGUAGES: AppLanguage[] = ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'];
+
 export function localizeDemoConnectionProfiles(
   profiles: AiConnectionProfile[],
   language: AppLanguage = 'zh-TW'
 ): AiConnectionProfile[] {
-  const zhDefaults = getDefaultAiConnectionProfiles('zh-TW');
-  const enDefaults = getDefaultAiConnectionProfiles('en');
-  const targetDefaults = language === 'en' ? enDefaults : zhDefaults;
+  const defaultsByLang = ALL_LANGUAGES.map((lang) => ({
+    lang,
+    byId: new Map(getDefaultAiConnectionProfiles(lang).map((p) => [p.id, p])),
+    services: getTranslations(lang).services,
+  }));
 
-  const zhServices = getTranslations('zh-TW').services;
-  const enServices = getTranslations('en').services;
-  const targetServices = getTranslations(language).services;
+  const targetEntry =
+    defaultsByLang.find((entry) => entry.lang === language) ?? defaultsByLang[0];
 
-  const zhById = new Map(zhDefaults.map((p) => [p.id, p]));
-  const enById = new Map(enDefaults.map((p) => [p.id, p]));
-  const targetById = new Map(targetDefaults.map((p) => [p.id, p]));
+  const allStoredHints = new Set(defaultsByLang.map((e) => e.services.connectionKeyStoredHint));
+  const allUnsetHints = new Set(defaultsByLang.map((e) => e.services.connectionKeyUnsetHint));
 
   return profiles.map((profile) => {
     let nextKeyHint = profile.keyHintLabel;
-    if (
-      nextKeyHint === zhServices.connectionKeyStoredHint ||
-      nextKeyHint === enServices.connectionKeyStoredHint
-    ) {
-      nextKeyHint = targetServices.connectionKeyStoredHint;
-    } else if (
-      nextKeyHint === zhServices.connectionKeyUnsetHint ||
-      nextKeyHint === enServices.connectionKeyUnsetHint
-    ) {
-      nextKeyHint = targetServices.connectionKeyUnsetHint;
+    if (nextKeyHint && allStoredHints.has(nextKeyHint)) {
+      nextKeyHint = targetEntry.services.connectionKeyStoredHint;
+    } else if (nextKeyHint && allUnsetHints.has(nextKeyHint)) {
+      nextKeyHint = targetEntry.services.connectionKeyUnsetHint;
     }
 
     if (profile.origin === 'user') {
@@ -146,24 +173,20 @@ export function localizeDemoConnectionProfiles(
         : profile;
     }
 
-    const zhDef = zhById.get(profile.id);
-    const enDef = enById.get(profile.id);
-    const targetDef = targetById.get(profile.id);
-
-    if (!zhDef || !enDef || !targetDef) {
+    const targetDef = targetEntry.byId.get(profile.id);
+    if (!targetDef) {
       return nextKeyHint !== profile.keyHintLabel
         ? { ...profile, keyHintLabel: nextKeyHint }
         : profile;
     }
 
-    const matchesDefaultName =
-      profile.displayName === zhDef.displayName ||
-      profile.displayName === enDef.displayName;
-    const matchesDefaultNotes =
-      profile.notes === zhDef.notes || profile.notes === enDef.notes;
-    const matchesDefaultSlotKeyHint =
-      profile.keyHintLabel === zhDef.keyHintLabel ||
-      profile.keyHintLabel === enDef.keyHintLabel;
+    const knownDefs = defaultsByLang
+      .map((e) => e.byId.get(profile.id))
+      .filter((d): d is AiConnectionProfile => Boolean(d));
+
+    const matchesDefaultName = knownDefs.some((d) => d.displayName === profile.displayName);
+    const matchesDefaultNotes = knownDefs.some((d) => d.notes === profile.notes);
+    const matchesDefaultSlotKeyHint = knownDefs.some((d) => d.keyHintLabel === profile.keyHintLabel);
 
     return {
       ...profile,
@@ -257,6 +280,7 @@ export async function testAiConnectionEndpoint(
   profile: AiConnectionProfile,
   language: AppLanguage = 'zh-TW'
 ): Promise<{ success: boolean; message: string }> {
+  assertAiModeAllowed();
   const t = getTranslations(language).services;
   const base = profile.endpointUrl.trim().replace(/\/+$/, '');
   if (!base) {

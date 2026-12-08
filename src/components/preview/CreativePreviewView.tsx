@@ -27,11 +27,13 @@ import {
   CreativePreviewData,
   PreviewMediaDisplayMode,
   PreviewTextItem,
+  WorkspaceMode,
 } from '../../types/models';
 import { formatRelativeOrDate } from '../../utils/formatters';
 import { CreativeAiSummaryMode } from './CreativeAiSummaryMode';
 
 interface CreativePreviewViewProps {
+  workspaceMode: WorkspaceMode;
   preview: CreativePreviewData;
   canvasItems: CanvasItem[];
   chatThreads: ChatThread[];
@@ -383,6 +385,7 @@ const ImageLightboxModal: React.FC<{
 };
 
 export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
+  workspaceMode,
   preview,
   canvasItems,
   chatThreads,
@@ -402,6 +405,15 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
   const [previewMode, setPreviewMode] = useState<'original' | 'ai_summary'>(
     'original'
   );
+  const effectiveMode: 'original' | 'ai_summary' =
+    workspaceMode === 'anti_ai' ? 'original' : previewMode;
+
+  useEffect(() => {
+    if (workspaceMode === 'anti_ai' && previewMode !== 'original') {
+      setPreviewMode('original');
+    }
+  }, [workspaceMode, previewMode]);
+
   const [localMediaMode, setLocalMediaMode] =
     useState<PreviewMediaDisplayMode>('captions');
   const activeMediaMode = mediaDisplayMode ?? localMediaMode;
@@ -520,51 +532,55 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
           <h2 className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] break-words">
             {t.preview.title}
           </h2>
-          {previewMode === 'original' && (
+          {effectiveMode === 'original' && (
             <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5 break-words">
-              {t.preview.mode1Desc}
+              {workspaceMode === 'anti_ai'
+                ? t.preview.mode1DescAntiAi
+                : t.preview.mode1Desc}
             </p>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3 max-w-full shrink-0">
-          {/* Two Distinct Modes Switcher */}
-          <div
-            role="tablist"
-            aria-label={t.preview.switcherAria}
-            className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#EFECE5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 max-w-full"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={previewMode === 'original'}
-              onClick={() => setPreviewMode('original')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                previewMode === 'original'
-                  ? 'bg-white dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] shadow-xs'
-                  : 'text-[#5D5B55] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white'
-              }`}
+          {/* Two Distinct Modes Switcher (AI Mode only) */}
+          {workspaceMode === 'ai' && (
+            <div
+              role="tablist"
+              aria-label={t.preview.switcherAria}
+              className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#EFECE5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 max-w-full"
             >
-              <FileText className="w-3.5 h-3.5" />
-              <span>{t.preview.mode1Tab}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={previewMode === 'ai_summary'}
-              onClick={() => setPreviewMode('ai_summary')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                previewMode === 'ai_summary'
-                  ? 'bg-white dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] shadow-xs'
-                  : 'text-[#5D5B55] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8]" />
-              <span>{t.preview.mode2Tab}</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === 'original'}
+                onClick={() => setPreviewMode('original')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  effectiveMode === 'original'
+                    ? 'bg-white dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] shadow-xs'
+                    : 'text-[#5D5B55] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>{t.preview.mode1Tab}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === 'ai_summary'}
+                onClick={() => setPreviewMode('ai_summary')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  effectiveMode === 'ai_summary'
+                    ? 'bg-white dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] shadow-xs'
+                    : 'text-[#5D5B55] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8]" />
+                <span>{t.preview.mode2Tab}</span>
+              </button>
+            </div>
+          )}
 
-          {previewMode === 'original' && (
+          {effectiveMode === 'original' && (
             <div className="flex items-center gap-3 text-xs text-[#6E6C66] dark:text-[#9D9A93]">
               {justSaved ? (
                 <span className="flex items-center gap-1 text-[#2F5E4E] dark:text-[#78C4A8] font-medium">
@@ -583,7 +599,7 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
         </div>
       </header>
 
-      {previewMode === 'ai_summary' ? (
+      {effectiveMode === 'ai_summary' && workspaceMode === 'ai' ? (
         <CreativeAiSummaryMode
           canvasItems={canvasItems}
           chatThreads={chatThreads}
@@ -1005,7 +1021,11 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                       onChange={(e) =>
                         updateListItem('openQuestions', item.id, e.target.value)
                       }
-                      placeholder={t.preview.questionPlaceholder}
+                      placeholder={
+                        workspaceMode === 'anti_ai'
+                          ? t.preview.questionPlaceholderAntiAi
+                          : t.preview.questionPlaceholder
+                      }
                       className="flex-1 min-w-0 text-[13px] leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/12 rounded-md p-2.5 focus:outline-none focus:border-[#2F5E4E]"
                     />
                     <button

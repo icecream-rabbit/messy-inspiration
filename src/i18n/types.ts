@@ -4,10 +4,19 @@ import {
   CreativeCanvasBackground,
   CreativeCanvasExportArea,
   ExternalAiPlatform,
+  JournalCategory,
+  LegalNoticeDocId,
   NoteTone,
+  ReferenceAttributionRequirement,
+  ReferenceCommercialUse,
+  ReferenceCopyrightStatus,
+  ReferenceLinkStatus,
+  ReferenceType,
+  ReferenceUsagePermission,
   SummaryEpistemicType,
   SummarySectionKey,
   SummarySourceKind,
+  VersionTargetKind,
 } from '../types/models';
 
 export interface TranslationSchema {
@@ -34,7 +43,11 @@ export interface TranslationSchema {
     chatWithBuddiesSub: string;
     archive: string;
     creativePreview: string;
+    versions: string;
+    references: string;
+    journal: string;
     settings: string;
+    noticesBtn: string;
     collapseSidebar: string;
     expandSidebar: string;
     closeNavDrawer: string;
@@ -45,7 +58,9 @@ export interface TranslationSchema {
     quickDocument: string;
     quickUrl: string;
     searchPlaceholder: string;
+    searchPlaceholderAntiAi: string;
     searchAria: string;
+    searchAriaAntiAi: string;
     clearSearchAria: string;
     expandToSearch: string;
     noSearchMatches: (q: string) => string;
@@ -57,6 +72,9 @@ export interface TranslationSchema {
       chat: string;
       archive: string;
       preview: string;
+      versions: string;
+      references: string;
+      journal: string;
       settings: string;
     };
   };
@@ -360,6 +378,7 @@ export interface TranslationSchema {
   preview: {
     title: string;
     mode1Desc: string;
+    mode1DescAntiAi: string;
     switcherAria: string;
     mode1Tab: string;
     mode2Tab: string;
@@ -408,6 +427,7 @@ export interface TranslationSchema {
     openQuestionsTitle: string;
     addQuestionBtn: string;
     questionPlaceholder: string;
+    questionPlaceholderAntiAi: string;
     deleteQuestionAria: string;
     mode2: {
       needConnectionTitle: string;
@@ -468,20 +488,51 @@ export interface TranslationSchema {
   settings: {
     title: string;
     subtitle: string;
+    subtitleAntiAi: string;
     navAria: string;
     tabs: {
       appearance: string;
+      experience: string;
       connections: string;
       privacy: string;
       data: string;
+      notices: string;
+    };
+    notices: {
+      title: string;
+      desc: string;
+      openWelcomeBtn: string;
+      docTabs: Record<LegalNoticeDocId, string>;
+    };
+    experience: {
+      title: string;
+      desc: string;
+      currentBadge: string;
+      activeModeLabel: (modeLabel: string) => string;
+      aiTitle: string;
+      aiDesc: string;
+      aiFeaturesList: string;
+      antiAiTitle: string;
+      antiAiDesc: string;
+      antiAiFeaturesList: string;
+      switchToThisModeBtn: string;
+      alreadyActiveBtn: string;
+      dataPreservationNote: string;
+      switchedNotice: (modeLabel: string) => string;
     };
     language: {
       title: string;
       desc: string;
       zhTwLabel: string;
       zhTwDesc: string;
+      zhCnLabel: string;
+      zhCnDesc: string;
       enLabel: string;
       enDesc: string;
+      jaLabel: string;
+      jaDesc: string;
+      koLabel: string;
+      koDesc: string;
       note: string;
     };
     appearance: {
@@ -585,11 +636,15 @@ export interface TranslationSchema {
     data: {
       dbTitle: string;
       dbDesc: string;
+      dbDescAntiAi: string;
       offlineNoticeDistinction: string;
       statCanvas: string;
       statCreativeCanvas: string;
       statChats: string;
       statArchive: string;
+      statVersions: string;
+      statReferences: string;
+      statJournal: string;
       storageTitle: string;
       storageUsageLabel: (used: string, quota: string) => string;
       storageUnknownLabel: string;
@@ -623,6 +678,9 @@ export interface TranslationSchema {
       importCreativeCanvasLabel: (sel: number, total: number) => string;
       importChatLabel: (sel: number, total: number) => string;
       importArchiveLabel: (sel: number, total: number) => string;
+      importVersionsLabel: (total: number) => string;
+      importReferencesLabel: (total: number) => string;
+      importJournalLabel: (total: number) => string;
       importIncludePreview: string;
       importIncludeSettings: string;
       conflictHeading: string;
@@ -657,6 +715,9 @@ export interface TranslationSchema {
       catChat: string;
       catArchive: string;
       catPreview: string;
+      catVersions: string;
+      catReferences: string;
+      catJournal: string;
       catSettings: string;
     };
   };
@@ -910,5 +971,225 @@ export interface TranslationSchema {
     sourceImageNoDescExcerpt: (title: string) => string;
     sourceImageWithDescExcerpt: (title: string, desc: string) => string;
     sourceReferenceUrlPrefix: (url: string) => string;
+    workingNoteSpeaker: string;
+    copySuffix: string;
+    importParseError: string;
+    importFailed: string;
+    exportFailed: string;
+    summaryUnknownError: string;
+    zipMissingBackupJson: string;
+    invalidBackupIdentifier: string;
+    txtEmptyFile: string;
+    invalidJsonFile: string;
+    quoteText: (quote: string) => string;
+  };
+  versions: {
+    title: string;
+    subtitle: string;
+    newSnapshotBtn: string;
+    autoSettingsBtn: string;
+    autoEnabledBadge: string;
+    autoDisabledBadge: string;
+    createFormTitle: string;
+    targetKindLabel: string;
+    targetKinds: Record<VersionTargetKind, string>;
+    targetItemLabel: string;
+    snapshotTitleLabel: string;
+    snapshotTitlePlaceholder: string;
+    changeDescLabel: string;
+    changeDescPlaceholder: string;
+    customTextLabel: string;
+    customTextPlaceholder: string;
+    saveSnapshotBtn: string;
+    cancelBtn: string;
+    autoConfigTitle: string;
+    autoConfigEnableLabel: string;
+    autoTriggerLabel: string;
+    autoTriggerEdit: string;
+    autoTriggerInterval: string;
+    autoIntervalMinutesLabel: string;
+    autoMaxKeepLabel: string;
+    autoConfigNote: string;
+    saveConfigBtn: string;
+    searchPlaceholder: string;
+    filterAllKinds: string;
+    currentLiveTitle: string;
+    currentLiveBadge: string;
+    compareWithLiveBtn: string;
+    snapshotTypeManual: string;
+    snapshotTypeAuto: string;
+    snapshotTypePreRestore: string;
+    emptyTitle: string;
+    emptyDesc: string;
+    noMatches: string;
+    compareBtn: string;
+    restoreBtn: string;
+    duplicateBtn: string;
+    deleteBtn: string;
+    confirmDeleteTitle: string;
+    confirmDeleteDesc: (title: string) => string;
+    confirmDeleteBtn: string;
+    confirmRestoreTitle: string;
+    confirmRestoreDesc: (title: string, targetTitle: string) => string;
+    confirmRestoreSafetyNote: string;
+    confirmRestoreBtn: string;
+    preRestoreBackupTitle: (targetTitle: string) => string;
+    preRestoreBackupDesc: (restoredTitle: string) => string;
+    duplicateSuffix: string;
+    noticeSaved: (title: string) => string;
+    noticeRestored: (title: string) => string;
+    noticeDuplicated: (title: string) => string;
+    noticeDeleted: string;
+    diffHeading: string;
+    diffBaseLabel: string;
+    diffTargetLabel: string;
+    diffLiveOption: string;
+    diffCloseBtn: string;
+    diffStats: (added: number, removed: number, unchanged: number) => string;
+    diffAddedLegend: string;
+    diffRemovedLegend: string;
+    diffNoChanges: string;
+    sideBySideMode: string;
+    unifiedMode: string;
+    singleInspectHeading: string;
+  };
+  references: {
+    title: string;
+    subtitle: string;
+    rightsDisclaimer: string;
+    addBtn: string;
+    batchImportBtn: string;
+    uploadImagesBtn: string;
+    exportJsonBtn: string;
+    exportCsvBtn: string;
+    checkVisibleLinksBtn: string;
+    checkingLinksBtn: string;
+    offlineLinkBanner: string;
+    searchPlaceholder: string;
+    galleryView: string;
+    listView: string;
+    filterCategoryAll: string;
+    filterTypeAll: string;
+    filterCopyrightAll: string;
+    filterPermissionAll: string;
+    filterTagAll: string;
+    sortDateDesc: string;
+    sortDateAsc: string;
+    sortTitleAsc: string;
+    sortPubDateDesc: string;
+    clearFilters: string;
+    countLabel: (shown: number, total: number) => string;
+    emptyTitle: string;
+    emptyDesc: string;
+    noMatches: string;
+    unnamedRef: string;
+    noSourceUrl: string;
+    unknownCreator: string;
+    refTypes: Record<ReferenceType, string>;
+    copyrightStatuses: Record<ReferenceCopyrightStatus, string>;
+    usagePermissions: Record<ReferenceUsagePermission, string>;
+    commercialUses: Record<ReferenceCommercialUse, string>;
+    attributions: Record<ReferenceAttributionRequirement, string>;
+    linkStatuses: Record<ReferenceLinkStatus, string>;
+    checkLinkBtn: string;
+    openOriginalUrl: string;
+    editBtn: string;
+    deleteBtn: string;
+    confirmDeletePrompt: (title: string) => string;
+    confirmDeleteBtn: string;
+    cancelBtn: string;
+    modalCreateTitle: string;
+    modalEditTitle: string;
+    fieldTitle: string;
+    fieldTitlePlaceholder: string;
+    fieldSourceUrl: string;
+    fieldSourceUrlPlaceholder: string;
+    fieldCreator: string;
+    fieldCreatorPlaceholder: string;
+    fieldPublisher: string;
+    fieldPublisherPlaceholder: string;
+    fieldPubDate: string;
+    fieldPubDatePlaceholder: string;
+    fieldCategory: string;
+    fieldCategoryPlaceholder: string;
+    fieldType: string;
+    fieldImage: string;
+    uploadImageBtn: string;
+    removeImageBtn: string;
+    fieldTags: string;
+    fieldTagsPlaceholder: string;
+    addTagBtn: string;
+    fieldNotes: string;
+    fieldNotesPlaceholder: string;
+    rightsSectionTitle: string;
+    fieldCopyright: string;
+    fieldUsagePermission: string;
+    fieldCommercialUse: string;
+    fieldAttribution: string;
+    fieldRightsNotes: string;
+    fieldRightsNotesPlaceholder: string;
+    linksSectionTitle: string;
+    linkMessyLabel: string;
+    linkCanvasLabel: string;
+    saveRefBtn: string;
+    batchModalTitle: string;
+    batchModalDesc: string;
+    batchInputLabel: string;
+    batchInputPlaceholder: string;
+    batchUploadFileBtn: string;
+    batchDefaultCategoryLabel: string;
+    batchImportRunBtn: string;
+    batchImportedNotice: (count: number) => string;
+    linkCheckNoticeOffline: string;
+    linkCheckDoneNotice: (checked: number) => string;
+  };
+  journal: {
+    title: string;
+    subtitle: string;
+    newEntryBtn: string;
+    exportJsonBtn: string;
+    exportMdBtn: string;
+    exportTxtBtn: string;
+    searchPlaceholder: string;
+    filterCategoryAll: string;
+    filterTagAll: string;
+    pinnedOnlyToggle: string;
+    clearFilters: string;
+    countLabel: (shown: number, total: number) => string;
+    categories: Record<JournalCategory, string>;
+    pinnedBadge: string;
+    pinBtn: string;
+    unpinBtn: string;
+    editBtn: string;
+    deleteBtn: string;
+    confirmDeletePrompt: (title: string) => string;
+    confirmDeleteBtn: string;
+    cancelBtn: string;
+    saveEntryBtn: string;
+    emptyTitle: string;
+    emptyDesc: string;
+    noMatches: string;
+    selectOrCreateHint: string;
+    editorCreateTitle: string;
+    editorEditTitle: string;
+    fieldTitle: string;
+    fieldTitlePlaceholder: string;
+    fieldTimestamp: string;
+    fieldCategory: string;
+    fieldCategoryNone: string;
+    fieldTags: string;
+    fieldTagsPlaceholder: string;
+    addTagBtn: string;
+    fieldBody: string;
+    fieldBodyPlaceholder: string;
+    promptsTitle: string;
+    promptsDesc: string;
+    promptsList: string[];
+    associationsTitle: string;
+    assocMessyLabel: string;
+    assocCanvasLabel: string;
+    assocVersionLabel: string;
+    assocReferenceLabel: string;
+    noItemsAvailable: string;
   };
 }

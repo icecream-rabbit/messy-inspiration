@@ -23,7 +23,7 @@ interface MessySpaceProps {
   onCreateItem: (item: CanvasItem) => void;
   onUpdateItem: (item: CanvasItem) => void;
   onDeleteItems: (ids: string[]) => void;
-  onSendItemsToChat: (items: CanvasItem[]) => void;
+  onSendItemsToChat?: (items: CanvasItem[]) => void;
 }
 
 interface MarqueeBox {
@@ -485,14 +485,16 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             {s.selectedCountBanner(selectedItems.length)}
           </span>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onSendItemsToChat(selectedItems)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#2F5E4E] text-white hover:bg-[#264D40] transition-colors cursor-pointer"
-            >
-              <MessageSquarePlus className="w-3.5 h-3.5" />
-              <span>{s.sendSelectedToChat}</span>
-            </button>
+            {onSendItemsToChat && (
+              <button
+                type="button"
+                onClick={() => onSendItemsToChat(selectedItems)}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#2F5E4E] text-white hover:bg-[#264D40] transition-colors cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>{s.sendSelectedToChat}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

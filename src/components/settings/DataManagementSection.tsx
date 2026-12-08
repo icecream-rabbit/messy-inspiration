@@ -16,12 +16,17 @@ import {
   CanvasItem,
   ChatThread,
   CreativeCanvasDoc,
+  CreativeJournalEntry,
+  CreativeVersionSnapshot,
   ExportCategory,
   ExportFormat,
   ExportScope,
   ImportConflictStrategy,
+  LegalNoticeState,
+  SourceReferenceRecord,
   StorageHealthInfo,
   SyncServiceConfig,
+  WorkspaceMode,
 } from '../../types/models';
 import {
   applyBackupImportPackage,
@@ -31,15 +36,25 @@ import {
   ParsedBackupPackage,
 } from '../../services/dataPortability';
 import { getSyncServiceConfig, saveSyncServiceConfig } from '../../services/db';
+import { isLocalEndpointUrl } from '../../services/aiBuddyService';
+import { getLegalNoticeBundle } from '../../services/legalNotices';
 import { SyncCycleResult } from '../../services/syncEngine';
-import { formatFileSize, formatRelativeOrDate } from '../../utils/formatters';
+import {
+  formatFileSize,
+  formatFullDateTime,
+  formatRelativeOrDate,
+} from '../../utils/formatters';
 import { PWAInstallButton } from '../layout/PWAInstallButton';
 
 interface DataManagementSectionProps {
+  workspaceMode: WorkspaceMode;
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
+  creativeVersions: CreativeVersionSnapshot[];
+  sourceReferences: SourceReferenceRecord[];
+  journalEntries: CreativeJournalEntry[];
   storageHealth: StorageHealthInfo;
   syncResult: SyncCycleResult;
   onRequestPersistentStorage: () => Promise<void>;
@@ -50,13 +65,19 @@ interface DataManagementSectionProps {
   ) => Promise<void>;
   onDataChanged: () => Promise<void>;
   onResetDemoData: () => Promise<void>;
+  legalNoticeState: LegalNoticeState | null;
+  onUpdateLegalNoticeState: (patch: Partial<LegalNoticeState>) => Promise<void> | void;
 }
 
 export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
+  workspaceMode,
   canvasItems,
   creativeCanvases,
   chatThreads,
   archiveRecords,
+  creativeVersions,
+  sourceReferences,
+  journalEntries,
   storageHealth,
   syncResult,
   onRequestPersistentStorage,
@@ -64,9 +85,12 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   onResolveSyncConflict,
   onDataChanged,
   onResetDemoData,
+  legalNoticeState,
+  onUpdateLegalNoticeState,
 }) => {
   const { language, t } = useI18n();
   const d = t.settings.data;
+  const noticeBundle = getLegalNoticeBundle(language);
 
   // Cloud sync configuration state
   const [syncConfig, setSyncConfig] = useState<SyncServiceConfig>({
@@ -77,26 +101,51 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   });
   const [pendingTokenEdit, setPendingTokenEdit] = useState('');
   const [syncConfigSavedMsg, setSyncConfigSavedMsg] = useState(false);
+  const [remoteSyncConsentAck, setRemoteSyncConsentAck] = useState(
+    Boolean(legalNoticeState?.remoteSyncConsentAt)
+  );
+  const [remoteSyncConsentError, setRemoteSyncConsentError] = useState(false);
 
   useEffect(() => {
     void getSyncServiceConfig().then(setSyncConfig);
   }, []);
 
+  useEffect(() => {
+    if (legalNoticeState?.remoteSyncConsentAt) {
+      setRemoteSyncConsentAck(true);
+      setRemoteSyncConsentError(false);
+    }
+  }, [legalNoticeState?.remoteSyncConsentAt]);
+
   // Export state
   const [exportScope, setExportScope] = useState<ExportScope>('full');
   const [exportFormat, setExportFormat] = useState<ExportFormat>('zip');
-  const [exportCategories, setExportCategories] = useState<ExportCategory[]>([
-    'canvas',
-    'creative_canvas',
-    'chat',
-    'archive',
-    'preview',
-    'settings',
-  ]);
+  const [exportCategories, setExportCategories] = useState<ExportCategory[]>(() =>
+    workspaceMode === 'anti_ai'
+      ? ['canvas', 'creative_canvas', 'preview', 'versions', 'references', 'journal', 'settings']
+      : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'settings']
+  );
+
+  useEffect(() => {
+    setExportCategories(
+      workspaceMode === 'anti_ai'
+        ? ['canvas', 'creative_canvas', 'preview', 'versions', 'references', 'journal', 'settings']
+        : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'settings']
+    );
+    setSelExportChat([]);
+    setSelExportArchive([]);
+    setSelExportVersions([]);
+    setSelExportReferences([]);
+    setSelExportJournal([]);
+  }, [workspaceMode]);
+
   const [selExportCanvas, setSelExportCanvas] = useState<string[]>([]);
   const [selExportCreativeCanvas, setSelExportCreativeCanvas] = useState<string[]>([]);
   const [selExportChat, setSelExportChat] = useState<string[]>([]);
   const [selExportArchive, setSelExportArchive] = useState<string[]>([]);
+  const [selExportVersions, setSelExportVersions] = useState<string[]>([]);
+  const [selExportReferences, setSelExportReferences] = useState<string[]>([]);
+  const [selExportJournal, setSelExportJournal] = useState<string[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
 
   // Import state
@@ -106,6 +155,9 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const [selImportCanvas, setSelImportCanvas] = useState<string[]>([]);
   const [selImportChat, setSelImportChat] = useState<string[]>([]);
   const [selImportArchive, setSelImportArchive] = useState<string[]>([]);
+  const [selImportVersions, setSelImportVersions] = useState<string[]>([]);
+  const [selImportReferences, setSelImportReferences] = useState<string[]>([]);
+  const [selImportJournal, setSelImportJournal] = useState<string[]>([]);
   const [importIncludePreview, setImportIncludePreview] = useState(true);
   const [importIncludeSettings, setImportIncludeSettings] = useState(true);
   const [conflictStrategy, setConflictStrategy] =
@@ -136,8 +188,35 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     }
   };
 
+  const clearOtherExportSelections = (except: string) => {
+    if (except !== 'canvas') setSelExportCanvas([]);
+    if (except !== 'creative_canvas') setSelExportCreativeCanvas([]);
+    if (except !== 'chat') setSelExportChat([]);
+    if (except !== 'archive') setSelExportArchive([]);
+    if (except !== 'versions') setSelExportVersions([]);
+    if (except !== 'references') setSelExportReferences([]);
+    if (except !== 'journal') setSelExportJournal([]);
+  };
+
+  const requiresRemoteSyncConsent =
+    syncConfig.enabled &&
+    Boolean(syncConfig.endpointUrl.trim()) &&
+    !isLocalEndpointUrl(syncConfig.endpointUrl);
+
   const handleSaveSyncSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (
+      requiresRemoteSyncConsent &&
+      !legalNoticeState?.remoteSyncConsentAt &&
+      !remoteSyncConsentAck
+    ) {
+      setRemoteSyncConsentError(true);
+      return;
+    }
+    setRemoteSyncConsentError(false);
+    if (requiresRemoteSyncConsent && !legalNoticeState?.remoteSyncConsentAt) {
+      await onUpdateLegalNoticeState({ remoteSyncConsentAt: Date.now() });
+    }
     const tokenTrimmed = pendingTokenEdit.trim();
     const nextConfig: SyncServiceConfig = {
       ...syncConfig,
@@ -155,12 +234,24 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const handleRunExport = async () => {
     setExportBusy(true);
     try {
+      const fullCats: ExportCategory[] =
+        workspaceMode === 'anti_ai'
+          ? ['canvas', 'creative_canvas', 'preview', 'versions', 'references', 'journal', 'settings']
+          : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'settings'];
+
+      const selectiveCats: ExportCategory[] =
+        workspaceMode === 'anti_ai'
+          ? ['canvas', 'creative_canvas', 'versions', 'references', 'journal']
+          : ['canvas', 'creative_canvas', 'chat', 'archive'];
+
       const activeCats: ExportCategory[] =
         exportScope === 'full'
-          ? ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'settings']
+          ? fullCats
           : exportScope === 'single' || exportScope === 'selected'
-            ? (['canvas', 'creative_canvas', 'chat', 'archive'] as ExportCategory[])
-            : exportCategories;
+            ? selectiveCats
+            : exportCategories.filter((c) =>
+                workspaceMode === 'anti_ai' ? c !== 'chat' && c !== 'archive' : true
+              );
 
       const { blob, filename } = await exportWorkspaceData({
         scope: exportScope,
@@ -168,8 +259,11 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         format: exportFormat,
         selectedCanvasIds: selExportCanvas,
         selectedCreativeCanvasIds: selExportCreativeCanvas,
-        selectedThreadIds: selExportChat,
-        selectedArchiveIds: selExportArchive,
+        selectedThreadIds: workspaceMode === 'ai' ? selExportChat : [],
+        selectedArchiveIds: workspaceMode === 'ai' ? selExportArchive : [],
+        selectedVersionIds: workspaceMode === 'anti_ai' ? selExportVersions : [],
+        selectedReferenceIds: workspaceMode === 'anti_ai' ? selExportReferences : [],
+        selectedJournalIds: workspaceMode === 'anti_ai' ? selExportJournal : [],
         language,
       });
 
@@ -196,20 +290,27 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
       const pkg = await parseBackupImportFile(files[0], language);
       setParsedImport(pkg);
       setSelImportCanvas(pkg.canvasItems.map((i) => i.id));
-      setSelImportChat(pkg.chatThreads.map((tItem) => tItem.id));
-      setSelImportArchive(pkg.archiveRecords.map((a) => a.id));
+      setSelImportChat(
+        workspaceMode === 'ai' ? pkg.chatThreads.map((tItem) => tItem.id) : []
+      );
+      setSelImportArchive(
+        workspaceMode === 'ai' ? pkg.archiveRecords.map((a) => a.id) : []
+      );
+      setSelImportVersions((pkg.creativeVersions ?? []).map((v) => v.id));
+      setSelImportReferences((pkg.sourceReferences ?? []).map((r) => r.id));
+      setSelImportJournal((pkg.journalEntries ?? []).map((j) => j.id));
       setImportIncludePreview(Boolean(pkg.creativePreview));
       setImportIncludeSettings(
-        Boolean(pkg.aiConnections?.length || pkg.aiFeatureRouting?.length)
+        Boolean(
+          pkg.appearance ||
+            (workspaceMode === 'ai' &&
+              (pkg.aiConnections?.length || pkg.aiFeatureRouting?.length))
+        )
       );
     } catch (err) {
       setParsedImport(null);
       setImportError(
-        err instanceof Error
-          ? err.message
-          : language === 'en'
-            ? 'Failed to parse file. Existing local database was not modified.'
-            : '檔案解析失敗，現有資料庫內容完全未受影響。'
+        err instanceof Error ? err.message : t.services.importParseError
       );
     }
   };
@@ -223,8 +324,11 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     try {
       const summary = await applyBackupImportPackage(parsedImport, {
         selectedCanvasIds: selImportCanvas,
-        selectedThreadIds: selImportChat,
-        selectedArchiveIds: selImportArchive,
+        selectedThreadIds: workspaceMode === 'ai' ? selImportChat : [],
+        selectedArchiveIds: workspaceMode === 'ai' ? selImportArchive : [],
+        selectedVersionIds: selImportVersions,
+        selectedReferenceIds: selImportReferences,
+        selectedJournalIds: selImportJournal,
         includePreview: importIncludePreview,
         includeSettings: importIncludeSettings,
         conflictStrategy,
@@ -234,11 +338,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
       setParsedImport(null);
     } catch (err) {
       setImportError(
-        err instanceof Error
-          ? err.message
-          : language === 'en'
-            ? 'Import failed.'
-            : '匯入失敗。'
+        err instanceof Error ? err.message : t.services.importFailed
       );
     } finally {
       setImportBusy(false);
@@ -248,10 +348,32 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const totalExportSelectedCount =
     selExportCanvas.length +
     selExportCreativeCanvas.length +
-    selExportChat.length +
-    selExportArchive.length;
+    (workspaceMode === 'ai' ? selExportChat.length + selExportArchive.length : 0) +
+    (workspaceMode === 'anti_ai'
+      ? selExportVersions.length + selExportReferences.length + selExportJournal.length
+      : 0);
 
   const usagePercent = Math.min(100, Math.round(storageHealth.usageRatio * 100));
+
+  const categoryChoices: Array<[ExportCategory, string]> =
+    workspaceMode === 'anti_ai'
+      ? [
+          ['canvas', d.catCanvas],
+          ['creative_canvas', d.catCreativeCanvas],
+          ['preview', d.catPreview],
+          ['versions', d.catVersions],
+          ['references', d.catReferences],
+          ['journal', d.catJournal],
+          ['settings', d.catSettings],
+        ]
+      : [
+          ['canvas', d.catCanvas],
+          ['creative_canvas', d.catCreativeCanvas],
+          ['chat', d.catChat],
+          ['archive', d.catArchive],
+          ['preview', d.catPreview],
+          ['settings', d.catSettings],
+        ];
 
   return (
     <div className="space-y-6">
@@ -280,46 +402,91 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
           </div>
         </div>
         <p className="text-xs text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed">
-          {d.dbDesc}
+          {workspaceMode === 'anti_ai' ? d.dbDescAntiAi : d.dbDesc}
         </p>
         <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/8 px-3 py-2 leading-relaxed">
           {d.offlineNoticeDistinction}
         </p>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-            <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
-              {d.statCanvas}
+        {workspaceMode === 'ai' ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statCanvas}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {canvasItems.length}
+              </div>
             </div>
-            <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
-              {canvasItems.length}
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statCreativeCanvas}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {creativeCanvases.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statChats}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {chatThreads.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statArchive}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {archiveRecords.length}
+              </div>
             </div>
           </div>
-          <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-            <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
-              {d.statCreativeCanvas}
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statCanvas}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {canvasItems.length}
+              </div>
             </div>
-            <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
-              {creativeCanvases.length}
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statCreativeCanvas}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {creativeCanvases.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statVersions}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {creativeVersions.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statReferences}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {sourceReferences.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statJournal}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {journalEntries.length}
+              </div>
             </div>
           </div>
-          <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-            <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
-              {d.statChats}
-            </div>
-            <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
-              {chatThreads.length}
-            </div>
-          </div>
-          <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-            <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
-              {d.statArchive}
-            </div>
-            <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
-              {archiveRecords.length}
-            </div>
-          </div>
-        </div>
+        )}
 
         {/* Browser Storage Quota & Persistent Storage */}
         <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3.5 space-y-2.5">
@@ -468,6 +635,47 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             />
             <span>{d.syncAutoReconnectLabel}</span>
           </label>
+
+          {requiresRemoteSyncConsent && (
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 p-3 space-y-2">
+              <div className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {noticeBundle.consent.remoteSyncTitle}
+              </div>
+              <p className="text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed">
+                {noticeBundle.consent.remoteSyncDesc}
+              </p>
+              {legalNoticeState?.remoteSyncConsentAt ? (
+                <div className="text-[11px] font-medium text-[#2F5E4E] dark:text-[#78C4A8] flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {noticeBundle.consent.consentRecordedLabel(
+                      formatFullDateTime(legalNoticeState.remoteSyncConsentAt, language)
+                    )}
+                  </span>
+                </div>
+              ) : (
+                <label className="flex items-start gap-2 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
+                  <input
+                    type="checkbox"
+                    checked={remoteSyncConsentAck}
+                    onChange={(e) => {
+                      setRemoteSyncConsentAck(e.target.checked);
+                      if (e.target.checked) setRemoteSyncConsentError(false);
+                    }}
+                    className="mt-0.5 accent-[#2F5E4E]"
+                  />
+                  <span className="text-[11.5px] leading-relaxed">
+                    {noticeBundle.consent.remoteSyncCheckbox}
+                  </span>
+                </label>
+              )}
+              {remoteSyncConsentError && (
+                <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                  {noticeBundle.consent.remoteSyncRequiredHint}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
@@ -647,68 +855,135 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                 ))}
               </div>
 
-              <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
-                <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
-                  {d.importChatLabel(
-                    selImportChat.length,
-                    parsedImport.chatThreads.length
-                  )}
-                </div>
-                {parsedImport.chatThreads.map((th) => (
-                  <label key={th.id} className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={selImportChat.includes(th.id)}
-                      onChange={() =>
-                        toggleIdInList(th.id, selImportChat, setSelImportChat, false)
-                      }
-                      className="accent-[#2F5E4E]"
-                    />
-                    <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                      {th.title}
-                    </span>
-                  </label>
-                ))}
-              </div>
+              {workspaceMode === 'ai' && (
+                <>
+                  <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                      {d.importChatLabel(
+                        selImportChat.length,
+                        parsedImport.chatThreads.length
+                      )}
+                    </div>
+                    {parsedImport.chatThreads.map((th) => (
+                      <label key={th.id} className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selImportChat.includes(th.id)}
+                          onChange={() =>
+                            toggleIdInList(th.id, selImportChat, setSelImportChat, false)
+                          }
+                          className="accent-[#2F5E4E]"
+                        />
+                        <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                          {th.title}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
 
-              <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
-                <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
-                  {d.importArchiveLabel(
-                    selImportArchive.length,
-                    parsedImport.archiveRecords.length
-                  )}
-                </div>
-                {parsedImport.archiveRecords.map((a) => (
-                  <label key={a.id} className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={selImportArchive.includes(a.id)}
-                      onChange={() =>
-                        toggleIdInList(
-                          a.id,
-                          selImportArchive,
-                          setSelImportArchive,
-                          false
-                        )
-                      }
-                      className="accent-[#2F5E4E]"
-                    />
-                    <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                      {a.title}
-                    </span>
-                  </label>
-                ))}
-              </div>
+                  <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                      {d.importArchiveLabel(
+                        selImportArchive.length,
+                        parsedImport.archiveRecords.length
+                      )}
+                    </div>
+                    {parsedImport.archiveRecords.map((a) => (
+                      <label key={a.id} className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selImportArchive.includes(a.id)}
+                          onChange={() =>
+                            toggleIdInList(
+                              a.id,
+                              selImportArchive,
+                              setSelImportArchive,
+                              false
+                            )
+                          }
+                          className="accent-[#2F5E4E]"
+                        />
+                        <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                          {a.title}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {workspaceMode === 'anti_ai' && (
+                <>
+                  <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                      {d.importVersionsLabel(parsedImport.creativeVersions?.length ?? 0)}
+                    </div>
+                    {(parsedImport.creativeVersions ?? []).map((v) => (
+                      <label key={v.id} className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selImportVersions.includes(v.id)}
+                          onChange={() =>
+                            toggleIdInList(
+                              v.id,
+                              selImportVersions,
+                              setSelImportVersions,
+                              false
+                            )
+                          }
+                          className="accent-[#2F5E4E]"
+                        />
+                        <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                          {v.title}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                      {d.importReferencesLabel(parsedImport.sourceReferences?.length ?? 0)}
+                    </div>
+                    {(parsedImport.sourceReferences ?? []).map((r) => (
+                      <label key={r.id} className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selImportReferences.includes(r.id)}
+                          onChange={() =>
+                            toggleIdInList(
+                              r.id,
+                              selImportReferences,
+                              setSelImportReferences,
+                              false
+                            )
+                          }
+                          className="accent-[#2F5E4E]"
+                        />
+                        <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                          {r.title || r.sourceUrl || r.id}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
 
-            {parsedImport.creativeCanvases && parsedImport.creativeCanvases.length > 0 && (
-              <div className="text-xs text-[#4F4D47] dark:text-[#C2BEB5] font-tabular">
-                {d.importCreativeCanvasLabel(
-                  parsedImport.creativeCanvases.length,
-                  parsedImport.creativeCanvases.length
+            <div className="flex flex-wrap gap-4 text-xs font-tabular text-[#4F4D47] dark:text-[#C2BEB5]">
+              {parsedImport.creativeCanvases && parsedImport.creativeCanvases.length > 0 && (
+                <span>
+                  {d.importCreativeCanvasLabel(
+                    parsedImport.creativeCanvases.length,
+                    parsedImport.creativeCanvases.length
+                  )}
+                </span>
+              )}
+              {workspaceMode === 'anti_ai' &&
+                parsedImport.journalEntries &&
+                parsedImport.journalEntries.length > 0 && (
+                  <span>{d.importJournalLabel(parsedImport.journalEntries.length)}</span>
                 )}
-              </div>
-            )}
+            </div>
 
             <div className="flex flex-wrap gap-4 text-xs">
               {parsedImport.creativePreview && (
@@ -722,8 +997,10 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                   <span>{d.importIncludePreview}</span>
                 </label>
               )}
-              {(parsedImport.aiConnections?.length ||
-                parsedImport.aiFeatureRouting?.length) && (
+              {(parsedImport.appearance ||
+                (workspaceMode === 'ai' &&
+                  (parsedImport.aiConnections?.length ||
+                    parsedImport.aiFeatureRouting?.length))) && (
                 <label className="flex items-center gap-1.5 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
                   <input
                     type="checkbox"
@@ -852,10 +1129,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
               value={exportScope}
               onChange={(e) => {
                 setExportScope(e.target.value as ExportScope);
-                setSelExportCanvas([]);
-                setSelExportCreativeCanvas([]);
-                setSelExportChat([]);
-                setSelExportArchive([]);
+                clearOtherExportSelections('none');
               }}
               aria-label={d.exportScopeLabel}
               className="w-full px-3 py-2 rounded-md bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4]"
@@ -886,16 +1160,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
 
         {exportScope === 'category' && (
           <div className="flex flex-wrap gap-3 p-3 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 text-xs">
-            {(
-              [
-                ['canvas', d.catCanvas],
-                ['creative_canvas', d.catCreativeCanvas],
-                ['chat', d.catChat],
-                ['archive', d.catArchive],
-                ['preview', d.catPreview],
-                ['settings', d.catSettings],
-              ] as Array<[ExportCategory, string]>
-            ).map(([cat, label]) => (
+            {categoryChoices.map(([cat, label]) => (
               <label key={cat} className="flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
@@ -921,11 +1186,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                     type="checkbox"
                     checked={selExportCanvas.includes(it.id)}
                     onChange={() => {
-                      if (exportScope === 'single') {
-                        setSelExportCreativeCanvas([]);
-                        setSelExportChat([]);
-                        setSelExportArchive([]);
-                      }
+                      if (exportScope === 'single') clearOtherExportSelections('canvas');
                       toggleIdInList(
                         it.id,
                         selExportCanvas,
@@ -953,9 +1214,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                     checked={selExportCreativeCanvas.includes(cc.id)}
                     onChange={() => {
                       if (exportScope === 'single') {
-                        setSelExportCanvas([]);
-                        setSelExportChat([]);
-                        setSelExportArchive([]);
+                        clearOtherExportSelections('creative_canvas');
                       }
                       toggleIdInList(
                         cc.id,
@@ -973,67 +1232,148 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
               ))}
             </div>
 
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
-              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-                {t.nav.chatWithBuddies}
-              </div>
-              {chatThreads.map((th) => (
-                <label key={th.id} className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={selExportChat.includes(th.id)}
-                    onChange={() => {
-                      if (exportScope === 'single') {
-                        setSelExportCanvas([]);
-                        setSelExportCreativeCanvas([]);
-                        setSelExportArchive([]);
-                      }
-                      toggleIdInList(
-                        th.id,
-                        selExportChat,
-                        setSelExportChat,
-                        exportScope === 'single'
-                      );
-                    }}
-                    className="accent-[#2F5E4E]"
-                  />
-                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                    {th.title}
-                  </span>
-                </label>
-              ))}
-            </div>
+            {workspaceMode === 'ai' && (
+              <>
+                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    {t.nav.chatWithBuddies}
+                  </div>
+                  {chatThreads.map((th) => (
+                    <label key={th.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selExportChat.includes(th.id)}
+                        onChange={() => {
+                          if (exportScope === 'single') clearOtherExportSelections('chat');
+                          toggleIdInList(
+                            th.id,
+                            selExportChat,
+                            setSelExportChat,
+                            exportScope === 'single'
+                          );
+                        }}
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {th.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
 
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
-              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-                {t.nav.archive}
-              </div>
-              {archiveRecords.map((a) => (
-                <label key={a.id} className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={selExportArchive.includes(a.id)}
-                    onChange={() => {
-                      if (exportScope === 'single') {
-                        setSelExportCanvas([]);
-                        setSelExportCreativeCanvas([]);
-                        setSelExportChat([]);
-                      }
-                      toggleIdInList(
-                        a.id,
-                        selExportArchive,
-                        setSelExportArchive,
-                        exportScope === 'single'
-                      );
-                    }}
-                    className="accent-[#2F5E4E]"
-                  />
-                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                    {a.title}
-                  </span>
-                </label>
-              ))}
-            </div>
+                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    {t.nav.archive}
+                  </div>
+                  {archiveRecords.map((a) => (
+                    <label key={a.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selExportArchive.includes(a.id)}
+                        onChange={() => {
+                          if (exportScope === 'single') clearOtherExportSelections('archive');
+                          toggleIdInList(
+                            a.id,
+                            selExportArchive,
+                            setSelExportArchive,
+                            exportScope === 'single'
+                          );
+                        }}
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {a.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {workspaceMode === 'anti_ai' && (
+              <>
+                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    {t.nav.versions}
+                  </div>
+                  {creativeVersions.map((v) => (
+                    <label key={v.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selExportVersions.includes(v.id)}
+                        onChange={() => {
+                          if (exportScope === 'single') clearOtherExportSelections('versions');
+                          toggleIdInList(
+                            v.id,
+                            selExportVersions,
+                            setSelExportVersions,
+                            exportScope === 'single'
+                          );
+                        }}
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {v.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    {t.nav.references}
+                  </div>
+                  {sourceReferences.map((r) => (
+                    <label key={r.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selExportReferences.includes(r.id)}
+                        onChange={() => {
+                          if (exportScope === 'single') clearOtherExportSelections('references');
+                          toggleIdInList(
+                            r.id,
+                            selExportReferences,
+                            setSelExportReferences,
+                            exportScope === 'single'
+                          );
+                        }}
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {r.title || r.sourceUrl || r.id}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    {t.nav.journal}
+                  </div>
+                  {journalEntries.map((j) => (
+                    <label key={j.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selExportJournal.includes(j.id)}
+                        onChange={() => {
+                          if (exportScope === 'single') clearOtherExportSelections('journal');
+                          toggleIdInList(
+                            j.id,
+                            selExportJournal,
+                            setSelExportJournal,
+                            exportScope === 'single'
+                          );
+                        }}
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {j.title || j.id}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         )}
 

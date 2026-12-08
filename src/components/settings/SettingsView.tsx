@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  Feather,
   Globe,
   KeyRound,
   Monitor,
@@ -10,6 +11,9 @@ import {
   Palette,
   Plus,
   Shield,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
   Sun,
   Trash2,
   Wifi,
@@ -26,8 +30,14 @@ import {
   CanvasItem,
   ChatThread,
   CreativeCanvasDoc,
+  CreativeJournalEntry,
+  CreativeVersionSnapshot,
+  LegalNoticeDocId,
+  LegalNoticeState,
   SettingsSection,
+  SourceReferenceRecord,
   StorageHealthInfo,
+  WorkspaceMode,
 } from '../../types/models';
 import {
   createEmptyConnectionProfile,
@@ -35,11 +45,17 @@ import {
   normalizeAiFeatureRouting,
   testAiConnectionEndpoint,
 } from '../../services/aiConnectionManager';
+import { isLocalEndpointUrl } from '../../services/aiBuddyService';
+import { getLegalNoticeBundle } from '../../services/legalNotices';
 import { SyncCycleResult } from '../../services/syncEngine';
+import { formatFullDateTime } from '../../utils/formatters';
+import { LegalNoticesPanel } from '../notices/LegalNoticesPanel';
 import { DataManagementSection } from './DataManagementSection';
 import { PrivacyPermissionsSection } from './PrivacyPermissionsSection';
 
 interface SettingsViewProps {
+  workspaceMode: WorkspaceMode;
+  onChangeWorkspaceMode: (mode: WorkspaceMode) => void;
   appearance: AppearanceMode;
   onChangeAppearance: (mode: AppearanceMode) => void;
   aiConnections: AiConnectionProfile[];
@@ -53,6 +69,9 @@ interface SettingsViewProps {
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
+  creativeVersions: CreativeVersionSnapshot[];
+  sourceReferences: SourceReferenceRecord[];
+  journalEntries: CreativeJournalEntry[];
   storageHealth: StorageHealthInfo;
   syncResult: SyncCycleResult;
   onRequestPersistentStorage: () => Promise<void>;
@@ -64,9 +83,16 @@ interface SettingsViewProps {
   onDataChanged: () => Promise<void>;
   onResetDemoData: () => Promise<void>;
   defaultSection?: SettingsSection;
+  defaultNoticeDoc?: LegalNoticeDocId;
+  sectionJumpNonce?: number;
+  legalNoticeState: LegalNoticeState | null;
+  onUpdateLegalNoticeState: (patch: Partial<LegalNoticeState>) => Promise<void> | void;
+  onOpenWelcomeModal: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  workspaceMode,
+  onChangeWorkspaceMode,
   appearance,
   onChangeAppearance,
   aiConnections,
@@ -80,6 +106,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   canvasItems,
   creativeCanvases,
   chatThreads,
+  creativeVersions,
+  sourceReferences,
+  journalEntries,
   storageHealth,
   syncResult,
   onRequestPersistentStorage,
@@ -88,13 +117,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDataChanged,
   onResetDemoData,
   defaultSection = 'appearance',
+  defaultNoticeDoc = 'privacy',
+  sectionJumpNonce = 0,
+  legalNoticeState,
+  onUpdateLegalNoticeState,
+  onOpenWelcomeModal,
 }) => {
   const { language, setLanguage, t } = useI18n();
   const [activeSection, setActiveSection] = useState<SettingsSection>(defaultSection);
+  const [modeNotice, setModeNotice] = useState<string | null>(null);
+  const noticeBundle = getLegalNoticeBundle(language);
 
   useEffect(() => {
-    setActiveSection(defaultSection);
-  }, [defaultSection]);
+    if (
+      workspaceMode === 'anti_ai' &&
+      (defaultSection === 'connections' || defaultSection === 'privacy')
+    ) {
+      setActiveSection('appearance');
+    } else {
+      setActiveSection(defaultSection);
+    }
+  }, [defaultSection, sectionJumpNonce, workspaceMode]);
+
+  useEffect(() => {
+    if (
+      workspaceMode === 'anti_ai' &&
+      (activeSection === 'connections' || activeSection === 'privacy')
+    ) {
+      setActiveSection('experience');
+    }
+  }, [workspaceMode, activeSection]);
 
   // New connection form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -105,6 +157,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newModel, setNewModel] = useState('');
   const [newApiKey, setNewApiKey] = useState('');
   const [newNotes, setNewNotes] = useState('');
+  const [newExternalConsentAck, setNewExternalConsentAck] = useState(
+    Boolean(legalNoticeState?.externalAiConsentAt)
+  );
+  const [newExternalConsentError, setNewExternalConsentError] = useState(false);
+  const [profileExternalConsentErrorId, setProfileExternalConsentErrorId] =
+    useState<string | null>(null);
+
+  useEffect(() => {
+    if (legalNoticeState?.externalAiConsentAt) {
+      setNewExternalConsentAck(true);
+      setNewExternalConsentError(false);
+      setProfileExternalConsentErrorId(null);
+    }
+  }, [legalNoticeState?.externalAiConsentAt]);
 
   // Temporary masked API key edit inputs (never pre-populated with stored secret!)
   const [pendingKeyEdits, setPendingKeyEdits] = useState<Record<string, string>>({});
@@ -124,15 +190,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     id: SettingsSection;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    { id: 'appearance', label: t.settings.tabs.appearance, icon: Palette },
-    { id: 'connections', label: t.settings.tabs.connections, icon: Cpu },
-    { id: 'privacy', label: t.settings.tabs.privacy, icon: Shield },
-    { id: 'data', label: t.settings.tabs.data, icon: Database },
-  ];
+  }> =
+    workspaceMode === 'ai'
+      ? [
+          { id: 'appearance', label: t.settings.tabs.appearance, icon: Palette },
+          { id: 'experience', label: t.settings.tabs.experience, icon: Sliders },
+          { id: 'connections', label: t.settings.tabs.connections, icon: Cpu },
+          { id: 'privacy', label: t.settings.tabs.privacy, icon: Shield },
+          { id: 'data', label: t.settings.tabs.data, icon: Database },
+          { id: 'notices', label: t.settings.tabs.notices, icon: ShieldCheck },
+        ]
+      : [
+          { id: 'appearance', label: t.settings.tabs.appearance, icon: Palette },
+          { id: 'experience', label: t.settings.tabs.experience, icon: Sliders },
+          { id: 'data', label: t.settings.tabs.data, icon: Database },
+          { id: 'notices', label: t.settings.tabs.notices, icon: ShieldCheck },
+        ];
 
-  const handleAddProfile = (e: React.FormEvent) => {
+  const newEndpointIsExternal =
+    Boolean(newEndpoint.trim()) && !isLocalEndpointUrl(newEndpoint);
+
+  const handleAddProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (
+      newEndpointIsExternal &&
+      !legalNoticeState?.externalAiConsentAt &&
+      !newExternalConsentAck
+    ) {
+      setNewExternalConsentError(true);
+      return;
+    }
+    setNewExternalConsentError(false);
+    if (newEndpointIsExternal && !legalNoticeState?.externalAiConsentAt) {
+      await onUpdateLegalNoticeState({ externalAiConsentAt: Date.now() });
+    }
     const profile = createEmptyConnectionProfile(
       {
         displayName: newName,
@@ -156,6 +247,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSaveApiKeyForProfile = (profile: AiConnectionProfile) => {
     const raw = (pendingKeyEdits[profile.id] ?? '').trim();
     if (!raw) return;
+    const isExternal =
+      Boolean(profile.endpointUrl.trim()) &&
+      !isLocalEndpointUrl(profile.endpointUrl);
+    if (isExternal && !legalNoticeState?.externalAiConsentAt) {
+      setProfileExternalConsentErrorId(profile.id);
+      return;
+    }
+    setProfileExternalConsentErrorId(null);
     onSaveConnection({
       ...profile,
       apiKeySecret: raw,
@@ -176,6 +275,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleTestConnection = async (profile: AiConnectionProfile) => {
+    const isExternal =
+      Boolean(profile.endpointUrl.trim()) &&
+      !isLocalEndpointUrl(profile.endpointUrl);
+    if (isExternal && !legalNoticeState?.externalAiConsentAt) {
+      setProfileExternalConsentErrorId(profile.id);
+      return;
+    }
+    setProfileExternalConsentErrorId(null);
     setTestingId(profile.id);
     const result = await testAiConnectionEndpoint(profile, language);
     onSaveConnection({
@@ -202,7 +309,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {t.settings.title}
         </h2>
         <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
-          {t.settings.subtitle}
+          {workspaceMode === 'anti_ai' ? t.settings.subtitleAntiAi : t.settings.subtitle}
         </p>
 
         <nav
@@ -250,7 +357,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {(
                     [
                       {
@@ -259,9 +366,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         desc: t.settings.language.zhTwDesc,
                       },
                       {
+                        lang: 'zh-CN' as AppLanguage,
+                        label: t.settings.language.zhCnLabel,
+                        desc: t.settings.language.zhCnDesc,
+                      },
+                      {
                         lang: 'en' as AppLanguage,
                         label: t.settings.language.enLabel,
                         desc: t.settings.language.enDesc,
+                      },
+                      {
+                        lang: 'ja' as AppLanguage,
+                        label: t.settings.language.jaLabel,
+                        desc: t.settings.language.jaDesc,
+                      },
+                      {
+                        lang: 'ko' as AppLanguage,
+                        label: t.settings.language.koLabel,
+                        desc: t.settings.language.koDesc,
                       },
                     ]
                   ).map((opt) => {
@@ -362,8 +484,116 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </>
           )}
 
-          {/* AI Connections */}
-          {activeSection === 'connections' && (
+          {/* Workspace Experience (AI Mode vs Anti-AI Mode) */}
+          {activeSection === 'experience' && (
+            <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-5">
+              <div>
+                <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                  {t.settings.experience.title}
+                </h3>
+                <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-1 leading-relaxed">
+                  {t.settings.experience.desc}
+                </p>
+              </div>
+
+              {modeNotice && (
+                <div className="rounded-lg bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/25 px-3.5 py-2.5 text-xs text-[#2F5E4E] dark:text-[#88C7B0] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{modeNotice}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {(
+                  [
+                    {
+                      mode: 'ai' as WorkspaceMode,
+                      title: t.settings.experience.aiTitle,
+                      desc: t.settings.experience.aiDesc,
+                      features: t.settings.experience.aiFeaturesList,
+                      icon: Sparkles,
+                    },
+                    {
+                      mode: 'anti_ai' as WorkspaceMode,
+                      title: t.settings.experience.antiAiTitle,
+                      desc: t.settings.experience.antiAiDesc,
+                      features: t.settings.experience.antiAiFeaturesList,
+                      icon: Feather,
+                    },
+                  ]
+                ).map((card) => {
+                  const Icon = card.icon;
+                  const active = workspaceMode === card.mode;
+                  return (
+                    <div
+                      key={card.mode}
+                      className={`rounded-xl p-4 sm:p-5 border flex flex-col justify-between gap-4 transition-colors ${
+                        active
+                          ? 'bg-[#EBF2EF]/75 dark:bg-[#22352E]/80 border-[#2F5E4E] ring-1 ring-[#2F5E4E]'
+                          : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/12'
+                      }`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Icon
+                              className={`w-4 h-4 shrink-0 ${
+                                active
+                                  ? 'text-[#2F5E4E] dark:text-[#78C4A8]'
+                                  : 'text-[#6E6C66] dark:text-[#9D9A93]'
+                              }`}
+                            />
+                            <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                              {card.title}
+                            </h4>
+                          </div>
+                          {active && (
+                            <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-[#2F5E4E] text-white shrink-0">
+                              {t.settings.experience.currentBadge}
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="text-xs text-[#2D2E2A] dark:text-[#D1CEC6] leading-relaxed">
+                          {card.desc}
+                        </p>
+                        <p className="text-[11.5px] text-[#6E6C66] dark:text-[#9D9A93] leading-relaxed">
+                          {card.features}
+                        </p>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          disabled={active}
+                          onClick={() => {
+                            onChangeWorkspaceMode(card.mode);
+                            setModeNotice(t.settings.experience.switchedNotice(card.title));
+                          }}
+                          className={`w-full px-3.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-white/70 dark:bg-[#1C1D1B] text-[#2F5E4E] dark:text-[#78C4A8] border border-[#2F5E4E]/30 cursor-default'
+                              : 'bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer'
+                          }`}
+                        >
+                          {active
+                            ? t.settings.experience.alreadyActiveBtn
+                            : t.settings.experience.switchToThisModeBtn}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3.5 text-xs text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed">
+                {t.settings.experience.dataPreservationNote}
+              </div>
+            </section>
+          )}
+
+          {/* AI Connections (AI Mode Only) */}
+          {activeSection === 'connections' && workspaceMode === 'ai' && (
             <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
@@ -386,7 +616,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {showAddForm && (
                 <form
-                  onSubmit={handleAddProfile}
+                  onSubmit={(e) => void handleAddProfile(e)}
                   className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 p-4 space-y-3"
                 >
                   <div className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
@@ -475,6 +705,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="w-full px-2.5 py-1.5 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4]"
                     />
                   </div>
+                  {newEndpointIsExternal && (
+                    <div className="rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 p-3 space-y-2 text-xs">
+                      <div className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                        {noticeBundle.consent.externalAiTitle}
+                      </div>
+                      <p className="text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed">
+                        {noticeBundle.consent.externalAiDesc}
+                      </p>
+                      {legalNoticeState?.externalAiConsentAt ? (
+                        <div className="text-[11px] font-medium text-[#2F5E4E] dark:text-[#78C4A8] flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {noticeBundle.consent.consentRecordedLabel(
+                              formatFullDateTime(legalNoticeState.externalAiConsentAt, language)
+                            )}
+                          </span>
+                        </div>
+                      ) : (
+                        <label className="flex items-start gap-2 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
+                          <input
+                            type="checkbox"
+                            checked={newExternalConsentAck}
+                            onChange={(e) => {
+                              setNewExternalConsentAck(e.target.checked);
+                              if (e.target.checked) setNewExternalConsentError(false);
+                            }}
+                            className="mt-0.5 accent-[#2F5E4E]"
+                          />
+                          <span className="text-[11.5px] leading-relaxed">
+                            {noticeBundle.consent.externalAiCheckbox}
+                          </span>
+                        </label>
+                      )}
+                      {newExternalConsentError && (
+                        <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                          {noticeBundle.consent.externalAiRequiredHint}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
@@ -619,6 +889,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       )}
                     </div>
 
+                    {profile.endpointUrl.trim() &&
+                      !isLocalEndpointUrl(profile.endpointUrl) && (
+                        <div className="rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 p-3 space-y-1.5 text-xs">
+                          <div className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                            {noticeBundle.consent.externalAiTitle}
+                          </div>
+                          <p className="text-[11px] text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed">
+                            {noticeBundle.consent.externalAiDesc}
+                          </p>
+                          {legalNoticeState?.externalAiConsentAt ? (
+                            <div className="text-[11px] font-medium text-[#2F5E4E] dark:text-[#78C4A8] flex items-center gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {noticeBundle.consent.consentRecordedLabel(
+                                  formatFullDateTime(
+                                    legalNoticeState.externalAiConsentAt,
+                                    language
+                                  )
+                                )}
+                              </span>
+                            </div>
+                          ) : (
+                            <label className="flex items-start gap-2 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
+                              <input
+                                type="checkbox"
+                                checked={false}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    void onUpdateLegalNoticeState({
+                                      externalAiConsentAt: Date.now(),
+                                    });
+                                  }
+                                }}
+                                className="mt-0.5 accent-[#2F5E4E]"
+                              />
+                              <span className="text-[11.5px] leading-relaxed">
+                                {noticeBundle.consent.externalAiCheckbox}
+                              </span>
+                            </label>
+                          )}
+                          {profileExternalConsentErrorId === profile.id &&
+                            !legalNoticeState?.externalAiConsentAt && (
+                              <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                                {noticeBundle.consent.externalAiRequiredHint}
+                              </div>
+                            )}
+                        </div>
+                      )}
+
                     {profile.lastTestMessage && (
                       <div
                         className={`flex items-start gap-1.5 text-xs px-2.5 py-1.5 rounded ${
@@ -683,8 +1002,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </section>
           )}
 
-          {/* Privacy & Permissions (with Bulk Selection & Granular Control) */}
-          {activeSection === 'privacy' && (
+          {/* Privacy & Permissions (AI Mode Only) */}
+          {activeSection === 'privacy' && workspaceMode === 'ai' && (
             <PrivacyPermissionsSection
               archiveRecords={archiveRecords}
               aiConnections={aiConnections}
@@ -696,10 +1015,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* Data Management */}
           {activeSection === 'data' && (
             <DataManagementSection
+              workspaceMode={workspaceMode}
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
               chatThreads={chatThreads}
               archiveRecords={archiveRecords}
+              creativeVersions={creativeVersions}
+              sourceReferences={sourceReferences}
+              journalEntries={journalEntries}
               storageHealth={storageHealth}
               syncResult={syncResult}
               onRequestPersistentStorage={onRequestPersistentStorage}
@@ -707,6 +1030,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onResolveSyncConflict={onResolveSyncConflict}
               onDataChanged={onDataChanged}
               onResetDemoData={onResetDemoData}
+              legalNoticeState={legalNoticeState}
+              onUpdateLegalNoticeState={onUpdateLegalNoticeState}
+            />
+          )}
+
+          {/* Privacy, Terms & Data Notices */}
+          {activeSection === 'notices' && (
+            <LegalNoticesPanel
+              initialDoc={defaultNoticeDoc}
+              docJumpNonce={sectionJumpNonce}
+              onOpenWelcomeModal={onOpenWelcomeModal}
             />
           )}
         </div>

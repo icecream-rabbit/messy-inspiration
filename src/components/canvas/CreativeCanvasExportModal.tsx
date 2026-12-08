@@ -129,11 +129,7 @@ export const CreativeCanvasExportModal: React.FC<CreativeCanvasExportModalProps>
       onClose();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : language === 'en'
-            ? 'Export failed.'
-            : '匯出失敗。'
+        err instanceof Error ? err.message : t.services.exportFailed
       );
     } finally {
       setBusy(false);

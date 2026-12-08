@@ -107,9 +107,7 @@ function parseChatGptConversation(
       role,
       speakerName:
         role === 'user'
-          ? language === 'en'
-            ? 'User'
-            : '使用者'
+          ? getTranslations(language).archive.detail.speakerUser
           : platformLabels[platformHint],
       content: text,
       timestamp: toTimestampMs(msg.create_time, baseTime + idx * 1000),
@@ -119,13 +117,18 @@ function parseChatGptConversation(
   messages.sort((a, b) => a.timestamp - b.timestamp);
   if (messages.length === 0) return null;
 
+  const defaultChatGptTitles: Record<AppLanguage, string> = {
+    en: 'Imported ChatGPT Conversation',
+    'zh-TW': '匯入的 ChatGPT 對話',
+    'zh-CN': '导入的 ChatGPT 对话',
+    ja: 'インポートされた ChatGPT 会話',
+    ko: '가져온 ChatGPT 대화',
+  };
   const now = Date.now();
   const title =
     typeof conv.title === 'string' && conv.title.trim()
       ? conv.title.trim()
-      : language === 'en'
-        ? 'Imported ChatGPT Conversation'
-        : '匯入的 ChatGPT 對話';
+      : defaultChatGptTitles[language] ?? defaultChatGptTitles['zh-TW'];
 
   return {
     id: makeRecordId(typeof conv.id === 'string' ? conv.id : undefined),
@@ -201,9 +204,7 @@ function parseGenericJsonConversation(
         typeof item.speakerName === 'string'
           ? item.speakerName
           : role === 'user'
-            ? language === 'en'
-              ? 'User'
-              : '使用者'
+            ? getTranslations(language).archive.detail.speakerUser
             : platformLabels[platform],
       content: text,
       timestamp: toTimestampMs(
@@ -265,11 +266,11 @@ export function parsePlainTextTranscript(
   const platformLabels = getExternalPlatformLabels(language);
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
   const speakerRegex =
-    /^(User|Human|You|Me|使用者|你|Assistant|AI|ChatGPT|Claude|Gemini|Perplexity|Model|模型|助手)\s*[:：]\s*(.*)$/i;
+    /^(User|Human|You|Me|使用者|用户|你|ユーザー|あなた|사용자|나|Assistant|AI|ChatGPT|Claude|Gemini|Perplexity|Model|模型|助手|アシスタント|어시스턴트)\s*[:：]\s*(.*)$/i;
 
   const messages: ArchiveMessage[] = [];
   let currentRole: 'user' | 'assistant' = 'user';
-  let currentSpeaker = language === 'en' ? 'User' : '使用者';
+  let currentSpeaker = getTranslations(language).archive.detail.speakerUser;
   let buffer: string[] = [];
   const baseTime = Date.now();
 
@@ -292,7 +293,7 @@ export function parsePlainTextTranscript(
       flush();
       const rawSpeaker = match[1];
       const lower = rawSpeaker.toLowerCase();
-      if (['user', 'human', 'you', 'me', '使用者', '你'].includes(lower)) {
+      if (['user', 'human', 'you', 'me', '使用者', '用户', '你', 'ユーザー', 'あなた', '사용자', '나'].includes(lower)) {
         currentRole = 'user';
         currentSpeaker = rawSpeaker;
       } else {
@@ -317,14 +318,19 @@ export function parsePlainTextTranscript(
   }
 
   const now = Date.now();
+  const txtTitleFallback: Record<AppLanguage, (p: string) => string> = {
+    en: (p) => `Imported ${p} Transcript`,
+    'zh-TW': (p) => `匯入的 ${p} 文字紀錄`,
+    'zh-CN': (p) => `导入的 ${p} 文本记录`,
+    ja: (p) => `インポートされた ${p} テキスト記録`,
+    ko: (p) => `가져온 ${p} 텍스트 기록`,
+  };
   return {
     id: makeRecordId(),
     schemaVersion: 2,
     title:
       title.trim() ||
-      (language === 'en'
-        ? `Imported ${platformLabels[platform]} Transcript`
-        : `匯入的 ${platformLabels[platform]} 文字紀錄`),
+      (txtTitleFallback[language] ?? txtTitleFallback['zh-TW'])(platformLabels[platform]),
     createdAt: now,
     updatedAt: now,
     importedAt: now,
@@ -353,9 +359,16 @@ export async function parseExternalAiImportFile(
   language: AppLanguage = 'zh-TW'
 ): Promise<ParsedImportResult> {
   const text = await file.text();
+  const fileFallbackByLang: Record<AppLanguage, string> = {
+    en: 'Imported Conversation',
+    'zh-TW': '匯入對話',
+    'zh-CN': '导入对话',
+    ja: 'インポートした会話',
+    ko: '가져온 대화',
+  };
   const baseTitle =
     file.name.replace(/\.(json|txt|md)$/i, '') ||
-    (language === 'en' ? 'Imported Conversation' : '匯入對話');
+    (fileFallbackByLang[language] ?? fileFallbackByLang['zh-TW']);
   const warnings: string[] = [];
 
   if (
@@ -408,17 +421,23 @@ export async function parseExternalAiImportFile(
         return { records, warnings };
       }
 
-      warnings.push(
-        language === 'en'
-          ? 'JSON did not contain a standard conversation array; saved as plain-text transcript.'
-          : 'JSON 結構未包含標準對話陣列，已改用純文字片段解析保存。'
-      );
+      const warnNoArray: Record<AppLanguage, string> = {
+        en: 'JSON did not contain a standard conversation array; saved as plain-text transcript.',
+        'zh-TW': 'JSON 結構未包含標準對話陣列，已改用純文字片段解析保存。',
+        'zh-CN': 'JSON 结构未包含标准对话数组，已改用纯文本片段解析保存。',
+        ja: 'JSON に標準的な会話配列が含まれていなかったため、プレーンテキスト記録として保存しました。',
+        ko: 'JSON에 표준 대화 배열이 없어 일반 텍스트 기록으로 변환하여 저장했습니다.',
+      };
+      warnings.push(warnNoArray[language] ?? warnNoArray['zh-TW']);
     } catch {
-      warnings.push(
-        language === 'en'
-          ? 'JSON parse failed; saved using plain-text transcript parser.'
-          : 'JSON 解析失敗，已改用純文字逐行解析保存。'
-      );
+      const warnInvalidJson: Record<AppLanguage, string> = {
+        en: 'JSON parse failed; saved using plain-text transcript parser.',
+        'zh-TW': 'JSON 解析失敗，已改用純文字逐行解析保存。',
+        'zh-CN': 'JSON 解析失败，已改用纯文本逐行解析保存。',
+        ja: 'JSON の解析に失敗したため、プレーンテキストとして行ごとに解析して保存しました。',
+        ko: 'JSON 구문 분석에 실패하여 일반 텍스트 줄 단위 파서로 저장했습니다.',
+      };
+      warnings.push(warnInvalidJson[language] ?? warnInvalidJson['zh-TW']);
     }
   }
 

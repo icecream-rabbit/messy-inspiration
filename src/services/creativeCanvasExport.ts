@@ -11,6 +11,7 @@ import {
   SerializedBlobPayload,
   SerializedCreativeCanvasDoc,
 } from '../types/models';
+import { getTranslations } from '../i18n/I18nContext';
 
 export interface ExportBounds {
   x: number;
@@ -356,16 +357,13 @@ export async function parseCreativeCanvasImport(
   file: File,
   language: AppLanguage = 'zh-TW'
 ): Promise<CreativeCanvasDoc> {
+  const t = getTranslations(language);
   const raw = await file.text();
   let parsed: CreativeCanvasExportBundle;
   try {
     parsed = JSON.parse(raw) as CreativeCanvasExportBundle;
   } catch {
-    throw new Error(
-      language === 'en'
-        ? 'Invalid JSON format.'
-        : '無效的 JSON 檔案格式。'
-    );
+    throw new Error(t.services.invalidJsonFile);
   }
 
   if (
@@ -374,11 +372,7 @@ export async function parseCreativeCanvasImport(
     !parsed.canvas ||
     !Array.isArray(parsed.canvas.elements)
   ) {
-    throw new Error(
-      language === 'en'
-        ? 'This file is not a valid Creative Canvas export.'
-        : '此檔案不是有效的 Creative Canvas 匯出格式。'
-    );
+    throw new Error(t.creativeCanvas.importJsonError);
   }
 
   const blobsMap = parsed.blobs ?? {};
@@ -631,9 +625,7 @@ export async function buildCreativeCanvasSvg(params: {
       el.text ||
       el.textPreview ||
       (el.linkedCanvasItemId && !linked
-        ? language === 'en'
-          ? '(Original item removed)'
-          : '（原素材已移除）'
+        ? getTranslations(language).creativeCanvas.sourceRemovedNotice
         : '');
     const href = dataUrlMap.get(el.id);
 

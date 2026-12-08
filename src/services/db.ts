@@ -13,13 +13,19 @@ import {
   ChatTag,
   ChatThread,
   CreativeCanvasDoc,
+  CreativeJournalEntry,
   CreativePreviewData,
+  CreativeVersionSnapshot,
+  LegalNoticeState,
   PreviewMediaDisplayMode,
+  SourceReferenceRecord,
   StorageHealthInfo,
   SyncConflictItem,
   SyncEntityType,
   SyncQueueEntry,
   SyncServiceConfig,
+  VersionHistoryConfig,
+  WorkspaceMode,
 } from '../types/models';
 import {
   getDefaultAiConnectionProfiles,
@@ -39,13 +45,23 @@ import {
   localizeDemoCreativeCanvases,
   localizeDemoCreativePreview,
 } from './demoData';
+import {
+  resolveInitialWorkspaceMode,
+  setRuntimeWorkspaceMode,
+  writeCachedWorkspaceMode,
+} from './workspaceMode';
+import {
+  readCachedLegalNoticeState,
+  writeCachedLegalNoticeState,
+} from './legalNotices';
 
 export const DB_NAME = 'messy-inspiration-db';
 /**
  * Safe incremental schema version: preserves all existing stores and records.
- * v4 adds creativeCanvases and syncQueue stores without altering existing data.
+ * v4 adds creativeCanvases and syncQueue stores.
+ * v5 adds creativeVersions, sourceReferences, and journalEntries stores without altering existing data.
  */
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 export const STORES = {
   CANVAS: 'canvasItems',
@@ -56,6 +72,9 @@ export const STORES = {
   AI_SUMMARIES: 'aiSummaries',
   AI_CONNECTIONS: 'aiConnections',
   SYNC_QUEUE: 'syncQueue',
+  CREATIVE_VERSIONS: 'creativeVersions',
+  SOURCE_REFERENCES: 'sourceReferences',
+  JOURNAL_ENTRIES: 'journalEntries',
   META: 'appMeta',
 } as const;
 
@@ -100,6 +119,15 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.SYNC_QUEUE)) {
         db.createObjectStore(STORES.SYNC_QUEUE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.CREATIVE_VERSIONS)) {
+        db.createObjectStore(STORES.CREATIVE_VERSIONS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.SOURCE_REFERENCES)) {
+        db.createObjectStore(STORES.SOURCE_REFERENCES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.JOURNAL_ENTRIES)) {
+        db.createObjectStore(STORES.JOURNAL_ENTRIES, { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains(STORES.META)) {
         db.createObjectStore(STORES.META, { keyPath: 'key' });
@@ -221,6 +249,13 @@ function normalizeArchiveRecord(record: ArchiveRecord): ArchiveRecord {
   };
 }
 
+export const DEFAULT_VERSION_HISTORY_CONFIG: VersionHistoryConfig = {
+  autoSnapshotEnabled: false,
+  triggerMode: 'on_significant_edit',
+  intervalMinutes: 15,
+  maxAutoSnapshots: 30,
+};
+
 export interface InitialWorkspaceData {
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
@@ -236,8 +271,14 @@ export interface InitialWorkspaceData {
   aiSummaries: AiSummaryRecord[];
   aiConnections: AiConnectionProfile[];
   aiFeatureRouting: AiFeatureRouting[];
+  creativeVersions: CreativeVersionSnapshot[];
+  versionHistoryConfig: VersionHistoryConfig;
+  sourceReferences: SourceReferenceRecord[];
+  journalEntries: CreativeJournalEntry[];
   appearance: AppearanceMode;
   appLanguage: AppLanguage;
+  workspaceMode: WorkspaceMode;
+  legalNoticeState: LegalNoticeState | null;
 }
 
 export async function initializeWorkspaceStorage(
@@ -291,14 +332,20 @@ export async function initializeWorkspaceStorage(
     previewList,
     aiSummaries,
     aiConnections,
+    creativeVersions,
+    sourceReferences,
+    journalEntries,
     routingMeta,
     appearanceMeta,
+    workspaceModeMeta,
+    versionConfigMeta,
     projectsMeta,
     foldersMeta,
     tagsMeta,
     chatFoldersMeta,
     chatTagsMeta,
     previewMediaModeMeta,
+    legalNoticeMeta,
   ] = await Promise.all([
     getAllFromStore<CanvasItem>(STORES.CANVAS),
     getAllFromStore<CreativeCanvasDoc>(STORES.CREATIVE_CANVASES),
@@ -307,6 +354,9 @@ export async function initializeWorkspaceStorage(
     getAllFromStore<CreativePreviewData>(STORES.PREVIEW),
     getAllFromStore<AiSummaryRecord>(STORES.AI_SUMMARIES),
     getAllFromStore<AiConnectionProfile>(STORES.AI_CONNECTIONS),
+    getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
+    getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
+    getAllFromStore<CreativeJournalEntry>(STORES.JOURNAL_ENTRIES),
     getByKey<{ key: string; value: AiFeatureRouting[] }>(
       STORES.META,
       'ai_feature_routing'
@@ -314,6 +364,14 @@ export async function initializeWorkspaceStorage(
     getByKey<{ key: string; value: AppearanceMode }>(
       STORES.META,
       'appearance_mode'
+    ),
+    getByKey<{ key: string; value: WorkspaceMode }>(
+      STORES.META,
+      'workspace_mode'
+    ),
+    getByKey<{ key: string; value: VersionHistoryConfig }>(
+      STORES.META,
+      'version_history_config'
     ),
     getByKey<{ key: string; value: ArchiveProject[] }>(
       STORES.META,
@@ -339,6 +397,10 @@ export async function initializeWorkspaceStorage(
       STORES.META,
       'preview_media_mode'
     ),
+    getByKey<{ key: string; value: LegalNoticeState }>(
+      STORES.META,
+      'legal_notice_state'
+    ),
   ]);
 
   const rawPreview = previewList[0] ?? createDemoCreativePreview(activeLanguage);
@@ -352,6 +414,11 @@ export async function initializeWorkspaceStorage(
   } catch {
     // ignore storage read issues
   }
+
+  const resolvedMode = resolveInitialWorkspaceMode({
+    dbSavedMode: workspaceModeMeta?.value ?? null,
+  });
+  setRuntimeWorkspaceMode(resolvedMode.mode);
 
   return {
     canvasItems: localizeDemoCanvasItems(canvasItems, activeLanguage).sort(
@@ -379,8 +446,18 @@ export async function initializeWorkspaceStorage(
     aiSummaries: aiSummaries.sort((a, b) => b.updatedAt - a.updatedAt),
     aiConnections: localizeDemoConnectionProfiles(rawConnections, activeLanguage),
     aiFeatureRouting: normalizeAiFeatureRouting(routingMeta?.value, activeLanguage),
+    creativeVersions: creativeVersions.sort((a, b) => b.createdAt - a.createdAt),
+    versionHistoryConfig: versionConfigMeta?.value
+      ? { ...DEFAULT_VERSION_HISTORY_CONFIG, ...versionConfigMeta.value }
+      : DEFAULT_VERSION_HISTORY_CONFIG,
+    sourceReferences: sourceReferences.sort((a, b) => b.dateAdded - a.dateAdded),
+    journalEntries: journalEntries.sort(
+      (a, b) => Number(b.isPinned) - Number(a.isPinned) || b.entryTimestamp - a.entryTimestamp
+    ),
     appearance: appearanceMeta?.value ?? 'system',
     appLanguage: activeLanguage,
+    workspaceMode: resolvedMode.mode,
+    legalNoticeState: legalNoticeMeta?.value ?? readCachedLegalNoticeState(),
   };
 }
 
@@ -523,6 +600,9 @@ export async function resetToDemoDataExplicit(
     clearStore(STORES.AI_SUMMARIES),
     clearStore(STORES.AI_CONNECTIONS),
     clearStore(STORES.SYNC_QUEUE),
+    clearStore(STORES.CREATIVE_VERSIONS),
+    clearStore(STORES.SOURCE_REFERENCES),
+    clearStore(STORES.JOURNAL_ENTRIES),
     putInStore(STORES.META, { key: 'archive_projects', value: [] }),
     putInStore(STORES.META, { key: 'archive_folders', value: [] }),
     putInStore(STORES.META, { key: 'archive_tags', value: [] }),
@@ -845,4 +925,87 @@ export async function savePreviewMediaMode(
   } catch {
     // Ignore localStorage quota issues
   }
+}
+
+// Workspace Mode Explicit User Preference (never called automatically on first boot)
+export async function saveWorkspaceModePreference(
+  mode: WorkspaceMode
+): Promise<void> {
+  setRuntimeWorkspaceMode(mode);
+  writeCachedWorkspaceMode(mode);
+  await putInStore(STORES.META, { key: 'workspace_mode', value: mode });
+}
+
+// Creative Version History CRUD & Config
+export async function saveCreativeVersionSnapshot(
+  snapshot: CreativeVersionSnapshot,
+  options?: SaveOptions
+): Promise<void> {
+  await putInStore(STORES.CREATIVE_VERSIONS, snapshot);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('creative_version', snapshot.id, 'upsert', snapshot.createdAt);
+  }
+}
+
+export async function deleteCreativeVersionSnapshot(
+  id: string,
+  options?: SaveOptions
+): Promise<void> {
+  await deleteFromStore(STORES.CREATIVE_VERSIONS, id);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('creative_version', id, 'delete');
+  }
+}
+
+export async function saveVersionHistoryConfig(
+  config: VersionHistoryConfig
+): Promise<void> {
+  await putInStore(STORES.META, { key: 'version_history_config', value: config });
+}
+
+// Source & Reference Tracker CRUD
+export async function saveSourceReference(
+  ref: SourceReferenceRecord,
+  options?: SaveOptions
+): Promise<void> {
+  await putInStore(STORES.SOURCE_REFERENCES, ref);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('source_reference', ref.id, 'upsert', ref.updatedAt);
+  }
+}
+
+export async function deleteSourceReference(
+  id: string,
+  options?: SaveOptions
+): Promise<void> {
+  await deleteFromStore(STORES.SOURCE_REFERENCES, id);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('source_reference', id, 'delete');
+  }
+}
+
+// Manual Creative Process Journal CRUD
+export async function saveJournalEntry(
+  entry: CreativeJournalEntry,
+  options?: SaveOptions
+): Promise<void> {
+  await putInStore(STORES.JOURNAL_ENTRIES, entry);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('journal_entry', entry.id, 'upsert', entry.updatedAt);
+  }
+}
+
+export async function deleteJournalEntry(
+  id: string,
+  options?: SaveOptions
+): Promise<void> {
+  await deleteFromStore(STORES.JOURNAL_ENTRIES, id);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('journal_entry', id, 'delete');
+  }
+}
+
+export async function saveLegalNoticeState(state: LegalNoticeState): Promise<void> {
+  writeCachedLegalNoticeState(state);
+  await putInStore(STORES.META, { key: 'legal_notice_state', value: state });
 }

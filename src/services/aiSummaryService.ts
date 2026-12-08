@@ -16,6 +16,7 @@ import {
 } from '../types/models';
 import { getTranslations } from '../i18n/I18nContext';
 import { getExternalPlatformLabels } from './archiveImporter';
+import { assertAiModeAllowed } from './workspaceMode';
 
 export interface SummarySectionMeta {
   key: SummarySectionKey;
@@ -158,21 +159,23 @@ export function collectSelectableSummarySources(
   // 2. Chat with Buddies conversations (explicitly opt-in per conversation)
   for (const thread of chatThreads) {
     if (!thread.messages || thread.messages.length === 0) continue;
+    const transcriptLabels: Record<
+      AppLanguage,
+      { creator: string; buddy: string; attPrefix: string; joiner: string }
+    > = {
+      en: { creator: 'Creator', buddy: 'Creative Buddy', attPrefix: 'Attachments: ', joiner: ', ' },
+      'zh-TW': { creator: '創作者', buddy: '創作夥伴', attPrefix: '附件：', joiner: '、' },
+      'zh-CN': { creator: '创作者', buddy: '创作伙伴', attPrefix: '附件：', joiner: '、' },
+      ja: { creator: '制作者', buddy: '創作パートナー', attPrefix: '添付：', joiner: '・' },
+      ko: { creator: '창작자', buddy: '창작 버디', attPrefix: '첨부: ', joiner: ', ' },
+    };
+    const tLab = transcriptLabels[language] ?? transcriptLabels['zh-TW'];
     const transcript = thread.messages
       .map((m) => {
-        const speaker =
-          m.role === 'user'
-            ? language === 'en'
-              ? 'Creator'
-              : '創作者'
-            : language === 'en'
-              ? 'Creative Buddy'
-              : '創作夥伴';
+        const speaker = m.role === 'user' ? tLab.creator : tLab.buddy;
         const attNote =
           m.attachments && m.attachments.length > 0
-            ? language === 'en'
-              ? ` [Attachments: ${m.attachments.map((a) => a.name).join(', ')}]`
-              : ` [附件：${m.attachments.map((a) => a.name).join('、')}]`
+            ? ` [${tLab.attPrefix}${m.attachments.map((a) => a.name).join(tLab.joiner)}]`
             : '';
         return `${speaker}${attNote}: ${m.content}`;
       })
@@ -222,25 +225,26 @@ export function collectSelectableSummarySources(
       continue;
     }
 
+    const archiveLabels: Record<
+      AppLanguage,
+      { notesPrefix: string; user: string; ai: string }
+    > = {
+      en: { notesPrefix: 'Personal Notes: ', user: 'User', ai: 'External AI' },
+      'zh-TW': { notesPrefix: '個人備註：', user: '使用者', ai: '外部 AI' },
+      'zh-CN': { notesPrefix: '个人备注：', user: '用户', ai: '外部 AI' },
+      ja: { notesPrefix: '個人メモ：', user: 'ユーザー', ai: '外部 AI' },
+      ko: { notesPrefix: '개인 메모: ', user: '사용자', ai: '외부 AI' },
+    };
+    const aLab = archiveLabels[language] ?? archiveLabels['zh-TW'];
+
     const transcriptParts: string[] = [];
     if (record.userNotes?.trim()) {
-      transcriptParts.push(
-        language === 'en'
-          ? `Personal Notes: ${record.userNotes.trim()}`
-          : `個人備註：${record.userNotes.trim()}`
-      );
+      transcriptParts.push(`${aLab.notesPrefix}${record.userNotes.trim()}`);
     }
     transcriptParts.push(
       ...authorisedMessages.map((m) => {
         const speaker =
-          m.speakerName ??
-          (m.role === 'user'
-            ? language === 'en'
-              ? 'User'
-              : '使用者'
-            : language === 'en'
-              ? 'External AI'
-              : '外部 AI');
+          m.speakerName ?? (m.role === 'user' ? aLab.user : aLab.ai);
         return `${speaker}: ${m.content}`;
       })
     );
@@ -380,6 +384,7 @@ export async function generateGroundedAiSummary(params: {
   customTitle?: string;
   language?: AppLanguage;
 }): Promise<AiSummaryRecord> {
+  assertAiModeAllowed();
   const {
     selectedSources,
     connection,
@@ -420,8 +425,56 @@ export async function generateGroundedAiSummary(params: {
     )
     .join('\n\n');
 
+  const langInstructionByLang: Record<
+    AppLanguage,
+    { languageRule: string; suggestedTitle: string; sampleText: string; sampleQuote: string; userPrompt: (n: number, payload: string) => string }
+  > = {
+    en: {
+      languageRule: '5. Write clearly in English matching the UI, without altering quotes from the sources.',
+      suggestedTitle: 'Concise title for this summary',
+      sampleText: 'Statement text',
+      sampleQuote: 'Source quote',
+      userPrompt: (n, payload) =>
+        `Here are the ${n} selected sources for faithful structured synthesis:\n\n${payload}`,
+    },
+    'zh-TW': {
+      languageRule: '5. 全數使用繁體中文（不得使用簡體中文），保留來源原文節錄不改寫。',
+      suggestedTitle: '為這份整合摘要取一個簡潔標題',
+      sampleText: '條目內容',
+      sampleQuote: '來源原文節錄',
+      userPrompt: (n, payload) =>
+        `以下為本次選取的 ${n} 項來源資料，請進行忠於原文的結構化整理：\n\n${payload}`,
+    },
+    'zh-CN': {
+      languageRule: '5. 全部使用简体中文，并完整保留来源原文引述不改写。',
+      suggestedTitle: '为这份整合摘要取一个简洁标题',
+      sampleText: '条目内容',
+      sampleQuote: '来源原文摘录',
+      userPrompt: (n, payload) =>
+        `以下为本次选取的 ${n} 项来源资料，请进行忠于原文的结构化整理：\n\n${payload}`,
+    },
+    ja: {
+      languageRule: '5. 出力は自然な日本語で記述し、引用元テキストの抜粋は改変せずそのまま引用してください。',
+      suggestedTitle: 'この要約の簡潔なタイトル',
+      sampleText: '要約項目の本文',
+      sampleQuote: 'ソースからの原文抜粋',
+      userPrompt: (n, payload) =>
+        `選択された以下の ${n} 件のソースについて、原文に忠実な構造化要約を作成してください：\n\n${payload}`,
+    },
+    ko: {
+      languageRule: '5. 요약은 자연스러운 한국어로 작성하되, 출처 원문 인용구(quote)는 변형하지 말고 그대로 발췌하세요.',
+      suggestedTitle: '이 요약의 간결한 제목',
+      sampleText: '요약 진술 내용',
+      sampleQuote: '출처 원문 발췌',
+      userPrompt: (n, payload) =>
+        `원문에 충실한 구조화 요약을 위해 선택한 아래 ${n}개의 출처 자료입니다:\n\n${payload}`,
+    },
+  };
+
+  const lSpec = langInstructionByLang[language] ?? langInstructionByLang['zh-TW'];
+
   const systemPrompt =
-    language === 'en'
+    language === 'en' || language === 'ja' || language === 'ko'
       ? [
           'You are a structured creative synthesis assistant in Messy Inspiration (NOT a story continuation generator).',
           'Synthesise a grounded summary strictly from the provided SOURCE_ID blocks and obey these rules:',
@@ -429,17 +482,17 @@ export async function generateGroundedAiSummary(params: {
           '2. When sources do not contain enough evidence for a detail, explicitly mark epistemicType as "unknown" and note that it is undecided or lacks evidence.',
           '3. Distinguish source facts ("fact"), AI interpretations ("ai_interpretation"), and open gaps ("unknown").',
           '4. Every "fact" statement MUST include at least one genuine citation whose sourceId matches one of the provided sources and whose quote excerpts the source.',
-          '5. Write clearly in English matching the UI, without altering quotes from the sources.',
+          lSpec.languageRule,
           '6. Output ONLY a single valid JSON object matching this schema:',
           JSON.stringify(
             {
-              suggestedTitle: 'Concise title for this summary',
+              suggestedTitle: lSpec.suggestedTitle,
               sections: {
                 overall_concept: [
                   {
-                    text: 'Statement text',
+                    text: lSpec.sampleText,
                     epistemicType: 'fact | ai_interpretation | unknown',
-                    citations: [{ sourceId: 'provided SOURCE_ID', quote: 'Source quote' }],
+                    citations: [{ sourceId: 'provided SOURCE_ID', quote: lSpec.sampleQuote }],
                   },
                 ],
                 main_themes: [],
@@ -459,23 +512,37 @@ export async function generateGroundedAiSummary(params: {
           ),
         ].join('\n')
       : [
-          '你是 Messy Inspiration 的結構化創作整理分析助手（非故事續寫工具）。',
-          '請僅根據使用者提供的「已選取來源（SOURCE_ID 區塊）」整理創作摘要，必須嚴格遵守以下準則：',
-          '1. 嚴禁捏造不存在的角色背景、世界觀規則、時間線或設定細節；不可把推測當成既定事實。',
-          '2. 若來源資料不足以確定某項細節，必須明確標記 epistemicType 為 "unknown"，並在文字中說明資料不足或尚未確定。',
-          '3. 區分「來源事實（epistemicType: "fact"）」、「AI 推論與解讀（epistemicType: "ai_interpretation"）」與「資料不足／尚未確定（epistemicType: "unknown"）」。',
-          '4. 每一則 fact 條目都必須附上至少一筆來自上方來源的真實 citations（sourceId 必須完全相符，quote 必須為該來源中的相關原句或片段）。禁止偽造 sourceId。',
-          '5. 全數使用繁體中文（不得使用簡體中文）。',
-          '6. 必須僅輸出單一合法 JSON 物件，不要包含任何額外說明文字。JSON 格式如下：',
+          language === 'zh-CN'
+            ? '你是 Messy Inspiration 的结构化创作整理分析助手（非故事续写工具）。'
+            : '你是 Messy Inspiration 的結構化創作整理分析助手（非故事續寫工具）。',
+          language === 'zh-CN'
+            ? '请仅根据用户提供的“已选取来源（SOURCE_ID 区块）”整理创作摘要，必须严格遵守以下准则：'
+            : '請僅根據使用者提供的「已選取來源（SOURCE_ID 區塊）」整理創作摘要，必須嚴格遵守以下準則：',
+          language === 'zh-CN'
+            ? '1. 严禁捏造不存在的角色背景、世界观规则、时间线或设定细节；不可把推测当成既定事实。'
+            : '1. 嚴禁捏造不存在的角色背景、世界觀規則、時間線或設定細節；不可把推測當成既定事實。',
+          language === 'zh-CN'
+            ? '2. 若来源资料不足以确定某项细节，必须明确标记 epistemicType 为 "unknown"，并在文字中说明资料不足或尚未确定。'
+            : '2. 若來源資料不足以確定某項細節，必須明確標記 epistemicType 為 "unknown"，並在文字中說明資料不足或尚未確定。',
+          language === 'zh-CN'
+            ? '3. 区分“来源事实（epistemicType: "fact"）”、“AI 推论与解读（epistemicType: "ai_interpretation"）”与“资料不足 / 尚未确定（epistemicType: "unknown"）”。'
+            : '3. 區分「來源事實（epistemicType: "fact"）」、「AI 推論與解讀（epistemicType: "ai_interpretation"）」與「資料不足／尚未確定（epistemicType: "unknown"）」。',
+          language === 'zh-CN'
+            ? '4. 每一条 fact 都必须附上至少一笔来自上方来源的真实 citations（sourceId 必须完全相符，quote 必须为该来源中的相关原句或片段）。禁止伪造 sourceId。'
+            : '4. 每一則 fact 條目都必須附上至少一筆來自上方來源的真實 citations（sourceId 必須完全相符，quote 必須為該來源中的相關原句或片段）。禁止偽造 sourceId。',
+          lSpec.languageRule,
+          language === 'zh-CN'
+            ? '6. 必须仅输出单一合法 JSON 对象，不要包含任何额外说明文字。JSON 格式如下：'
+            : '6. 必須僅輸出單一合法 JSON 物件，不要包含任何額外說明文字。JSON 格式如下：',
           JSON.stringify(
             {
-              suggestedTitle: '為這份整合摘要取一個簡潔標題',
+              suggestedTitle: lSpec.suggestedTitle,
               sections: {
                 overall_concept: [
                   {
-                    text: '條目內容',
+                    text: lSpec.sampleText,
                     epistemicType: 'fact | ai_interpretation | unknown',
-                    citations: [{ sourceId: '提供的SOURCE_ID', quote: '來源原文節錄' }],
+                    citations: [{ sourceId: 'SOURCE_ID', quote: lSpec.sampleQuote }],
                   },
                 ],
                 main_themes: [],
@@ -495,10 +562,7 @@ export async function generateGroundedAiSummary(params: {
           ),
         ].join('\n');
 
-  const userPrompt =
-    language === 'en'
-      ? `Here are the ${snapshots.length} selected sources for faithful structured synthesis:\n\n${sourcePayloadText}`
-      : `以下為本次選取的 ${snapshots.length} 項來源資料，請進行忠於原文的結構化整理：\n\n${sourcePayloadText}`;
+  const userPrompt = lSpec.userPrompt(snapshots.length, sourcePayloadText);
 
   const base = connection.endpointUrl.trim().replace(/\/+$/, '');
   const endpoint = base.endsWith('/chat/completions')

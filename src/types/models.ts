@@ -1,22 +1,29 @@
+export type WorkspaceMode = 'ai' | 'anti_ai';
+
 export type NavigationView =
   | 'messy_space'
   | 'creative_canvas'
   | 'chat'
   | 'archive'
   | 'preview'
+  | 'versions'
+  | 'references'
+  | 'journal'
   | 'settings';
 
 export type AppearanceMode = 'light' | 'dark' | 'system';
 
-export type AppLanguage = 'zh-TW' | 'en';
+export type AppLanguage = 'zh-TW' | 'en' | 'zh-CN' | 'ja' | 'ko';
 
 export type RecordOrigin = 'demo' | 'user' | 'imported';
 
 export type SettingsSection =
   | 'appearance'
+  | 'experience'
   | 'connections'
   | 'privacy'
-  | 'data';
+  | 'data'
+  | 'notices';
 
 export type CanvasItemType = 'note' | 'long_note' | 'image' | 'document' | 'url';
 
@@ -284,6 +291,9 @@ export type ExportCategory =
   | 'chat'
   | 'archive'
   | 'preview'
+  | 'versions'
+  | 'references'
+  | 'journal'
   | 'settings';
 export type ExportFormat = 'json' | 'txt' | 'zip';
 export type ImportConflictStrategy = 'merge' | 'skip' | 'replace';
@@ -305,7 +315,10 @@ export type SyncEntityType =
   | 'chat_thread'
   | 'archive_record'
   | 'creative_preview'
-  | 'ai_summary';
+  | 'ai_summary'
+  | 'creative_version'
+  | 'source_reference'
+  | 'journal_entry';
 
 export interface SyncQueueEntry {
   id: string;
@@ -624,11 +637,162 @@ export interface WorkspaceExportBundle {
   creativeCanvases?: SerializedCreativeCanvasDoc[];
   creativePreview?: CreativePreviewData;
   aiSummaries?: AiSummaryRecord[];
+  creativeVersions?: CreativeVersionSnapshot[];
+  sourceReferences?: Array<
+    Omit<SourceReferenceRecord, 'imageBlob'> & {
+      hasBinaryBlob?: boolean;
+      blobAssetKey?: string;
+    }
+  >;
+  journalEntries?: CreativeJournalEntry[];
   aiConnections?: Array<Omit<AiConnectionProfile, 'apiKeySecret'>>;
   aiFeatureRouting?: AiFeatureRouting[];
   appearance?: AppearanceMode;
+  workspaceMode?: WorkspaceMode;
   /**
    * Included in JSON full backups so images & documents survive export/import.
    */
   blobs?: Record<string, SerializedBlobPayload>;
+}
+
+// ---------------------------------------------------------------------------
+// Anti-AI Mode Exclusive Features (100% manual & offline-capable)
+// ---------------------------------------------------------------------------
+
+export type VersionTargetKind =
+  | 'creative_preview'
+  | 'messy_space_note'
+  | 'creative_canvas'
+  | 'custom_text';
+
+export interface CreativeVersionSnapshot {
+  id: string;
+  title: string;
+  changeDescription: string;
+  targetKind: VersionTargetKind;
+  targetId: string;
+  targetTitle: string;
+  snapshotType: 'manual' | 'auto' | 'pre_restore_backup';
+  /** Plain-text canonical representation used for clean line/word diffing & reading */
+  plainTextSnapshot: string;
+  /** Structured payload enabling lossless restore of Creative Preview, Messy Space item, or Creative Canvas metadata/elements */
+  structuredPayload?: string;
+  createdAt: number;
+}
+
+export interface VersionHistoryConfig {
+  autoSnapshotEnabled: boolean;
+  triggerMode: 'interval' | 'on_significant_edit';
+  intervalMinutes: number;
+  maxAutoSnapshots: number;
+}
+
+export type ReferenceType =
+  | 'photograph'
+  | 'image'
+  | 'illustration'
+  | 'article'
+  | 'book'
+  | 'document'
+  | 'website'
+  | 'video'
+  | 'other';
+
+export type ReferenceCopyrightStatus =
+  | 'unknown'
+  | 'public_domain'
+  | 'copyrighted'
+  | 'creative_commons'
+  | 'needs_verification';
+
+export type ReferenceUsagePermission =
+  | 'personal_reference_only'
+  | 'personal_use'
+  | 'educational_use'
+  | 'licensed_use'
+  | 'permission_required'
+  | 'restricted'
+  | 'unknown';
+
+export type ReferenceCommercialUse =
+  | 'allowed'
+  | 'not_allowed'
+  | 'requires_permission'
+  | 'unknown';
+
+export type ReferenceAttributionRequirement =
+  | 'required'
+  | 'not_required'
+  | 'unknown';
+
+export type ReferenceLinkStatus =
+  | 'not_checked'
+  | 'available'
+  | 'unavailable'
+  | 'redirected'
+  | 'check_failed';
+
+export interface SourceReferenceRecord {
+  id: string;
+  title: string;
+  sourceUrl: string;
+  creator: string;
+  publisherOrPlatform: string;
+  publicationDate: string;
+  dateAdded: number;
+  updatedAt: number;
+  category: string;
+  referenceType: ReferenceType;
+  imageBlob?: Blob;
+  imageFileName?: string;
+  imageMimeType?: string;
+  notes: string;
+  tags: string[];
+  copyrightStatus: ReferenceCopyrightStatus;
+  usagePermission: ReferenceUsagePermission;
+  commercialUse: ReferenceCommercialUse;
+  attribution: ReferenceAttributionRequirement;
+  rightsNotes: string;
+  linkStatus: ReferenceLinkStatus;
+  linkCheckedAt?: number;
+  linkStatusDetail?: string;
+  linkedMessyItemIds: string[];
+  linkedCanvasIds: string[];
+}
+
+export type JournalCategory =
+  | 'initial_idea'
+  | 'creative_decision'
+  | 'research_notes'
+  | 'experiment'
+  | 'revision_notes'
+  | 'creative_block'
+  | 'abandoned_idea'
+  | 'recovered_idea'
+  | 'personal_reflection'
+  | 'other';
+
+export interface CreativeJournalEntry {
+  id: string;
+  title: string;
+  entryTimestamp: number;
+  createdAt: number;
+  updatedAt: number;
+  category?: JournalCategory;
+  tags: string[];
+  body: string;
+  isPinned: boolean;
+  linkedMessyItemIds: string[];
+  linkedCanvasIds: string[];
+  linkedVersionIds: string[];
+  linkedReferenceIds: string[];
+}
+
+export type LegalNoticeDocId = 'privacy' | 'terms' | 'data_backup';
+
+export interface LegalNoticeState {
+  noticeVersion: string;
+  welcomeDismissedAt?: number;
+  externalAiConsentAt?: number;
+  remoteSyncConsentAt?: number;
 }

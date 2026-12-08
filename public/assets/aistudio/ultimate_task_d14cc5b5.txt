@@ -1,0 +1,610 @@
+# MASTER DEVELOPMENT PROMPT — Messy Inspiration: Dual Workspace Modes (AI Mode & Anti-AI Mode)
+
+You are working on the existing Messy Inspiration application in Google AI Studio.
+
+Your task is to implement a complete dual-mode system consisting of:
+
+1. AI Mode
+2. Anti-AI Mode
+
+This includes three new exclusive Anti-AI features:
+
+- Creative Version History
+- Source & Reference Tracker
+- Manual Creative Process Journal
+
+**Implement this as one integrated application update. Do not create two separate applications.**
+
+This is an existing application with implemented features, existing IndexedDB data, and an Offline-First PWA architecture.
+
+You MUST preserve the existing application, its architecture, functionality, and user data.
+
+Do not rebuild the application from scratch.
+
+---
+
+# PART 1 — PRODUCT PHILOSOPHY
+
+Messy Inspiration must accommodate people with different attitudes towards AI.
+
+Some users enjoy AI-assisted creativity.
+
+Others strongly dislike generative AI and do not want AI-related features in their creative environment.
+
+Anti-AI Mode is not simply a reduced version of AI Mode with AI features hidden.
+
+It must provide its own meaningful, fully functional, human-led creative tools.
+
+The two modes share the same application infrastructure and core workspaces but have different feature sets.
+
+### AI Mode
+
+An AI-assisted creative workspace.
+
+### Anti-AI Mode
+
+A human-led creative workspace focused on personal creative autonomy, source transparency, manual documentation, and preservation of creative work.
+
+Respect both groups. Do not use hostile language or portray either group negatively.
+
+---
+
+# PART 2 — TWO MAJOR MODES
+
+## A. AI Mode
+
+Preserve all existing AI-related features:
+
+1. Chat with Buddies.
+2. AI Conversation Archive (External Imports).
+3. Creative Preview — Mode 2: AI Summary.
+4. AI-related settings, including existing model, provider, and connection settings.
+
+Important distinctions:
+
+- Chat with Buddies is for conversations created inside Messy Inspiration.
+- AI Conversation Archive is exclusively for importing and managing conversations from external platforms such as ChatGPT, Claude, Gemini, and Perplexity.
+- These must remain separate features.
+- AI Summary must remain source-grounded and must not alter Creative Preview Mode 1 or original user materials.
+
+Do not remove or unnecessarily redesign existing AI functionality.
+
+## B. Anti-AI Mode
+
+When Anti-AI Mode is active, the following must be completely unavailable in the user interface:
+
+- Chat with Buddies.
+- AI Conversation Archive (External Imports).
+- Creative Preview — Mode 2: AI Summary.
+- AI-related settings.
+- AI model selection.
+- AI provider/API configuration.
+- AI connection controls.
+- Other AI-related menus, buttons, onboarding messages, and promotional content.
+
+This must be more than hiding navigation buttons.
+
+Ensure that AI-related actions and requests cannot be triggered through the normal Anti-AI user experience.
+
+Do not send AI API requests while Anti-AI Mode is active.
+
+### Creative Preview
+
+- Mode 1 must remain fully available.
+- Mode 2 must be inaccessible while Anti-AI Mode is active.
+- Do not delete Mode 2 or its associated data.
+
+### Shared Core Features
+
+The following must remain available in BOTH modes:
+
+- Messy Space.
+- Creative Canvas.
+- Creative Preview — Mode 1.
+- Data Management.
+- Offline-First PWA.
+- Existing file, image, and material import/export functionality.
+
+Do not duplicate these workspaces.
+
+---
+
+# PART 3 — THREE EXCLUSIVE ANTI-AI FEATURES
+
+These three features must only appear in Anti-AI Mode.
+
+They must function independently of AI services.
+
+Do not use AI for automated analysis, recommendations, summaries, writing, or organisation within these features.
+
+## FEATURE 1: Creative Version History
+
+Purpose:
+
+Allow users to preserve, compare, and restore different versions of their creative work.
+
+### Required functionality
+
+- Manually create version snapshots.
+- Optional automatic version snapshots with configurable behaviour.
+- Add custom version titles.
+- Add descriptions explaining changes.
+- Record date and time.
+- Display chronological version history.
+- Compare two versions side by side.
+- Highlight text differences where applicable.
+- Restore an earlier version.
+- Duplicate a version without overwriting the current version.
+- Delete individual versions with confirmation.
+- Clearly identify the current version.
+
+### Data safety
+
+- Before restoring an older version, preserve the current state as a recoverable version.
+- Never silently overwrite current content.
+- Preserve relevant metadata and relationships.
+- Do not modify original source materials without explicit user action.
+- Support offline use.
+
+Prioritise reliable text-based version control first.
+
+Do not turn this into a complicated project-management system.
+
+## FEATURE 2: Source & Reference Tracker
+
+Purpose:
+
+Provide a dedicated workspace for collecting, organising, documenting, and tracking the origins and usage rights of creative references.
+
+This is particularly important for writers, artists, designers, researchers, worldbuilders, and other creative users who collect large quantities of reference materials.
+
+Example:
+
+A user may collect hundreds of Victorian photographs, historical fashion references, museum pages, architectural images, paintings, documents, and research links.
+
+They need to remember where each item came from, why they saved it, and whether they can use it in their own work.
+
+This must be a dedicated reference-management workspace, NOT merely another tag system inside Messy Space.
+
+### A. Reference Records
+
+Support these fields:
+
+- Reference title.
+- Original source URL.
+- Creator or author, if known.
+- Original publisher, platform, institution, or website.
+- Original publication date or approximate date, if known.
+- Date added.
+- Reference category.
+- Reference type: photograph, image, illustration, article, book, document, website, video, etc.
+- Personal notes.
+- Associated creative materials or projects, where applicable.
+
+Allow incomplete records.
+
+Users must be able to save references even when information is unknown.
+
+### B. Usage and Rights Tracking
+
+Provide editable fields:
+
+**Copyright Status**
+- Unknown.
+- Public Domain.
+- Copyrighted.
+- Creative Commons.
+- Other / Needs Verification.
+
+**Usage Permission**
+- Personal Reference Only.
+- Personal Use.
+- Educational Use.
+- Licensed Use.
+- Permission Required.
+- Restricted.
+- Unknown.
+
+**Commercial Use**
+- Allowed.
+- Not Allowed.
+- Requires Permission.
+- Unknown.
+
+**Attribution**
+- Required.
+- Not Required.
+- Unknown.
+
+These are user-maintained records, NOT automatic legal determinations.
+
+Never automatically label an image as Public Domain based only on its apparent age.
+
+Never claim that an image is legally safe to use simply because it was found on Pinterest, Discord, Google Images, or another website.
+
+Allow users to record uncertainty.
+
+### C. Organisation
+
+Support:
+
+- Search by title, creator, source website, and notes.
+- Filter by category and reference type.
+- Filter by copyright and permission status.
+- Custom tags.
+- Sort by title, date added, or publication date.
+- Link references to relevant Messy Space materials or Creative Canvas objects.
+
+### D. Reference Views
+
+Provide:
+
+1. Gallery View — visual browsing for image-heavy collections.
+2. List View — detailed metadata and source information.
+
+Do not separate images from their associated source information.
+
+### E. Source Link Status
+
+Allow users to check saved URLs.
+
+Possible statuses:
+
+- Not Checked.
+- Available.
+- Unavailable.
+- Redirected.
+- Check Failed.
+
+Do not claim a URL has been checked when offline.
+
+Do not delete broken links.
+
+Always preserve the original URL.
+
+### F. Import and Export
+
+Support practical batch importing where possible:
+
+- Multiple images.
+- Multiple URLs.
+- Reference metadata.
+- Existing reference collections.
+
+Provide exports that preserve original URLs, metadata, notes, and rights information.
+
+Prioritise a practical file-based import workflow.
+
+Do not assume direct Discord integration is available. Do not promise automatic Discord synchronisation unless it is actually implemented.
+
+The goal is to make it easier for users to migrate existing reference collections from platforms such as Discord.
+
+## FEATURE 3: Manual Creative Process Journal
+
+Purpose:
+
+Give users a private space to document their own creative process.
+
+This is NOT an AI diary, automatic activity tracker, or AI-generated reflection tool.
+
+The user writes and decides everything themselves.
+
+### Required functionality
+
+- Create journal entries manually.
+- Edit and delete entries.
+- Add custom titles.
+- Record date and time.
+- Associate entries with relevant Messy Space materials, Creative Canvas workspaces, or creative projects.
+- Add optional tags and categories.
+- Search entries.
+- Browse entries chronologically.
+- Pin important entries.
+- Export entries.
+
+### Optional entry categories
+
+- Initial Idea.
+- Creative Decision.
+- Research Notes.
+- Experiment.
+- Revision Notes.
+- Problem / Creative Block.
+- Abandoned Idea.
+- Recovered Idea.
+- Personal Reflection.
+- Other.
+
+### Optional manual writing prompts
+
+- What was I trying to achieve?
+- Why did I make this decision?
+- What changed from the previous version?
+- What did I discover during research?
+- What do I want to preserve?
+- What remains unresolved?
+- Why did I abandon this idea?
+
+These prompts must never be answered automatically by AI.
+
+### Important distinction
+
+Creative Version History records changes to creative materials.
+
+Manual Creative Process Journal records the user's own thoughts and reasoning behind those changes.
+
+Keep them as separate tools, but allow users to link related entries and versions.
+
+---
+
+# PART 4 — SETTINGS AND MODE SWITCHING
+
+Mode switching must ONLY be available through:
+
+Settings → Workspace Experience
+
+Do not place mode switching in the main navigation or prominently advertise the alternative mode.
+
+In AI Mode:
+
+- Show the current mode in Workspace Experience.
+- Allow switching to Anti-AI Mode.
+
+In Anti-AI Mode:
+
+- Show the current mode in Workspace Experience.
+- Allow switching to AI Mode.
+- Do not show AI-related settings or promotional content elsewhere.
+
+Use neutral, respectful language.
+
+Switching must be reversible.
+
+Do not make users feel pressured to change modes.
+
+---
+
+# PART 5 — DEFAULT MODE CONFIGURATION
+
+There are two separate requirements.
+
+**Google AI Studio development and testing:**
+- Default mode: AI Mode.
+
+**Official production release:**
+- Default mode: Anti-AI Mode.
+
+Implement this through a suitable environment-level configuration or deployment setting.
+
+For example, use a configurable initial workspace mode.
+
+CRITICAL:
+
+A previously saved user preference must ALWAYS take priority over the deployment default.
+
+Changing the deployment default must never overwrite an existing user's saved mode selection.
+
+The default only applies when a user has not yet selected a mode.
+
+---
+
+# PART 6 — DATA PRESERVATION AND DATABASE SAFETY
+
+THIS IS THE HIGHEST PRIORITY.
+
+The existing application already has IndexedDB data and working features.
+
+Do not reset or replace the database.
+
+Do not clear local storage.
+
+Do not delete or recreate existing object stores.
+
+Do not overwrite user content.
+
+Do not introduce destructive database migrations.
+
+### Switching from AI Mode to Anti-AI Mode
+
+All existing data must remain intact, including:
+
+- Chat with Buddies conversations.
+- AI Conversation Archive external imports.
+- AI Summary-related data.
+- AI settings and preferences.
+- Messy Space materials.
+- Creative Canvas data.
+- Creative Preview data.
+- Images and files.
+- Metadata and existing relationships.
+
+AI-related features become inaccessible in the Anti-AI interface, but their stored data remains preserved.
+
+### Switching back to AI Mode
+
+The user must regain access to their previous AI-related data and settings.
+
+### New Anti-AI data
+
+The three exclusive features must save their data reliably using the existing storage architecture or carefully designed compatible additions.
+
+Their records must not depend on AI services.
+
+They must remain available offline.
+
+### Migration safety
+
+If a database schema change is necessary:
+
+1. Inspect the existing schema first.
+2. Use a non-destructive migration.
+3. Preserve existing records and object stores.
+4. Include appropriate error handling.
+5. Never clear the database as a migration shortcut.
+
+---
+
+# PART 7 — TECHNICAL ARCHITECTURE AND UI
+
+Use a centralised mode configuration/state.
+
+Avoid scattering independent mode checks throughout the codebase.
+
+Ensure:
+
+- Correct navigation for each mode.
+- Correct route and component access.
+- Correct settings visibility.
+- No AI requests in Anti-AI Mode.
+- Mode preference persists across refreshes, browser restarts, and updates.
+- Shared data infrastructure remains intact.
+- Existing Offline-First PWA functionality is preserved.
+- Desktop, tablet, and mobile layouts remain functional.
+
+Keep the UI calm, clear, and intuitive.
+
+Do not introduce unnecessary complexity.
+
+Do not create duplicate versions of existing workspaces.
+
+Do not use placeholder pages or non-functional demo buttons as substitutes for actual features.
+
+Do not invent fake reference records or journal entries to make the interface appear populated.
+
+---
+
+# PART 8 — IMPLEMENTATION WORKFLOW
+
+Before modifying the application:
+
+1. Inspect the existing project structure.
+2. Inspect the existing IndexedDB database and schema.
+3. Identify existing AI-related components, routes, settings, and API calls.
+4. Identify existing Messy Space, Creative Canvas, and Creative Preview data structures.
+5. Identify the existing application settings and preference persistence system.
+6. Determine how the three new features can integrate without duplicating existing functionality.
+
+Then formulate a safe implementation plan.
+
+After inspection, implement the complete dual-mode system and all three exclusive Anti-AI features in this task.
+
+Do not stop after producing a plan or merely describing what should be done.
+
+If the entire implementation cannot be completed within the available execution limits, prioritise in this order:
+
+1. Safe dual-mode architecture and data preservation.
+2. Correct AI Mode / Anti-AI Mode feature separation.
+3. Creative Version History.
+4. Source & Reference Tracker.
+5. Manual Creative Process Journal.
+6. UI refinements and additional enhancements.
+
+Do not sacrifice data integrity to complete more features.
+
+Do not remove existing functionality to simplify implementation.
+
+---
+
+# PART 9 — TESTING AND VERIFICATION
+
+Test both modes independently.
+
+### AI Mode
+
+Verify:
+
+- Chat with Buddies remains functional.
+- AI Conversation Archive remains functional and separate.
+- AI Summary remains functional.
+- Creative Preview Mode 1 remains intact.
+- AI settings remain accessible.
+- Existing conversations and imported records are accessible.
+
+### Anti-AI Mode
+
+Verify:
+
+- No Chat with Buddies interface or accessible navigation.
+- No AI Conversation Archive interface or accessible navigation.
+- No AI Summary.
+- No AI-related settings.
+- No AI model/provider/API controls.
+- No AI API requests.
+- Creative Preview Mode 1 remains functional.
+- All three exclusive Anti-AI features are available and functional.
+- Shared core workspaces remain available.
+
+### Exclusive Feature Tests
+
+Creative Version History:
+- Create snapshots.
+- Browse history.
+- Compare versions.
+- Restore an earlier version.
+- Verify that the current version remains recoverable.
+
+Source & Reference Tracker:
+- Create and edit references.
+- Save images and URLs.
+- Search and filter records.
+- Edit copyright and usage statuses.
+- Preserve unknown statuses.
+- Preserve broken URLs.
+- Export records with metadata.
+
+Manual Creative Process Journal:
+- Create and edit entries.
+- Search and filter entries.
+- Associate entries with creative materials.
+- Pin entries.
+- Export entries.
+
+### Mode Switching Tests
+
+- Switch from AI Mode to Anti-AI Mode.
+- Switch back to AI Mode.
+- Verify saved mode preference.
+- Verify preference survives refresh and restart.
+- Verify development defaults to AI Mode.
+- Verify production defaults to Anti-AI Mode for new users.
+
+### Data Integrity Tests
+
+- Existing IndexedDB records remain intact.
+- Existing AI data remains stored while Anti-AI Mode is active.
+- Switching back restores access to existing AI data.
+- New Anti-AI data persists after refresh and restart.
+- Offline functionality remains operational.
+- No destructive migration occurs.
+
+---
+
+# PART 10 — FINAL REPORT
+
+After implementation, provide a concise but specific report containing:
+
+1. What was implemented.
+2. Which existing features were preserved.
+3. Which files were modified or created.
+4. Any IndexedDB schema changes.
+5. Tests performed and their actual results.
+6. Known limitations or incomplete features.
+7. Any remaining risks to data integrity.
+
+Do not claim tests passed unless they were actually executed.
+
+Do not claim a feature is complete unless it has been implemented and verified.
+
+Do not use demo data as evidence of successful implementation.
+
+**FINAL PRODUCT PRINCIPLE**
+
+AI Mode: AI-assisted creative exploration.
+
+Anti-AI Mode: Human-led creative work, personal control, and preservation of the creative process.
+
+Both are complete experiences within Messy Inspiration.
+
+Anti-AI Mode must never feel like an inferior or deliberately restricted version of the application.
+
+Preserve the user's work. Respect their choice. Keep their data theirs.

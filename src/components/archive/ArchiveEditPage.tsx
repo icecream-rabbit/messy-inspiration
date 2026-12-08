@@ -47,7 +47,7 @@ export const ArchiveEditPage: React.FC<ArchiveEditPageProps> = ({
     const newMsg: ArchiveMessage = {
       id: `edit_msg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       role: 'user',
-      speakerName: language === 'en' ? 'Working Note' : '編修補充',
+      speakerName: t.services.workingNoteSpeaker,
       content: '',
       timestamp: Date.now(),
     };

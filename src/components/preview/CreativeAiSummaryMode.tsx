@@ -335,11 +335,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
       window.setTimeout(() => setVersionNotice(null), 6000);
     } catch (err) {
       setGenerationError(
-        err instanceof Error
-          ? err.message
-          : language === 'en'
-            ? 'An unexpected error occurred while generating the AI summary.'
-            : '產生 AI 摘要時發生未知錯誤。'
+        err instanceof Error ? err.message : t.services.summaryUnknownError
       );
     } finally {
       setIsGenerating(false);
@@ -1199,9 +1195,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                     {m2.quotedExcerptLabel}
                   </div>
                   <p className="text-xs leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] whitespace-pre-wrap wrap-anywhere">
-                    {language === 'en'
-                      ? `"${inspectedCitation.quote}"`
-                      : `「${inspectedCitation.quote}」`}
+                    {t.services.quoteText(inspectedCitation.quote)}
                   </p>
                 </div>
               )}

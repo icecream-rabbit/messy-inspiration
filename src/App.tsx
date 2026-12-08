@@ -18,13 +18,21 @@ import {
   ChatTag,
   ChatThread,
   CreativeCanvasDoc,
+  CreativeJournalEntry,
   CreativePreviewData,
+  CreativeVersionSnapshot,
+  LegalNoticeDocId,
+  LegalNoticeState,
   NavigationView,
   PreviewMediaDisplayMode,
   RecentActivityItem,
   SearchHit,
   SettingsSection,
+  SourceReferenceRecord,
   StorageHealthInfo,
+  VersionHistoryConfig,
+  VersionTargetKind,
+  WorkspaceMode,
 } from './types/models';
 import {
   deleteAiConnectionProfile,
@@ -33,6 +41,9 @@ import {
   deleteCanvasItem,
   deleteChatThread,
   deleteCreativeCanvas,
+  deleteCreativeVersionSnapshot,
+  deleteJournalEntry,
+  deleteSourceReference,
   estimateLocalStorageHealth,
   getSyncServiceConfig,
   initializeWorkspaceStorage,
@@ -53,9 +64,34 @@ import {
   saveChatThread,
   saveCreativeCanvas,
   saveCreativePreview,
+  saveCreativeVersionSnapshot,
+  saveJournalEntry,
+  saveLegalNoticeState,
   savePreviewMediaMode,
+  saveSourceReference,
+  saveVersionHistoryConfig,
+  saveWorkspaceModePreference,
   syncDemoRecordsForLanguage,
 } from './services/db';
+import {
+  CURRENT_NOTICE_VERSION,
+  readCachedLegalNoticeState,
+} from './services/legalNotices';
+import {
+  getHtmlLangTag,
+  getIntlLocale,
+  isSupportedLanguage,
+  suggestInitialLanguageFromBrowser,
+} from './utils/formatters';
+import {
+  resolveInitialWorkspaceMode,
+  setRuntimeWorkspaceMode,
+} from './services/workspaceMode';
+import {
+  serializeCanvasItemSnapshot,
+  serializeCreativeCanvasSnapshot,
+  serializeCreativePreviewSnapshot,
+} from './utils/textDiff';
 import {
   checkBuddyConnectionAvailability,
   generateBuddyResponse,
@@ -76,6 +112,10 @@ import { CreativeCanvasView } from './components/canvas/CreativeCanvasView';
 import { ChatPanel } from './components/chat/ChatPanel';
 import { AiArchiveView } from './components/archive/AiArchiveView';
 import { CreativePreviewView } from './components/preview/CreativePreviewView';
+import { CreativeVersionHistoryView } from './components/versions/CreativeVersionHistoryView';
+import { SourceReferenceTrackerView } from './components/references/SourceReferenceTrackerView';
+import { CreativeProcessJournalView } from './components/journal/CreativeProcessJournalView';
+import { WelcomeNoticeModal } from './components/notices/WelcomeNoticeModal';
 import { SettingsView } from './components/settings/SettingsView';
 
 function readInitialCachedTheme(): AppearanceMode {
@@ -93,13 +133,13 @@ function readInitialCachedTheme(): AppearanceMode {
 function readInitialCachedLanguage(): AppLanguage {
   try {
     const cached = localStorage.getItem('messy_inspiration_lang');
-    if (cached === 'zh-TW' || cached === 'en') {
+    if (isSupportedLanguage(cached)) {
       return cached;
     }
   } catch {
     // Ignore storage read issues
   }
-  return 'zh-TW';
+  return suggestInitialLanguageFromBrowser();
 }
 
 function readInitialRightChatOpen(): boolean {
@@ -137,6 +177,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 }) => {
   const { language, t } = useI18n();
   const [isLoading, setIsLoading] = useState(true);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(
+    () => resolveInitialWorkspaceMode().mode
+  );
   const [activeView, setActiveView] = useState<NavigationView>('messy_space');
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -165,8 +208,24 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [aiSummaries, setAiSummaries] = useState<AiSummaryRecord[]>([]);
   const [aiConnections, setAiConnections] = useState<AiConnectionProfile[]>([]);
   const [aiFeatureRouting, setAiFeatureRouting] = useState<AiFeatureRouting[]>([]);
+  const [creativeVersions, setCreativeVersions] = useState<CreativeVersionSnapshot[]>([]);
+  const [versionHistoryConfig, setVersionHistoryConfig] = useState<VersionHistoryConfig>({
+    autoSnapshotEnabled: false,
+    triggerMode: 'on_significant_edit',
+    intervalMinutes: 5,
+    maxAutoSnapshots: 20,
+  });
+  const [sourceReferences, setSourceReferences] = useState<SourceReferenceRecord[]>([]);
+  const [journalEntries, setJournalEntries] = useState<CreativeJournalEntry[]>([]);
   const [defaultSettingsSection, setDefaultSettingsSection] =
     useState<SettingsSection>('appearance');
+  const [defaultNoticeDoc, setDefaultNoticeDoc] =
+    useState<LegalNoticeDocId>('privacy');
+  const [settingsSectionJumpNonce, setSettingsSectionJumpNonce] = useState(0);
+  const [legalNoticeState, setLegalNoticeState] = useState<LegalNoticeState | null>(
+    readCachedLegalNoticeState
+  );
+  const [welcomeModalOpen, setWelcomeModalOpen] = useState(false);
 
   const [syncResult, setSyncResult] = useState<SyncCycleResult>(() => ({
     state: isOnline ? 'saved_locally' : 'offline',
@@ -184,6 +243,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedCanvasId, setHighlightedCanvasId] = useState<string | null>(null);
+  const [highlightedVersionId, setHighlightedVersionId] = useState<string | null>(null);
+  const [highlightedJournalId, setHighlightedJournalId] = useState<string | null>(null);
   const [archiveJumpNonce, setArchiveJumpNonce] = useState(0);
   const [chatPrefill, setChatPrefill] = useState<string>('');
 
@@ -224,7 +285,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   // Sync HTML lang attribute and document title with selected language
   useEffect(() => {
-    document.documentElement.lang = language === 'en' ? 'en' : 'zh-Hant';
+    document.documentElement.lang = getHtmlLangTag(language);
     document.title = `${t.app.name} — ${t.app.tagline}`;
   }, [language, t.app.name, t.app.tagline]);
 
@@ -307,7 +368,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setAiSummaries(data.aiSummaries);
       setAiConnections(data.aiConnections);
       setAiFeatureRouting(data.aiFeatureRouting);
+      setCreativeVersions(data.creativeVersions);
+      setVersionHistoryConfig(data.versionHistoryConfig);
+      setSourceReferences(data.sourceReferences);
+      setJournalEntries(data.journalEntries);
+      setWorkspaceMode(data.workspaceMode);
+      setRuntimeWorkspaceMode(data.workspaceMode);
       setAppearance(data.appearance);
+      setLegalNoticeState(data.legalNoticeState);
+      if (
+        !data.legalNoticeState?.welcomeDismissedAt ||
+        data.legalNoticeState.noticeVersion !== CURRENT_NOTICE_VERSION
+      ) {
+        setWelcomeModalOpen(true);
+      }
       syncedLangRef.current = data.appLanguage;
       onSyncLanguageFromDb(data.appLanguage);
       await refreshStorageHealth();
@@ -444,6 +518,27 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setAppearance(mode);
     void saveAppearanceMode(mode);
   }, []);
+
+  const handleUpdateLegalNoticeState = useCallback(
+    async (patch: Partial<LegalNoticeState>) => {
+      const next: LegalNoticeState = {
+        ...(legalNoticeState ?? { noticeVersion: CURRENT_NOTICE_VERSION }),
+        ...patch,
+        noticeVersion: patch.noticeVersion ?? CURRENT_NOTICE_VERSION,
+      };
+      setLegalNoticeState(next);
+      await saveLegalNoticeState(next);
+    },
+    [legalNoticeState]
+  );
+
+  const handleDismissWelcomeNotice = useCallback(() => {
+    setWelcomeModalOpen(false);
+    void handleUpdateLegalNoticeState({
+      noticeVersion: CURRENT_NOTICE_VERSION,
+      welcomeDismissedAt: Date.now(),
+    });
+  }, [handleUpdateLegalNoticeState]);
 
   // Canvas Item Handlers
   const handleCreateCanvasItem = useCallback((item: CanvasItem) => {
@@ -593,7 +688,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const handleCreateThread = useCallback(() => {
     const now = Date.now();
     const timeStr = new Date(now).toLocaleTimeString(
-      language === 'en' ? 'en-US' : 'zh-TW',
+      getIntlLocale(language),
       {
         hour: '2-digit',
         minute: '2-digit',
@@ -1293,6 +1388,397 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     await loadWorkspace();
   }, [language, loadWorkspace]);
 
+  // Dual Workspace Mode Switcher & Hard Mode Enforcement
+  const handleChangeWorkspaceMode = useCallback((nextMode: WorkspaceMode) => {
+    setWorkspaceMode(nextMode);
+    void saveWorkspaceModePreference(nextMode);
+    if (nextMode === 'anti_ai') {
+      setRightChatOpen(false);
+      setChatPrefill('');
+      setActiveView((curr) =>
+        curr === 'chat' || curr === 'archive' ? 'messy_space' : curr
+      );
+    } else {
+      setActiveView((curr) =>
+        curr === 'versions' || curr === 'references' || curr === 'journal'
+          ? 'messy_space'
+          : curr
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    setRuntimeWorkspaceMode(workspaceMode);
+    if (workspaceMode === 'anti_ai') {
+      if (rightChatOpen) setRightChatOpen(false);
+      if (activeView === 'chat' || activeView === 'archive') {
+        setActiveView('messy_space');
+      }
+    } else if (
+      activeView === 'versions' ||
+      activeView === 'references' ||
+      activeView === 'journal'
+    ) {
+      setActiveView('messy_space');
+    }
+  }, [workspaceMode, activeView, rightChatOpen]);
+
+  // Anti-AI Feature 1: Creative Version History Handlers (Zero AI, Offline-First)
+  const pruneExcessAutoSnapshots = useCallback(
+    async (allSnapshots: CreativeVersionSnapshot[], maxAuto: number) => {
+      const autoOnes = allSnapshots
+        .filter((s) => s.snapshotType === 'auto')
+        .sort((a, b) => a.createdAt - b.createdAt);
+      if (autoOnes.length <= maxAuto) return allSnapshots;
+      const toRemove = autoOnes.slice(0, autoOnes.length - maxAuto);
+      const removeIds = new Set(toRemove.map((s) => s.id));
+      await Promise.all(toRemove.map((s) => deleteCreativeVersionSnapshot(s.id)));
+      return allSnapshots.filter((s) => !removeIds.has(s.id));
+    },
+    []
+  );
+
+  const handleCreateVersionSnapshot = useCallback(
+    async (params: {
+      title: string;
+      changeDescription: string;
+      targetKind: VersionTargetKind;
+      targetId: string;
+      customText?: string;
+    }): Promise<CreativeVersionSnapshot> => {
+      const now = Date.now();
+      let plainTextSnapshot = params.customText ?? '';
+      let structuredPayload: string | undefined;
+      let targetTitle = params.title || t.versions.targetKinds.custom_text;
+
+      if (params.targetKind === 'creative_preview' && creativePreview) {
+        const ser = serializeCreativePreviewSnapshot(creativePreview);
+        plainTextSnapshot = ser.plainText;
+        structuredPayload = ser.structuredPayload;
+        targetTitle = ser.targetTitle;
+      } else if (params.targetKind === 'messy_space_note') {
+        const item = canvasItems.find((c) => c.id === params.targetId);
+        if (item) {
+          const ser = serializeCanvasItemSnapshot(item);
+          plainTextSnapshot = ser.plainText;
+          structuredPayload = ser.structuredPayload;
+          targetTitle = ser.targetTitle;
+        }
+      } else if (params.targetKind === 'creative_canvas') {
+        const doc = creativeCanvases.find((c) => c.id === params.targetId);
+        if (doc) {
+          const ser = serializeCreativeCanvasSnapshot(doc);
+          plainTextSnapshot = ser.plainText;
+          structuredPayload = ser.structuredPayload;
+          targetTitle = ser.targetTitle;
+        }
+      }
+
+      const defaultTitle = `${targetTitle} · ${new Date(now).toLocaleTimeString(
+        getIntlLocale(language),
+        { hour: '2-digit', minute: '2-digit', hour12: false }
+      )}`;
+
+      const snapshot: CreativeVersionSnapshot = {
+        id: `ver_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        title: params.title.trim() || defaultTitle,
+        changeDescription: params.changeDescription.trim(),
+        targetKind: params.targetKind,
+        targetId: params.targetId,
+        targetTitle,
+        snapshotType: 'manual',
+        plainTextSnapshot,
+        structuredPayload,
+        createdAt: now,
+      };
+
+      await saveCreativeVersionSnapshot(snapshot);
+      setCreativeVersions((prev) => [snapshot, ...prev]);
+      return snapshot;
+    },
+    [creativePreview, canvasItems, creativeCanvases, language, t.versions.targetKinds.custom_text]
+  );
+
+  const handleSaveVersionHistoryConfig = useCallback(
+    async (next: VersionHistoryConfig) => {
+      setVersionHistoryConfig(next);
+      await saveVersionHistoryConfig(next);
+      const pruned = await pruneExcessAutoSnapshots(
+        creativeVersions,
+        next.maxAutoSnapshots
+      );
+      if (pruned.length !== creativeVersions.length) {
+        setCreativeVersions(pruned);
+      }
+    },
+    [creativeVersions, pruneExcessAutoSnapshots]
+  );
+
+  const handleDuplicateVersionSnapshot = useCallback(
+    async (snap: CreativeVersionSnapshot) => {
+      const now = Date.now();
+      const copy: CreativeVersionSnapshot = {
+        ...snap,
+        id: `ver_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        title: `${snap.title} ${t.versions.duplicateSuffix}`,
+        snapshotType: 'manual',
+        createdAt: now,
+      };
+      await saveCreativeVersionSnapshot(copy);
+      setCreativeVersions((prev) => [copy, ...prev]);
+    },
+    [t.versions.duplicateSuffix]
+  );
+
+  const handleDeleteVersionSnapshot = useCallback(async (id: string) => {
+    setCreativeVersions((prev) => prev.filter((s) => s.id !== id));
+    await deleteCreativeVersionSnapshot(id);
+  }, []);
+
+  const handleRestoreVersionSnapshot = useCallback(
+    async (snap: CreativeVersionSnapshot) => {
+      const now = Date.now();
+
+      if (snap.targetKind === 'creative_preview' && creativePreview) {
+        // Safety rule: backup current live state BEFORE overwriting
+        const liveSer = serializeCreativePreviewSnapshot(creativePreview);
+        const backup: CreativeVersionSnapshot = {
+          id: `ver_backup_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          title: t.versions.preRestoreBackupTitle(liveSer.targetTitle),
+          changeDescription: t.versions.preRestoreBackupDesc(snap.title),
+          targetKind: 'creative_preview',
+          targetId: creativePreview.id,
+          targetTitle: liveSer.targetTitle,
+          snapshotType: 'pre_restore_backup',
+          plainTextSnapshot: liveSer.plainText,
+          structuredPayload: liveSer.structuredPayload,
+          createdAt: now,
+        };
+        await saveCreativeVersionSnapshot(backup);
+        setCreativeVersions((prev) => [backup, ...prev]);
+
+        if (snap.structuredPayload) {
+          const parsed = JSON.parse(snap.structuredPayload) as CreativePreviewData;
+          const restored: CreativePreviewData = {
+            ...parsed,
+            id: creativePreview.id,
+            updatedAt: now + 1,
+          };
+          setCreativePreview(restored);
+          await saveCreativePreview(restored);
+        } else {
+          const restored: CreativePreviewData = {
+            ...creativePreview,
+            conceptSummary: snap.plainTextSnapshot,
+            updatedAt: now + 1,
+          };
+          setCreativePreview(restored);
+          await saveCreativePreview(restored);
+        }
+        return;
+      }
+
+      if (snap.targetKind === 'messy_space_note') {
+        const liveItem = canvasItems.find((c) => c.id === snap.targetId);
+        let backupSnap: CreativeVersionSnapshot | null = null;
+        if (liveItem) {
+          const liveSer = serializeCanvasItemSnapshot(liveItem);
+          backupSnap = {
+            id: `ver_backup_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            title: t.versions.preRestoreBackupTitle(liveSer.targetTitle),
+            changeDescription: t.versions.preRestoreBackupDesc(snap.title),
+            targetKind: 'messy_space_note',
+            targetId: liveItem.id,
+            targetTitle: liveSer.targetTitle,
+            snapshotType: 'pre_restore_backup',
+            plainTextSnapshot: liveSer.plainText,
+            structuredPayload: liveSer.structuredPayload,
+            createdAt: now,
+          };
+          await saveCreativeVersionSnapshot(backupSnap);
+          setCreativeVersions((prev) => [backupSnap!, ...prev]);
+        }
+
+        if (snap.structuredPayload) {
+          const parsed = JSON.parse(snap.structuredPayload) as Omit<CanvasItem, 'blob'>;
+          const restored: CanvasItem = {
+            ...parsed,
+            blob: liveItem?.blob,
+            updatedAt: now + 1,
+          };
+          setCanvasItems((prev) =>
+            liveItem
+              ? prev.map((it) => (it.id === restored.id ? restored : it))
+              : [...prev, restored]
+          );
+          await saveCanvasItem(restored);
+        }
+        return;
+      }
+
+      if (snap.targetKind === 'creative_canvas') {
+        const liveDoc = creativeCanvases.find((cc) => cc.id === snap.targetId);
+        if (liveDoc) {
+          const liveSer = serializeCreativeCanvasSnapshot(liveDoc);
+          const backupSnap: CreativeVersionSnapshot = {
+            id: `ver_backup_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            title: t.versions.preRestoreBackupTitle(liveSer.targetTitle),
+            changeDescription: t.versions.preRestoreBackupDesc(snap.title),
+            targetKind: 'creative_canvas',
+            targetId: liveDoc.id,
+            targetTitle: liveSer.targetTitle,
+            snapshotType: 'pre_restore_backup',
+            plainTextSnapshot: liveSer.plainText,
+            structuredPayload: liveSer.structuredPayload,
+            createdAt: now,
+          };
+          await saveCreativeVersionSnapshot(backupSnap);
+          setCreativeVersions((prev) => [backupSnap, ...prev]);
+        }
+
+        if (snap.structuredPayload) {
+          const parsed = JSON.parse(snap.structuredPayload) as CreativeCanvasDoc;
+          const liveBlobMap = new Map(
+            (liveDoc?.elements ?? [])
+              .filter((el) => el.blob)
+              .map((el) => [el.id, el.blob])
+          );
+          const restoredDoc: CreativeCanvasDoc = {
+            ...parsed,
+            elements: parsed.elements.map((el) => ({
+              ...el,
+              blob: el.blob ?? liveBlobMap.get(el.id),
+            })),
+            updatedAt: now + 1,
+          };
+          setCreativeCanvases((prev) =>
+            liveDoc
+              ? prev.map((cc) => (cc.id === restoredDoc.id ? restoredDoc : cc))
+              : [restoredDoc, ...prev]
+          );
+          await saveCreativeCanvas(restoredDoc);
+        }
+      }
+    },
+    [
+      creativePreview,
+      canvasItems,
+      creativeCanvases,
+      t.versions,
+    ]
+  );
+
+  // Optional Configurable Auto-Snapshot Runner (Anti-AI Mode only, local & zero-AI)
+  const latestVersionsRef = useRef(creativeVersions);
+  latestVersionsRef.current = creativeVersions;
+  const latestPreviewRef = useRef(creativePreview);
+  latestPreviewRef.current = creativePreview;
+
+  const captureAutoPreviewSnapshot = useCallback(async () => {
+    const previewDoc = latestPreviewRef.current;
+    if (!previewDoc) return;
+    const ser = serializeCreativePreviewSnapshot(previewDoc);
+    const latestForPreview = latestVersionsRef.current.find(
+      (s) => s.targetKind === 'creative_preview' && s.targetId === previewDoc.id
+    );
+    if (latestForPreview && latestForPreview.plainTextSnapshot === ser.plainText) {
+      return;
+    }
+    const now = Date.now();
+    const autoSnap: CreativeVersionSnapshot = {
+      id: `ver_auto_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      title: `${ser.targetTitle} · ${new Date(now).toLocaleTimeString(
+        getIntlLocale(language),
+        { hour: '2-digit', minute: '2-digit', hour12: false }
+      )}`,
+      changeDescription: '',
+      targetKind: 'creative_preview',
+      targetId: previewDoc.id,
+      targetTitle: ser.targetTitle,
+      snapshotType: 'auto',
+      plainTextSnapshot: ser.plainText,
+      structuredPayload: ser.structuredPayload,
+      createdAt: now,
+    };
+    await saveCreativeVersionSnapshot(autoSnap);
+    const combined = [autoSnap, ...latestVersionsRef.current];
+    const pruned = await pruneExcessAutoSnapshots(
+      combined,
+      versionHistoryConfig.maxAutoSnapshots
+    );
+    setCreativeVersions(pruned);
+  }, [language, pruneExcessAutoSnapshots, versionHistoryConfig.maxAutoSnapshots]);
+
+  useEffect(() => {
+    if (
+      isLoading ||
+      workspaceMode !== 'anti_ai' ||
+      !versionHistoryConfig.autoSnapshotEnabled
+    ) {
+      return;
+    }
+    if (versionHistoryConfig.triggerMode === 'on_significant_edit') {
+      if (!creativePreview) return;
+      const timer = window.setTimeout(() => {
+        void captureAutoPreviewSnapshot();
+      }, 15000);
+      return () => window.clearTimeout(timer);
+    }
+    const intervalMs = Math.max(1, versionHistoryConfig.intervalMinutes) * 60_000;
+    const id = window.setInterval(() => {
+      void captureAutoPreviewSnapshot();
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [
+    isLoading,
+    workspaceMode,
+    versionHistoryConfig.autoSnapshotEnabled,
+    versionHistoryConfig.triggerMode,
+    versionHistoryConfig.intervalMinutes,
+    creativePreview?.updatedAt,
+    captureAutoPreviewSnapshot,
+  ]);
+
+  // Anti-AI Feature 2: Source & Reference Tracker Handlers
+  const handleSaveSourceReference = useCallback(
+    async (record: SourceReferenceRecord) => {
+      setSourceReferences((prev) => {
+        const exists = prev.some((r) => r.id === record.id);
+        const next = exists
+          ? prev.map((r) => (r.id === record.id ? record : r))
+          : [record, ...prev];
+        return next.sort((a, b) => b.dateAdded - a.dateAdded);
+      });
+      await saveSourceReference(record);
+    },
+    []
+  );
+
+  const handleDeleteSourceReference = useCallback(async (id: string) => {
+    setSourceReferences((prev) => prev.filter((r) => r.id !== id));
+    await deleteSourceReference(id);
+  }, []);
+
+  // Anti-AI Feature 3: Manual Creative Process Journal Handlers
+  const handleSaveJournalEntry = useCallback(
+    async (entry: CreativeJournalEntry) => {
+      setJournalEntries((prev) => {
+        const exists = prev.some((e) => e.id === entry.id);
+        const next = exists
+          ? prev.map((e) => (e.id === entry.id ? entry : e))
+          : [entry, ...prev];
+        return next.sort((a, b) => b.entryTimestamp - a.entryTimestamp);
+      });
+      await saveJournalEntry(entry);
+    },
+    []
+  );
+
+  const handleDeleteJournalEntry = useCallback(async (id: string) => {
+    setJournalEntries((prev) => prev.filter((e) => e.id !== id));
+    await deleteJournalEntry(id);
+  }, []);
+
   const buddyConnectionStatus = useMemo(
     () => checkBuddyConnectionAvailability(aiFeatureRouting, aiConnections, isOnline),
     [aiFeatureRouting, aiConnections, isOnline]
@@ -1303,7 +1789,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [archiveRecords]
   );
 
-  // Search Results across Workspace
+  // Search Results across Workspace (strictly mode-aware)
   const searchResults = useMemo<SearchHit[]>(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
@@ -1342,42 +1828,99 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       }
     });
 
-    chatThreads.forEach((thread) => {
-      const msgMatch = thread.messages.find((m) =>
-        m.content.toLowerCase().includes(q)
-      );
-      if (thread.title.toLowerCase().includes(q) || msgMatch) {
-        hits.push({
-          id: `hit_chat_${thread.id}`,
-          title: thread.title,
-          snippet: msgMatch?.content ?? '',
-          view: 'chat',
-          viewLabel: t.nav.viewLabels.chat,
-          targetId: thread.id,
-        });
-      }
-    });
+    if (workspaceMode === 'ai') {
+      chatThreads.forEach((thread) => {
+        const msgMatch = thread.messages.find((m) =>
+          m.content.toLowerCase().includes(q)
+        );
+        if (thread.title.toLowerCase().includes(q) || msgMatch) {
+          hits.push({
+            id: `hit_chat_${thread.id}`,
+            title: thread.title,
+            snippet: msgMatch?.content ?? '',
+            view: 'chat',
+            viewLabel: t.nav.viewLabels.chat,
+            targetId: thread.id,
+          });
+        }
+      });
 
-    archiveRecords.forEach((rec) => {
-      const msgMatch = rec.rawMessages.find((m) =>
-        m.content.toLowerCase().includes(q)
-      );
-      const displayTitle = rec.editedTitle ?? rec.title;
-      if (
-        displayTitle.toLowerCase().includes(q) ||
-        (rec.userNotes ?? '').toLowerCase().includes(q) ||
-        msgMatch
-      ) {
-        hits.push({
-          id: `hit_arch_${rec.id}`,
-          title: displayTitle,
-          snippet: msgMatch?.content ?? rec.userNotes ?? '',
-          view: 'archive',
-          viewLabel: t.nav.viewLabels.archive,
-          targetId: rec.id,
-        });
-      }
-    });
+      archiveRecords.forEach((rec) => {
+        const msgMatch = rec.rawMessages.find((m) =>
+          m.content.toLowerCase().includes(q)
+        );
+        const displayTitle = rec.editedTitle ?? rec.title;
+        if (
+          displayTitle.toLowerCase().includes(q) ||
+          (rec.userNotes ?? '').toLowerCase().includes(q) ||
+          msgMatch
+        ) {
+          hits.push({
+            id: `hit_arch_${rec.id}`,
+            title: displayTitle,
+            snippet: msgMatch?.content ?? rec.userNotes ?? '',
+            view: 'archive',
+            viewLabel: t.nav.viewLabels.archive,
+            targetId: rec.id,
+          });
+        }
+      });
+    } else {
+      creativeVersions.forEach((ver) => {
+        if (
+          ver.title.toLowerCase().includes(q) ||
+          ver.changeDescription.toLowerCase().includes(q) ||
+          ver.plainTextSnapshot.toLowerCase().includes(q)
+        ) {
+          hits.push({
+            id: `hit_ver_${ver.id}`,
+            title: ver.title,
+            snippet: ver.changeDescription || ver.plainTextSnapshot,
+            view: 'versions',
+            viewLabel: t.nav.viewLabels.versions,
+            targetId: ver.id,
+          });
+        }
+      });
+
+      sourceReferences.forEach((ref) => {
+        if (
+          ref.title.toLowerCase().includes(q) ||
+          ref.creator.toLowerCase().includes(q) ||
+          ref.publisherOrPlatform.toLowerCase().includes(q) ||
+          ref.notes.toLowerCase().includes(q) ||
+          ref.sourceUrl.toLowerCase().includes(q)
+        ) {
+          hits.push({
+            id: `hit_ref_${ref.id}`,
+            title: ref.title || ref.sourceUrl || t.references.unnamedRef,
+            snippet: ref.notes || ref.sourceUrl,
+            view: 'references',
+            viewLabel: t.nav.viewLabels.references,
+            targetId: ref.id,
+          });
+        }
+      });
+
+      journalEntries.forEach((entry) => {
+        if (
+          entry.title.toLowerCase().includes(q) ||
+          entry.body.toLowerCase().includes(q) ||
+          entry.tags.some((tg) => tg.toLowerCase().includes(q))
+        ) {
+          hits.push({
+            id: `hit_jrn_${entry.id}`,
+            title:
+              entry.title ||
+              new Date(entry.entryTimestamp).toLocaleDateString(getIntlLocale(language)),
+            snippet: entry.body,
+            view: 'journal',
+            viewLabel: t.nav.viewLabels.journal,
+            targetId: entry.id,
+          });
+        }
+      });
+    }
 
     if (creativePreview) {
       const inPreview =
@@ -1402,18 +1945,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
     return hits.slice(0, 12);
   }, [
+    workspaceMode,
     searchQuery,
     canvasItems,
     creativeCanvases,
     chatThreads,
     archiveRecords,
+    creativeVersions,
+    sourceReferences,
+    journalEntries,
     creativePreview,
     t.app.unnamedItem,
     t.nav.creativePreview,
     t.nav.viewLabels,
+    t.references.unnamedRef,
   ]);
 
-  // Recent Activity Items
+  // Recent Activity Items (strictly mode-aware)
   const recentItems = useMemo<RecentActivityItem[]>(() => {
     const all: RecentActivityItem[] = [
       ...canvasItems.map((it) => ({
@@ -1432,23 +1980,57 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         updatedAt: cc.updatedAt,
         targetId: cc.id,
       })),
-      ...chatThreads.map((th) => ({
-        id: th.id,
-        title: th.title,
-        view: 'chat' as NavigationView,
-        subtitle: t.nav.viewLabels.chat,
-        updatedAt: th.updatedAt,
-        targetId: th.id,
-      })),
-      ...archiveRecords.map((ar) => ({
-        id: ar.id,
-        title: ar.editedTitle ?? ar.title,
-        view: 'archive' as NavigationView,
-        subtitle: t.nav.viewLabels.archive,
-        updatedAt: ar.updatedAt,
-        targetId: ar.id,
-      })),
     ];
+
+    if (workspaceMode === 'ai') {
+      all.push(
+        ...chatThreads.map((th) => ({
+          id: th.id,
+          title: th.title,
+          view: 'chat' as NavigationView,
+          subtitle: t.nav.viewLabels.chat,
+          updatedAt: th.updatedAt,
+          targetId: th.id,
+        })),
+        ...archiveRecords.map((ar) => ({
+          id: ar.id,
+          title: ar.editedTitle ?? ar.title,
+          view: 'archive' as NavigationView,
+          subtitle: t.nav.viewLabels.archive,
+          updatedAt: ar.updatedAt,
+          targetId: ar.id,
+        }))
+      );
+    } else {
+      all.push(
+        ...creativeVersions.map((ver) => ({
+          id: ver.id,
+          title: ver.title,
+          view: 'versions' as NavigationView,
+          subtitle: t.nav.viewLabels.versions,
+          updatedAt: ver.createdAt,
+          targetId: ver.id,
+        })),
+        ...sourceReferences.map((ref) => ({
+          id: ref.id,
+          title: ref.title || ref.sourceUrl || t.references.unnamedRef,
+          view: 'references' as NavigationView,
+          subtitle: t.nav.viewLabels.references,
+          updatedAt: ref.updatedAt,
+          targetId: ref.id,
+        })),
+        ...journalEntries.map((entry) => ({
+          id: entry.id,
+          title:
+            entry.title ||
+            new Date(entry.entryTimestamp).toLocaleDateString(getIntlLocale(language)),
+          view: 'journal' as NavigationView,
+          subtitle: t.nav.viewLabels.journal,
+          updatedAt: entry.updatedAt,
+          targetId: entry.id,
+        }))
+      );
+    }
 
     if (creativePreview) {
       all.push({
@@ -1463,14 +2045,19 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
     return all.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 7);
   }, [
+    workspaceMode,
     canvasItems,
     creativeCanvases,
     chatThreads,
     archiveRecords,
+    creativeVersions,
+    sourceReferences,
+    journalEntries,
     creativePreview,
     t.app.unnamedItem,
     t.nav.creativePreview,
     t.nav.viewLabels,
+    t.references.unnamedRef,
   ]);
 
   const jumpToTarget = (view: NavigationView, targetId: string) => {
@@ -1485,6 +2072,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     } else if (view === 'archive') {
       setSelectedArchiveId(targetId);
       setArchiveJumpNonce((n) => n + 1);
+    } else if (view === 'versions') {
+      setHighlightedVersionId(targetId);
+    } else if (view === 'journal') {
+      setHighlightedJournalId(targetId);
     }
   };
 
@@ -1496,7 +2087,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     );
   }
 
-  const showRightChatColumn = rightChatOpen && activeView !== 'chat';
+  const showRightChatColumn =
+    workspaceMode === 'ai' && rightChatOpen && activeView !== 'chat';
 
   const activeViewLabel =
     activeView === 'messy_space'
@@ -1509,7 +2101,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             ? t.nav.viewLabels.archive
             : activeView === 'preview'
               ? t.nav.viewLabels.preview
-              : t.nav.viewLabels.settings;
+              : activeView === 'versions'
+                ? t.nav.viewLabels.versions
+                : activeView === 'references'
+                  ? t.nav.viewLabels.references
+                  : activeView === 'journal'
+                    ? t.nav.viewLabels.journal
+                    : t.nav.viewLabels.settings;
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[#F6F5F0] dark:bg-[#161715] text-[#1E1F1C] dark:text-[#ECEAE4]">
@@ -1538,10 +2136,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       {/* Column 1: Left Navigation Sidebar (Inline on md+, Drawer on < md) */}
       <LeftSidebar
+        workspaceMode={workspaceMode}
         activeView={activeView}
         onSelectView={(view) => {
           if (view === 'settings') {
             setDefaultSettingsSection('appearance');
+            setSettingsSectionJumpNonce((n) => n + 1);
           }
           if (view === 'archive') {
             setArchiveJumpNonce(0);
@@ -1569,6 +2169,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         syncConflictCount={syncResult.conflicts.length}
         onOpenSyncSettings={() => {
           setDefaultSettingsSection('data');
+          setSettingsSectionJumpNonce((n) => n + 1);
+          setActiveView('settings');
+        }}
+        onOpenNotices={() => {
+          setDefaultNoticeDoc('privacy');
+          setDefaultSettingsSection('notices');
+          setSettingsSectionJumpNonce((n) => n + 1);
           setActiveView('settings');
         }}
       />
@@ -1600,12 +2207,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 compact={true}
                 onClick={() => {
                   setDefaultSettingsSection('data');
+                  setSettingsSectionJumpNonce((n) => n + 1);
                   setActiveView('settings');
                 }}
               />
             </div>
 
-            {activeView !== 'chat' && (
+            {workspaceMode === 'ai' && activeView !== 'chat' && (
               <button
                 type="button"
                 onClick={() => setRightChatOpen((prev) => !prev)}
@@ -1651,7 +2259,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onCreateItem={handleCreateCanvasItem}
               onUpdateItem={handleUpdateCanvasItem}
               onDeleteItems={handleDeleteCanvasItems}
-              onSendItemsToChat={handleSendItemsToChat}
+              onSendItemsToChat={
+                workspaceMode === 'ai' ? handleSendItemsToChat : undefined
+              }
             />
           )}
 
@@ -1668,7 +2278,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             />
           )}
 
-          {activeView === 'chat' && (
+          {workspaceMode === 'ai' && activeView === 'chat' && (
             <div className="flex-1 min-h-0 flex bg-[#F6F5F0] dark:bg-[#161715]">
               <div className="w-full h-full">
                 <ChatPanel
@@ -1709,7 +2319,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </div>
           )}
 
-          {activeView === 'archive' && (
+          {workspaceMode === 'ai' && activeView === 'archive' && (
             <AiArchiveView
               records={archiveRecords}
               projects={archiveProjects}
@@ -1735,6 +2345,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
           {activeView === 'preview' && creativePreview && (
             <CreativePreviewView
+              workspaceMode={workspaceMode}
               preview={creativePreview}
               canvasItems={canvasItems}
               chatThreads={chatThreads}
@@ -1749,14 +2360,70 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onDeleteSummary={handleDeleteAiSummary}
               onJumpToCanvasItem={(itemId) => jumpToTarget('messy_space', itemId)}
               onNavigateToSettings={() => {
-                setDefaultSettingsSection('connections');
+                setDefaultSettingsSection(
+                  workspaceMode === 'ai' ? 'connections' : 'experience'
+                );
                 setActiveView('settings');
               }}
             />
           )}
 
+          {workspaceMode === 'anti_ai' && activeView === 'versions' && (
+            <CreativeVersionHistoryView
+              snapshots={creativeVersions}
+              config={versionHistoryConfig}
+              creativePreview={creativePreview}
+              canvasItems={canvasItems}
+              creativeCanvases={creativeCanvases}
+              highlightedSnapshotId={highlightedVersionId}
+              onCreateSnapshot={handleCreateVersionSnapshot}
+              onSaveConfig={handleSaveVersionHistoryConfig}
+              onRestoreSnapshot={handleRestoreVersionSnapshot}
+              onDuplicateSnapshot={handleDuplicateVersionSnapshot}
+              onDeleteSnapshot={handleDeleteVersionSnapshot}
+            />
+          )}
+
+          {workspaceMode === 'anti_ai' && activeView === 'references' && (
+            <SourceReferenceTrackerView
+              references={sourceReferences}
+              canvasItems={canvasItems}
+              creativeCanvases={creativeCanvases}
+              isOnline={isOnline}
+              onSaveReference={handleSaveSourceReference}
+              onDeleteReference={handleDeleteSourceReference}
+              onJumpToMessyItem={(itemId) => jumpToTarget('messy_space', itemId)}
+              onJumpToCreativeCanvas={(canvasId) =>
+                jumpToTarget('creative_canvas', canvasId)
+              }
+            />
+          )}
+
+          {workspaceMode === 'anti_ai' && activeView === 'journal' && (
+            <CreativeProcessJournalView
+              entries={journalEntries}
+              canvasItems={canvasItems}
+              creativeCanvases={creativeCanvases}
+              creativeVersions={creativeVersions}
+              sourceReferences={sourceReferences}
+              highlightedEntryId={highlightedJournalId}
+              onSaveEntry={handleSaveJournalEntry}
+              onDeleteEntry={handleDeleteJournalEntry}
+              onJumpToMessyItem={(itemId) => jumpToTarget('messy_space', itemId)}
+              onJumpToCreativeCanvas={(canvasId) =>
+                jumpToTarget('creative_canvas', canvasId)
+              }
+              onJumpToVersion={(snapshotId) =>
+                jumpToTarget('versions', snapshotId)
+              }
+              onJumpToReference={(refId) => jumpToTarget('references', refId)}
+            />
+          )}
+
           {activeView === 'settings' && (
             <SettingsView
+              workspaceMode={workspaceMode}
+              onChangeWorkspaceMode={handleChangeWorkspaceMode}
               appearance={appearance}
               onChangeAppearance={handleChangeAppearance}
               aiConnections={aiConnections}
@@ -1770,6 +2437,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
               chatThreads={chatThreads}
+              creativeVersions={creativeVersions}
+              sourceReferences={sourceReferences}
+              journalEntries={journalEntries}
               storageHealth={storageHealth}
               syncResult={syncResult}
               onRequestPersistentStorage={handleRequestPersistentStorage}
@@ -1778,11 +2448,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onDataChanged={loadWorkspace}
               onResetDemoData={handleResetDemoData}
               defaultSection={defaultSettingsSection}
+              defaultNoticeDoc={defaultNoticeDoc}
+              sectionJumpNonce={settingsSectionJumpNonce}
+              legalNoticeState={legalNoticeState}
+              onUpdateLegalNoticeState={handleUpdateLegalNoticeState}
+              onOpenWelcomeModal={() => setWelcomeModalOpen(true)}
             />
           )}
 
-          {/* Reopen Right Chat Trigger when collapsed on tablet/desktop */}
-          {!rightChatOpen && activeView !== 'chat' && (
+          {/* Reopen Right Chat Trigger when collapsed on tablet/desktop (AI Mode only) */}
+          {workspaceMode === 'ai' && !rightChatOpen && activeView !== 'chat' && (
             <button
               type="button"
               onClick={() => setRightChatOpen(true)}
@@ -1797,7 +2472,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
       </main>
 
-      {/* Column 3: Collapsible Right Chat Panel (Inline on lg+, Slide-over Drawer on < lg) */}
+      {/* Column 3: Collapsible Right Chat Panel (AI Mode only) */}
       {showRightChatColumn && (
         <>
           <div
@@ -1844,6 +2519,22 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           </div>
         </>
       )}
+      {/* First-Use & Updated Privacy/Terms/Backup Notice Modal */}
+      <WelcomeNoticeModal
+        isOpen={welcomeModalOpen}
+        isVersionUpdate={Boolean(
+          legalNoticeState?.welcomeDismissedAt &&
+            legalNoticeState.noticeVersion !== CURRENT_NOTICE_VERSION
+        )}
+        onDismiss={handleDismissWelcomeNotice}
+        onOpenDocument={(docId) => {
+          handleDismissWelcomeNotice();
+          setDefaultNoticeDoc(docId);
+          setDefaultSettingsSection('notices');
+          setSettingsSectionJumpNonce((n) => n + 1);
+          setActiveView('settings');
+        }}
+      />
     </div>
   );
 };

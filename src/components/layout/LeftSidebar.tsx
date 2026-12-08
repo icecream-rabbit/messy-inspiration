@@ -6,14 +6,18 @@ import {
   ChevronRight,
   Clock,
   FileText,
+  History,
   Image as ImageIcon,
   LayoutGrid,
+  Library,
   Link2,
   MessageSquare,
+  NotebookPen,
   PenTool,
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   StickyNote,
   X,
 } from 'lucide-react';
@@ -24,12 +28,14 @@ import {
   RecentActivityItem,
   SearchHit,
   SyncState,
+  WorkspaceMode,
 } from '../../types/models';
 import { formatRelativeOrDate } from '../../utils/formatters';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SyncStatusBadge } from './SyncStatusBadge';
 
 interface LeftSidebarProps {
+  workspaceMode: WorkspaceMode;
   activeView: NavigationView;
   onSelectView: (view: NavigationView) => void;
   collapsed: boolean;
@@ -47,9 +53,11 @@ interface LeftSidebarProps {
   syncPendingCount: number;
   syncConflictCount: number;
   onOpenSyncSettings: () => void;
+  onOpenNotices: () => void;
 }
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
+  workspaceMode,
   activeView,
   onSelectView,
   collapsed,
@@ -67,6 +75,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   syncPendingCount,
   syncConflictCount,
   onOpenSyncSettings,
+  onOpenNotices,
 }) => {
   const { language, t } = useI18n();
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
@@ -76,19 +85,30 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     label: string;
     sublabel?: string;
     icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    { id: 'messy_space', label: t.nav.messySpace, icon: LayoutGrid },
-    { id: 'creative_canvas', label: t.nav.creativeCanvas, icon: PenTool },
-    {
-      id: 'chat',
-      label: t.nav.chatWithBuddies,
-      sublabel: t.nav.chatWithBuddiesSub,
-      icon: MessageSquare,
-    },
-    { id: 'archive', label: t.nav.archive, icon: Archive },
-    { id: 'preview', label: t.nav.creativePreview, icon: BookOpen },
-    { id: 'settings', label: t.nav.settings, icon: Settings },
-  ];
+  }> =
+    workspaceMode === 'ai'
+      ? [
+          { id: 'messy_space', label: t.nav.messySpace, icon: LayoutGrid },
+          { id: 'creative_canvas', label: t.nav.creativeCanvas, icon: PenTool },
+          {
+            id: 'chat',
+            label: t.nav.chatWithBuddies,
+            sublabel: t.nav.chatWithBuddiesSub,
+            icon: MessageSquare,
+          },
+          { id: 'archive', label: t.nav.archive, icon: Archive },
+          { id: 'preview', label: t.nav.creativePreview, icon: BookOpen },
+          { id: 'settings', label: t.nav.settings, icon: Settings },
+        ]
+      : [
+          { id: 'messy_space', label: t.nav.messySpace, icon: LayoutGrid },
+          { id: 'creative_canvas', label: t.nav.creativeCanvas, icon: PenTool },
+          { id: 'preview', label: t.nav.creativePreview, icon: BookOpen },
+          { id: 'versions', label: t.nav.versions, icon: History },
+          { id: 'references', label: t.nav.references, icon: Library },
+          { id: 'journal', label: t.nav.journal, icon: NotebookPen },
+          { id: 'settings', label: t.nav.settings, icon: Settings },
+        ];
 
   // Inside the mobile drawer we always render the expanded navigation layout
   const isCompactDesktop = collapsed && !mobileOpen;
@@ -120,7 +140,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         } md:static md:z-auto md:shadow-none relative flex-col shrink-0 bg-[#EFECE5] dark:bg-[#191A18] border-r border-[#1E1F1C]/10 dark:border-white/10 transition-all duration-200 select-none`}
       >
         {/* Top Brand Header + Collapse / Close Controls */}
-        <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-3 border-b border-[#1E1F1C]/8 dark:border-white/10">
+        <div
+          className={`flex items-center gap-2 border-b border-[#1E1F1C]/8 dark:border-white/10 ${
+            isCompactDesktop
+              ? 'justify-center px-3 pt-3.5 pb-3'
+              : 'justify-between px-4 pt-4 pb-3'
+          }`}
+        >
           {!isCompactDesktop ? (
             <div className="min-w-0">
               <h1 className="text-[15px] font-bold tracking-tight text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
@@ -131,12 +157,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               </p>
             </div>
           ) : (
-            <div
-              className="w-8 h-8 rounded-lg bg-[#2F5E4E] text-white flex items-center justify-center font-bold text-sm mx-auto"
+            <img
+              src="/assets/aistudio/Icon_85969062.png"
+              alt={t.app.name}
               title={`${t.app.name} — ${t.app.tagline}`}
-            >
-              M
-            </div>
+              className="w-9 h-9 object-contain shrink-0 block"
+            />
           )}
 
           {mobileOpen && (
@@ -255,8 +281,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
-                placeholder={t.nav.searchPlaceholder}
-                aria-label={t.nav.searchAria}
+                placeholder={
+                  workspaceMode === 'anti_ai'
+                    ? t.nav.searchPlaceholderAntiAi
+                    : t.nav.searchPlaceholder
+                }
+                aria-label={
+                  workspaceMode === 'anti_ai'
+                    ? t.nav.searchAriaAntiAi
+                    : t.nav.searchAria
+                }
                 className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md bg-white/80 dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] placeholder:text-[#8A8780] focus:outline-none focus:border-[#2F5E4E] focus:bg-white dark:focus:bg-[#2A2C29] transition-colors"
               />
               {searchQuery && (
@@ -405,7 +439,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
         )}
 
-        {/* Quiet Sync Status & Optional PWA Install Footer */}
+        {/* Quiet Sync Status, Notices Link & Optional PWA Install Footer */}
         <div className="mt-auto px-2.5 py-2.5 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-1.5">
           <SyncStatusBadge
             state={syncState}
@@ -417,6 +451,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               onCloseMobile();
             }}
           />
+          <button
+            type="button"
+            onClick={() => {
+              onOpenNotices();
+              onCloseMobile();
+            }}
+            title={t.nav.noticesBtn}
+            aria-label={t.nav.noticesBtn}
+            className={`w-full flex items-center gap-2 rounded-lg text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/5 dark:hover:bg-white/6 transition-colors cursor-pointer ${
+              isCompactDesktop ? 'justify-center px-0 py-1.5' : 'px-2.5 py-1.5'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#2F5E4E] dark:text-[#78C4A8]" />
+            {!isCompactDesktop && <span className="truncate">{t.nav.noticesBtn}</span>}
+          </button>
           <PWAInstallButton compact={isCompactDesktop} />
         </div>
       </aside>

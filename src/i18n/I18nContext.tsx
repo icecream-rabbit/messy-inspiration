@@ -2,11 +2,17 @@ import React, { createContext, useContext } from 'react';
 import { AppLanguage } from '../types/models';
 import { TranslationSchema } from './types';
 import { zhTW } from './zhTW';
+import { zhCN } from './zhCN';
 import { en } from './en';
+import { ja } from './ja';
+import { ko } from './ko';
 
 const TRANSLATIONS: Record<AppLanguage, TranslationSchema> = {
   'zh-TW': zhTW,
+  'zh-CN': zhCN,
   en,
+  ja,
+  ko,
 };
 
 export function getTranslations(language: AppLanguage = 'zh-TW'): TranslationSchema {

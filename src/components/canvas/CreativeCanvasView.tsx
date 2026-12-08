@@ -650,7 +650,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     const copy: CreativeCanvasDoc = {
       ...doc,
       id: `ccanvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
-      title: `${doc.title} (${language === 'en' ? 'Copy' : '複本'})`,
+      title: `${doc.title} (${t.services.copySuffix})`,
       isArchived: false,
       archivedAt: undefined,
       elements: doc.elements.map((el) => ({ ...el })),

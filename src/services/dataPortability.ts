@@ -14,14 +14,18 @@ import {
   ChatTag,
   ChatThread,
   CreativeCanvasDoc,
+  CreativeJournalEntry,
   CreativePreviewData,
+  CreativeVersionSnapshot,
   ExportCategory,
   ExportFormat,
   ExportScope,
   ImportConflictStrategy,
   SerializedBlobPayload,
   SerializedCreativeCanvasDoc,
+  SourceReferenceRecord,
   WorkspaceExportBundle,
+  WorkspaceMode,
 } from '../types/models';
 import {
   initializeWorkspaceStorage,
@@ -39,7 +43,13 @@ import {
   saveChatThread,
   saveCreativeCanvas,
   saveCreativePreview,
+  saveCreativeVersionSnapshot,
+  saveJournalEntry,
+  saveSourceReference,
+  saveWorkspaceModePreference,
 } from './db';
+import { getTranslations } from '../i18n/I18nContext';
+import { getIntlLocale } from '../utils/formatters';
 
 async function blobToBase64(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
@@ -70,6 +80,9 @@ export interface ExportOptions {
   selectedCreativeCanvasIds?: string[];
   selectedThreadIds?: string[];
   selectedArchiveIds?: string[];
+  selectedVersionIds?: string[];
+  selectedReferenceIds?: string[];
+  selectedJournalIds?: string[];
   language?: AppLanguage;
 }
 
@@ -84,11 +97,16 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
   const includeChat = options.categories.includes('chat');
   const includeArchive = options.categories.includes('archive');
   const includePreview = options.categories.includes('preview');
+  const includeVersions = options.categories.includes('versions');
+  const includeReferences = options.categories.includes('references');
+  const includeJournal = options.categories.includes('journal');
   const includeSettings = options.categories.includes('settings');
+
+  const isSelective = options.scope === 'single' || options.scope === 'selected';
 
   const filteredCreativeCanvases = !includeCreativeCanvas
     ? []
-    : options.scope === 'single' || options.scope === 'selected'
+    : isSelective
       ? data.creativeCanvases.filter((cc) =>
           options.selectedCreativeCanvasIds?.includes(cc.id)
         )
@@ -96,40 +114,60 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
 
   const filteredCanvas = !includeCanvas
     ? []
-    : options.scope === 'single' || options.scope === 'selected'
+    : isSelective
       ? data.canvasItems.filter((c) => options.selectedCanvasIds?.includes(c.id))
       : data.canvasItems;
 
   const filteredThreads = !includeChat
     ? []
-    : options.scope === 'single' || options.scope === 'selected'
+    : isSelective
       ? data.chatThreads.filter((t) => options.selectedThreadIds?.includes(t.id))
       : data.chatThreads;
 
   const filteredArchive = !includeArchive
     ? []
-    : options.scope === 'single' || options.scope === 'selected'
+    : isSelective
       ? data.archiveRecords.filter((a) => options.selectedArchiveIds?.includes(a.id))
       : data.archiveRecords;
+
+  const filteredVersions = !includeVersions
+    ? []
+    : isSelective
+      ? data.creativeVersions.filter((v) => options.selectedVersionIds?.includes(v.id))
+      : data.creativeVersions;
+
+  const filteredReferences = !includeReferences
+    ? []
+    : isSelective
+      ? data.sourceReferences.filter((r) => options.selectedReferenceIds?.includes(r.id))
+      : data.sourceReferences;
+
+  const filteredJournal = !includeJournal
+    ? []
+    : isSelective
+      ? data.journalEntries.filter((j) => options.selectedJournalIds?.includes(j.id))
+      : data.journalEntries;
 
   const dateStamp = new Date().toISOString().slice(0, 10);
 
   if (options.format === 'txt') {
+    const t = getTranslations(lang);
     const sections: string[] = [];
-    const locale = lang === 'en' ? 'en-US' : 'zh-TW';
-    sections.push(
-      lang === 'en'
-        ? `Messy Inspiration Export (${new Date().toLocaleString(locale)})`
-        : `Messy Inspiration 匯出紀錄 (${new Date().toLocaleString(locale)})`
-    );
+    const locale = getIntlLocale(lang);
+    const exportHeaderByLang: Record<AppLanguage, string> = {
+      en: `Messy Inspiration Export (${new Date().toLocaleString(locale)})`,
+      'zh-TW': `Messy Inspiration 匯出紀錄 (${new Date().toLocaleString(locale)})`,
+      'zh-CN': `Messy Inspiration 导出记录 (${new Date().toLocaleString(locale)})`,
+      ja: `Messy Inspiration エクスポート (${new Date().toLocaleString(locale)})`,
+      ko: `Messy Inspiration 내보내기 (${new Date().toLocaleString(locale)})`,
+    };
+    sections.push(exportHeaderByLang[lang] ?? exportHeaderByLang['zh-TW']);
     sections.push('====================================================');
 
     if (filteredCanvas.length > 0) {
-      sections.push(
-        lang === 'en' ? '\n[Messy Space Materials]' : '\n[Messy Space 畫布素材]'
-      );
+      sections.push(`\n[${t.settings.data.catCanvas}]`);
       filteredCanvas.forEach((c) => {
-        const fallbackName = lang === 'en' ? 'Untitled' : '未命名';
+        const fallbackName = t.app.unnamedItem;
         sections.push(
           `\n- (${c.type}) ${c.title || c.fileName || fallbackName}\n  ${
             c.content || c.textPreview || c.url || ''
@@ -139,44 +177,24 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     }
 
     if (filteredThreads.length > 0) {
-      sections.push(
-        lang === 'en' ? '\n\n[Chat with buddies]' : '\n\n[Chat with buddies 對話]'
-      );
-      filteredThreads.forEach((t) => {
-        const archivedTag = t.isArchived
-          ? lang === 'en'
-            ? ' (Archived)'
-            : '（已封存）'
-          : '';
-        sections.push(`\n## ${t.title}${archivedTag}`);
-        t.messages.forEach((m) => {
+      sections.push(`\n\n[${t.nav.chatWithBuddies}]`);
+      filteredThreads.forEach((th) => {
+        const archivedTag = th.isArchived ? t.chat.archivedSuffix : '';
+        sections.push(`\n## ${th.title}${archivedTag}`);
+        th.messages.forEach((m) => {
           const speaker =
-            m.role === 'user'
-              ? lang === 'en'
-                ? 'You'
-                : '你'
-              : lang === 'en'
-                ? 'Buddy'
-                : '夥伴';
+            m.role === 'user' ? t.chat.senderUser : t.chat.headerTitle;
           sections.push(`[${speaker}] ${m.content}`);
         });
       });
     }
 
     if (filteredArchive.length > 0) {
-      sections.push(
-        lang === 'en'
-          ? '\n\n[AI Conversation Archive (External Imports)]'
-          : '\n\n[AI 對話紀錄庫（外部匯入）]'
-      );
+      sections.push(`\n\n[${t.archive.title}]`);
       filteredArchive.forEach((a) => {
         sections.push(`\n## ${a.title} (${a.sourcePlatform ?? 'other'})`);
         if (a.userNotes) {
-          sections.push(
-            lang === 'en'
-              ? `Personal Notes: ${a.userNotes}`
-              : `個人備註：${a.userNotes}`
-          );
+          sections.push(`${t.archive.detail.personalNotesHeading}: ${a.userNotes}`);
         }
         a.rawMessages.forEach((m) => {
           sections.push(`[${m.speakerName || m.role}] ${m.content}`);
@@ -185,9 +203,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     }
 
     if (filteredCreativeCanvases.length > 0) {
-      sections.push(
-        lang === 'en' ? '\n\n[Creative Canvas]' : '\n\n[Creative Canvas 創意畫布]'
-      );
+      sections.push(`\n\n[${t.creativeCanvas.title}]`);
       filteredCreativeCanvases.forEach((cc) => {
         sections.push(`\n## ${cc.title} (${cc.elements.length} items, ${cc.strokes.length} strokes)`);
         cc.elements.forEach((el) => {
@@ -200,13 +216,52 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     }
 
     if (includePreview) {
-      sections.push('\n\n[Creative Preview]');
+      sections.push(`\n\n[${t.preview.title}]`);
       sections.push(
-        `${lang === 'en' ? 'Title: ' : '標題：'}${data.creativePreview.conceptTitle}`
+        `${t.preview.conceptTitleAria}: ${data.creativePreview.conceptTitle}`
       );
       sections.push(
-        `${lang === 'en' ? 'Summary: ' : '概念：'}${data.creativePreview.conceptSummary}`
+        `${t.preview.conceptSummaryAria}: ${data.creativePreview.conceptSummary}`
       );
+    }
+
+    if (filteredVersions.length > 0) {
+      sections.push(`\n\n[${t.versions.title}]`);
+      filteredVersions.forEach((v) => {
+        sections.push(
+          `\n## ${v.title} (${v.snapshotType} · ${new Date(v.createdAt).toLocaleString(locale)})`
+        );
+        if (v.changeDescription) {
+          sections.push(v.changeDescription);
+        }
+        sections.push(v.plainTextSnapshot);
+      });
+    }
+
+    if (filteredReferences.length > 0) {
+      sections.push(`\n\n[${t.references.title}]`);
+      filteredReferences.forEach((r) => {
+        sections.push(`\n## ${r.title || r.sourceUrl || r.id}`);
+        if (r.sourceUrl) sections.push(`URL: ${r.sourceUrl}`);
+        if (r.creator) sections.push(`${t.references.fieldCreator}: ${r.creator}`);
+        if (r.publisherOrPlatform) sections.push(`${t.references.fieldPublisher}: ${r.publisherOrPlatform}`);
+        sections.push(
+          `Rights: copyright=${r.copyrightStatus}, permission=${r.usagePermission}, commercial=${r.commercialUse}, attribution=${r.attribution}`
+        );
+        if (r.notes) sections.push(r.notes);
+      });
+    }
+
+    if (filteredJournal.length > 0) {
+      sections.push(`\n\n[${t.journal.title}]`);
+      filteredJournal.forEach((j) => {
+        sections.push(
+          `\n## ${j.title || j.id} (${new Date(j.entryTimestamp).toLocaleString(locale)})`
+        );
+        if (j.category) sections.push(`${t.journal.fieldCategory}: ${j.category}`);
+        if (j.tags.length > 0) sections.push(`${t.journal.fieldTags}: ${j.tags.join(', ')}`);
+        sections.push(j.body);
+      });
     }
 
     return {
@@ -274,8 +329,25 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
         }),
       }));
 
+    const serializedReferences = filteredReferences.map(({ imageBlob, ...rest }) => {
+      let blobAssetKey: string | undefined;
+      if (imageBlob && assetsFolder) {
+        const safeName = (rest.imageFileName || `${rest.id}.bin`).replace(
+          /[^\w.-]/g,
+          '_'
+        );
+        blobAssetKey = `assets/ref_${rest.id}_${safeName}`;
+        assetsFolder.file(`ref_${rest.id}_${safeName}`, imageBlob);
+      }
+      return {
+        ...rest,
+        hasBinaryBlob: Boolean(imageBlob),
+        blobAssetKey,
+      };
+    });
+
     const bundle: WorkspaceExportBundle = {
-      exportVersion: 3,
+      exportVersion: 4,
       exportedAt: new Date().toISOString(),
       appName: 'Messy Inspiration',
       scope: options.scope,
@@ -290,12 +362,20 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       archiveFolders: includeArchive ? data.archiveFolders : undefined,
       archiveTags: includeArchive ? data.archiveTags : undefined,
       creativePreview: includePreview ? data.creativePreview : undefined,
-      aiSummaries: includePreview ? data.aiSummaries : undefined,
-      aiConnections: includeSettings
-        ? data.aiConnections.map(({ apiKeySecret: _secret, ...safe }) => safe)
-        : undefined,
-      aiFeatureRouting: includeSettings ? data.aiFeatureRouting : undefined,
+      aiSummaries: includePreview && includeChat ? data.aiSummaries : undefined,
+      creativeVersions: includeVersions ? filteredVersions : undefined,
+      sourceReferences: includeReferences ? serializedReferences : undefined,
+      journalEntries: includeJournal ? filteredJournal : undefined,
+      aiConnections:
+        includeSettings && (includeChat || includeArchive)
+          ? data.aiConnections.map(({ apiKeySecret: _secret, ...safe }) => safe)
+          : undefined,
+      aiFeatureRouting:
+        includeSettings && (includeChat || includeArchive)
+          ? data.aiFeatureRouting
+          : undefined,
       appearance: includeSettings ? data.appearance : undefined,
+      workspaceMode: includeSettings ? data.workspaceMode : undefined,
     };
 
     zip.file('backup.json', JSON.stringify(bundle, null, 2));
@@ -385,8 +465,27 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       }))
     );
 
+  const serializedReferences = await Promise.all(
+    filteredReferences.map(async ({ imageBlob, ...rest }) => {
+      let blobAssetKey: string | undefined;
+      if (imageBlob) {
+        blobAssetKey = `ref_${rest.id}`;
+        blobsMap[blobAssetKey] = {
+          id: blobAssetKey,
+          mimeType: imageBlob.type || rest.imageMimeType || 'application/octet-stream',
+          base64: await blobToBase64(imageBlob),
+        };
+      }
+      return {
+        ...rest,
+        hasBinaryBlob: Boolean(imageBlob),
+        blobAssetKey,
+      };
+    })
+  );
+
   const bundle: WorkspaceExportBundle = {
-    exportVersion: 3,
+    exportVersion: 4,
     exportedAt: new Date().toISOString(),
     appName: 'Messy Inspiration',
     scope: options.scope,
@@ -401,12 +500,20 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     archiveFolders: includeArchive ? data.archiveFolders : undefined,
     archiveTags: includeArchive ? data.archiveTags : undefined,
     creativePreview: includePreview ? data.creativePreview : undefined,
-    aiSummaries: includePreview ? data.aiSummaries : undefined,
-    aiConnections: includeSettings
-      ? data.aiConnections.map(({ apiKeySecret: _secret, ...safe }) => safe)
-      : undefined,
-    aiFeatureRouting: includeSettings ? data.aiFeatureRouting : undefined,
+    aiSummaries: includePreview && includeChat ? data.aiSummaries : undefined,
+    creativeVersions: includeVersions ? filteredVersions : undefined,
+    sourceReferences: includeReferences ? serializedReferences : undefined,
+    journalEntries: includeJournal ? filteredJournal : undefined,
+    aiConnections:
+      includeSettings && (includeChat || includeArchive)
+        ? data.aiConnections.map(({ apiKeySecret: _secret, ...safe }) => safe)
+        : undefined,
+    aiFeatureRouting:
+      includeSettings && (includeChat || includeArchive)
+        ? data.aiFeatureRouting
+        : undefined,
     appearance: includeSettings ? data.appearance : undefined,
+    workspaceMode: includeSettings ? data.workspaceMode : undefined,
     blobs: blobsMap,
   };
 
@@ -431,9 +538,13 @@ export interface ParsedBackupPackage {
   archiveTags?: ArchiveTag[];
   creativePreview?: CreativePreviewData;
   aiSummaries?: AiSummaryRecord[];
+  creativeVersions?: CreativeVersionSnapshot[];
+  sourceReferences?: SourceReferenceRecord[];
+  journalEntries?: CreativeJournalEntry[];
   aiConnections?: AiConnectionProfile[];
   aiFeatureRouting?: AiFeatureRouting[];
   appearance?: AppearanceMode;
+  workspaceMode?: WorkspaceMode;
 }
 
 export async function parseBackupImportFile(
@@ -442,24 +553,18 @@ export async function parseBackupImportFile(
 ): Promise<ParsedBackupPackage> {
   const lower = file.name.toLowerCase();
 
+  const svc = getTranslations(language).services;
+
   if (lower.endsWith('.zip')) {
     const zip = await JSZip.loadAsync(file);
     const jsonFile = zip.file('backup.json');
     if (!jsonFile) {
-      throw new Error(
-        language === 'en'
-          ? 'ZIP backup is missing backup.json and cannot be verified.'
-          : 'ZIP 備份檔缺少 backup.json，無法驗證內容結構。'
-      );
+      throw new Error(svc.zipMissingBackupJson);
     }
     const rawJson = await jsonFile.async('string');
     const parsed = JSON.parse(rawJson) as WorkspaceExportBundle;
     if (parsed.appName !== 'Messy Inspiration') {
-      throw new Error(
-        language === 'en'
-          ? 'File is not a valid Messy Inspiration backup.'
-          : '檔案不是有效的 Messy Inspiration 備份格式。'
-      );
+      throw new Error(svc.invalidBackupIdentifier);
     }
 
     const canvasItems: CanvasItem[] = await Promise.all(
@@ -530,6 +635,23 @@ export async function parseBackupImportFile(
       }))
     );
 
+    const sourceReferences: SourceReferenceRecord[] = await Promise.all(
+      (parsed.sourceReferences ?? []).map(async (ref) => {
+        let imageBlob: Blob | undefined;
+        if (ref.blobAssetKey) {
+          const entry = zip.file(ref.blobAssetKey);
+          if (entry) {
+            const ab = await entry.async('arraybuffer');
+            imageBlob = new Blob([ab], {
+              type: ref.imageMimeType || 'application/octet-stream',
+            });
+          }
+        }
+        const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = ref;
+        return { ...rest, imageBlob };
+      })
+    );
+
     return {
       format: 'zip',
       canvasItems,
@@ -543,20 +665,20 @@ export async function parseBackupImportFile(
       archiveTags: parsed.archiveTags,
       creativePreview: parsed.creativePreview,
       aiSummaries: parsed.aiSummaries,
+      creativeVersions: parsed.creativeVersions,
+      sourceReferences,
+      journalEntries: parsed.journalEntries,
       aiConnections: parsed.aiConnections as AiConnectionProfile[] | undefined,
       aiFeatureRouting: parsed.aiFeatureRouting,
       appearance: parsed.appearance,
+      workspaceMode: parsed.workspaceMode,
     };
   }
 
   if (lower.endsWith('.txt')) {
     const text = await file.text();
     if (!text.trim()) {
-      throw new Error(
-        language === 'en'
-          ? 'Plain-text file is empty and contains nothing to import.'
-          : '純文字檔案為空，沒有可匯入的內容。'
-      );
+      throw new Error(svc.txtEmptyFile);
     }
     const now = Date.now();
     const note: CanvasItem = {
@@ -587,19 +709,11 @@ export async function parseBackupImportFile(
   try {
     parsed = JSON.parse(raw) as WorkspaceExportBundle;
   } catch {
-    throw new Error(
-      language === 'en'
-        ? 'Invalid JSON format. Please make sure the file is not corrupted.'
-        : 'JSON 格式無效，請確認檔案未損毀。'
-    );
+    throw new Error(svc.invalidJsonFile);
   }
 
   if (!parsed || parsed.appName !== 'Messy Inspiration') {
-    throw new Error(
-      language === 'en'
-        ? 'JSON file is missing the Messy Inspiration identifier.'
-        : 'JSON 檔案缺少 Messy Inspiration 識別欄位，無法匯入。'
-    );
+    throw new Error(svc.invalidBackupIdentifier);
   }
 
   const blobsMap = parsed.blobs ?? {};
@@ -645,6 +759,18 @@ export async function parseBackupImportFile(
     }),
   }));
 
+  const sourceReferences: SourceReferenceRecord[] = (
+    parsed.sourceReferences ?? []
+  ).map((ref) => {
+    let imageBlob: Blob | undefined;
+    if (ref.blobAssetKey && blobsMap[ref.blobAssetKey]) {
+      const payload = blobsMap[ref.blobAssetKey];
+      imageBlob = base64ToBlob(payload.base64, payload.mimeType);
+    }
+    const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = ref;
+    return { ...rest, imageBlob };
+  });
+
   return {
     format: 'json',
     canvasItems,
@@ -658,9 +784,13 @@ export async function parseBackupImportFile(
     archiveTags: parsed.archiveTags,
     creativePreview: parsed.creativePreview,
     aiSummaries: parsed.aiSummaries,
+    creativeVersions: parsed.creativeVersions,
+    sourceReferences,
+    journalEntries: parsed.journalEntries,
     aiConnections: parsed.aiConnections as AiConnectionProfile[] | undefined,
     aiFeatureRouting: parsed.aiFeatureRouting,
     appearance: parsed.appearance,
+    workspaceMode: parsed.workspaceMode,
   };
 }
 
@@ -668,6 +798,9 @@ export interface ApplyImportSelection {
   selectedCanvasIds: string[];
   selectedThreadIds: string[];
   selectedArchiveIds: string[];
+  selectedVersionIds?: string[];
+  selectedReferenceIds?: string[];
+  selectedJournalIds?: string[];
   includePreview: boolean;
   includeSettings: boolean;
   conflictStrategy: ImportConflictStrategy;
@@ -774,7 +907,7 @@ export async function applyBackupImportPackage(
   }
 
   // 2b. Buddy Chat Folders & Tags (independent of External Archive)
-  if (pkg.chatFolders?.length) {
+  if (selection.selectedThreadIds.length > 0 && pkg.chatFolders?.length) {
     const existingIds = new Set(existing.chatFolders.map((f) => f.id));
     const merged = [
       ...existing.chatFolders,
@@ -782,7 +915,7 @@ export async function applyBackupImportPackage(
     ];
     await saveChatFolders(merged);
   }
-  if (pkg.chatTags?.length) {
+  if (selection.selectedThreadIds.length > 0 && pkg.chatTags?.length) {
     const existingIds = new Set(existing.chatTags.map((tg) => tg.id));
     const merged = [
       ...existing.chatTags,
@@ -816,7 +949,7 @@ export async function applyBackupImportPackage(
   }
 
   // 3b. Archive Projects, Folders, Tags
-  if (pkg.archiveProjects?.length) {
+  if (selection.selectedArchiveIds.length > 0 && pkg.archiveProjects?.length) {
     const existingIds = new Set(existing.archiveProjects.map((p) => p.id));
     const merged = [
       ...existing.archiveProjects,
@@ -824,7 +957,7 @@ export async function applyBackupImportPackage(
     ];
     await saveArchiveProjects(merged);
   }
-  if (pkg.archiveFolders?.length) {
+  if (selection.selectedArchiveIds.length > 0 && pkg.archiveFolders?.length) {
     const existingIds = new Set(existing.archiveFolders.map((f) => f.id));
     const merged = [
       ...existing.archiveFolders,
@@ -832,7 +965,7 @@ export async function applyBackupImportPackage(
     ];
     await saveArchiveFolders(merged);
   }
-  if (pkg.archiveTags?.length) {
+  if (selection.selectedArchiveIds.length > 0 && pkg.archiveTags?.length) {
     const existingIds = new Set(existing.archiveTags.map((tg) => tg.id));
     const merged = [
       ...existing.archiveTags,
@@ -885,6 +1018,91 @@ export async function applyBackupImportPackage(
     }
   }
 
+  // 4b. Creative Version Snapshots
+  if (pkg.creativeVersions?.length) {
+    const existingVersionMap = new Map(
+      existing.creativeVersions.map((v) => [v.id, v])
+    );
+    const allowedIds = selection.selectedVersionIds
+      ? new Set(selection.selectedVersionIds)
+      : null;
+    for (const version of pkg.creativeVersions) {
+      if (allowedIds && !allowedIds.has(version.id)) continue;
+      const prev = existingVersionMap.get(version.id);
+      if (!prev) {
+        await saveCreativeVersionSnapshot(version);
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace') {
+        await saveCreativeVersionSnapshot(version);
+        report.updated++;
+      } else {
+        report.skipped++;
+      }
+    }
+  }
+
+  // 4c. Source & Reference Tracker Records
+  if (pkg.sourceReferences?.length) {
+    const existingRefMap = new Map(
+      existing.sourceReferences.map((r) => [r.id, r])
+    );
+    const allowedIds = selection.selectedReferenceIds
+      ? new Set(selection.selectedReferenceIds)
+      : null;
+    for (const ref of pkg.sourceReferences) {
+      if (allowedIds && !allowedIds.has(ref.id)) continue;
+      const prev = existingRefMap.get(ref.id);
+      if (!prev) {
+        await saveSourceReference(ref);
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace') {
+        await saveSourceReference(ref);
+        report.updated++;
+      } else {
+        await saveSourceReference({
+          ...prev,
+          ...ref,
+          imageBlob: ref.imageBlob ?? prev.imageBlob,
+          notes: prev.notes || ref.notes,
+          updatedAt: Math.max(prev.updatedAt, ref.updatedAt),
+        });
+        report.updated++;
+      }
+    }
+  }
+
+  // 4d. Manual Creative Process Journal Entries
+  if (pkg.journalEntries?.length) {
+    const existingJournalMap = new Map(
+      existing.journalEntries.map((j) => [j.id, j])
+    );
+    const allowedIds = selection.selectedJournalIds
+      ? new Set(selection.selectedJournalIds)
+      : null;
+    for (const entry of pkg.journalEntries) {
+      if (allowedIds && !allowedIds.has(entry.id)) continue;
+      const prev = existingJournalMap.get(entry.id);
+      if (!prev) {
+        await saveJournalEntry(entry);
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace') {
+        await saveJournalEntry(entry);
+        report.updated++;
+      } else if (entry.updatedAt > prev.updatedAt) {
+        await saveJournalEntry(entry);
+        report.updated++;
+      } else {
+        report.skipped++;
+      }
+    }
+  }
+
   // 5. Settings
   if (selection.includeSettings) {
     if (pkg.aiConnections) {
@@ -900,6 +1118,9 @@ export async function applyBackupImportPackage(
     }
     if (pkg.appearance && selection.conflictStrategy === 'replace') {
       await saveAppearanceMode(pkg.appearance);
+    }
+    if (pkg.workspaceMode && selection.conflictStrategy === 'replace') {
+      await saveWorkspaceModePreference(pkg.workspaceMode);
     }
   }
 

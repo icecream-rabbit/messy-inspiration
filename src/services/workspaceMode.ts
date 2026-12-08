@@ -9,34 +9,23 @@ export interface WorkspaceModeEnvLike {
 }
 
 /**
- * Determines the deployment default workspace mode when no explicit user choice exists:
- * 1. Explicit `VITE_DEFAULT_WORKSPACE_MODE` build/env config ('ai' | 'anti_ai')
- * 2. Vite development / Google AI Studio testing (`DEV === true`) -> 'ai'
- * 3. Production build (`PROD === true`) -> 'anti_ai'
+ * Determines the default workspace mode when no explicit user choice exists:
+ * 1. Explicit `VITE_DEFAULT_WORKSPACE_MODE` build/env config ('ai' | 'anti_ai') if provided
+ * 2. Universal fallback -> 'anti_ai' (Anti-AI Mode is the default for all first-time users)
  */
 export function getDeploymentDefaultWorkspaceMode(
   envOverride?: WorkspaceModeEnvLike
 ): WorkspaceMode {
   const env: WorkspaceModeEnvLike =
     envOverride ??
-    ((import.meta as unknown as { env?: WorkspaceModeEnvLike }).env ?? {
-      DEV: true,
-      PROD: false,
-    });
+    ((import.meta as unknown as { env?: WorkspaceModeEnvLike }).env ?? {});
 
   const explicit = env.VITE_DEFAULT_WORKSPACE_MODE?.trim();
   if (explicit === 'ai' || explicit === 'anti_ai') {
     return explicit;
   }
 
-  if (env.DEV === true) {
-    return 'ai';
-  }
-  if (env.PROD === true) {
-    return 'anti_ai';
-  }
-
-  return 'ai';
+  return 'anti_ai';
 }
 
 export function parseStoredWorkspaceMode(raw: unknown): WorkspaceMode | null {

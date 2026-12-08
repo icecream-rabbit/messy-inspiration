@@ -418,6 +418,12 @@ export async function initializeWorkspaceStorage(
   const resolvedMode = resolveInitialWorkspaceMode({
     dbSavedMode: workspaceModeMeta?.value ?? null,
   });
+  if (
+    resolvedMode.hasExplicitUserPreference &&
+    (workspaceModeMeta?.value === 'ai' || workspaceModeMeta?.value === 'anti_ai')
+  ) {
+    writeCachedWorkspaceMode(workspaceModeMeta.value);
+  }
   setRuntimeWorkspaceMode(resolvedMode.mode);
 
   return {

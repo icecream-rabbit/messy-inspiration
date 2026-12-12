@@ -17,6 +17,8 @@ import {
   CreativePreviewData,
   CreativeVersionSnapshot,
   LegalNoticeState,
+  MessySpaceDoc,
+  PersonalTemplateDoc,
   PreviewMediaDisplayMode,
   SourceReferenceRecord,
   StorageHealthInfo,
@@ -39,11 +41,14 @@ import {
   createDemoChatThreads,
   createDemoCreativeCanvases,
   createDemoCreativePreview,
+  createDemoMessySpaces,
+  DEFAULT_SPACE_ID,
   localizeDemoArchiveRecords,
   localizeDemoCanvasItems,
   localizeDemoChatThreads,
   localizeDemoCreativeCanvases,
   localizeDemoCreativePreview,
+  localizeDemoMessySpaces,
 } from './demoData';
 import {
   resolveInitialWorkspaceMode,
@@ -60,15 +65,18 @@ export const DB_NAME = 'messy-inspiration-db';
  * Safe incremental schema version: preserves all existing stores and records.
  * v4 adds creativeCanvases and syncQueue stores.
  * v5 adds creativeVersions, sourceReferences, and journalEntries stores without altering existing data.
+ * v6 adds messySpaces and personalTemplates stores non-destructively.
  */
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 
 export const STORES = {
+  SPACES: 'messySpaces',
   CANVAS: 'canvasItems',
   CREATIVE_CANVASES: 'creativeCanvases',
   THREADS: 'chatThreads',
   ARCHIVE: 'archiveRecords',
   PREVIEW: 'creativePreview',
+  PERSONAL_TEMPLATES: 'personalTemplates',
   AI_SUMMARIES: 'aiSummaries',
   AI_CONNECTIONS: 'aiConnections',
   SYNC_QUEUE: 'syncQueue',
@@ -96,6 +104,9 @@ function openDatabase(): Promise<IDBDatabase> {
     request.onupgradeneeded = () => {
       const db = request.result;
       // Only create stores if they don't already exist — never delete or clear existing stores!
+      if (!db.objectStoreNames.contains(STORES.SPACES)) {
+        db.createObjectStore(STORES.SPACES, { keyPath: 'id' });
+      }
       if (!db.objectStoreNames.contains(STORES.CANVAS)) {
         db.createObjectStore(STORES.CANVAS, { keyPath: 'id' });
       }
@@ -110,6 +121,9 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.PREVIEW)) {
         db.createObjectStore(STORES.PREVIEW, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.PERSONAL_TEMPLATES)) {
+        db.createObjectStore(STORES.PERSONAL_TEMPLATES, { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains(STORES.AI_SUMMARIES)) {
         db.createObjectStore(STORES.AI_SUMMARIES, { keyPath: 'id' });
@@ -256,9 +270,69 @@ export const DEFAULT_VERSION_HISTORY_CONFIG: VersionHistoryConfig = {
   maxAutoSnapshots: 30,
 };
 
+const LS_ACTIVE_SPACE_KEY = 'messy_active_space_id';
+const LS_ACTIVE_CC_KEY = 'messy_active_creative_canvas_id';
+const LS_ACTIVE_PREVIEW_KEY = 'messy_active_preview_id';
+
+function readLocalActiveId(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function writeLocalActiveId(
+  workspace: 'messy_space' | 'creative_canvas' | 'preview',
+  id: string
+): void {
+  const key =
+    workspace === 'messy_space'
+      ? LS_ACTIVE_SPACE_KEY
+      : workspace === 'creative_canvas'
+        ? LS_ACTIVE_CC_KEY
+        : LS_ACTIVE_PREVIEW_KEY;
+  try {
+    if (id) {
+      localStorage.setItem(key, id);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function normalizeCreativePreview(preview: CreativePreviewData): CreativePreviewData {
+  return {
+    ...preview,
+    canonKind: preview.canonKind ?? (preview.id === 'preview_main' ? 'main_canon' : 'custom'),
+    customSections: Array.isArray(preview.customSections) ? preview.customSections : [],
+    fragments: (preview.fragments ?? []).map((f) => ({
+      ...f,
+      relationKind: f.relationKind ?? 'independent',
+    })),
+    establishedItems: (preview.establishedItems ?? []).map((it) => ({
+      ...it,
+      relationKind: it.relationKind ?? 'independent',
+    })),
+    undecidedItems: (preview.undecidedItems ?? []).map((it) => ({
+      ...it,
+      relationKind: it.relationKind ?? 'independent',
+    })),
+    openQuestions: (preview.openQuestions ?? []).map((it) => ({
+      ...it,
+      relationKind: it.relationKind ?? 'independent',
+    })),
+  };
+}
+
 export interface InitialWorkspaceData {
+  messySpaces: MessySpaceDoc[];
+  activeSpaceId: string;
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
+  activeCreativeCanvasId: string;
   chatThreads: ChatThread[];
   chatFolders: ChatFolder[];
   chatTags: ChatTag[];
@@ -266,7 +340,9 @@ export interface InitialWorkspaceData {
   archiveProjects: ArchiveProject[];
   archiveFolders: ArchiveFolder[];
   archiveTags: ArchiveTag[];
-  creativePreview: CreativePreviewData;
+  creativePreviews: CreativePreviewData[];
+  activePreviewId: string;
+  personalTemplates: PersonalTemplateDoc[];
   previewMediaMode: PreviewMediaDisplayMode;
   aiSummaries: AiSummaryRecord[];
   aiConnections: AiConnectionProfile[];
@@ -287,7 +363,10 @@ export async function initializeWorkspaceStorage(
   const [
     seededMeta,
     seededCreativeCanvasMeta,
+    migratedSpacesMeta,
+    seededPreviewMeta,
     languageMeta,
+    existingSpaces,
     existingCanvas,
     existingCreativeCanvases,
     existingThreads,
@@ -297,7 +376,10 @@ export async function initializeWorkspaceStorage(
   ] = await Promise.all([
     getByKey<{ key: string; value: boolean }>(STORES.META, 'seeded_v1'),
     getByKey<{ key: string; value: boolean }>(STORES.META, 'seeded_creative_canvas_v1'),
+    getByKey<{ key: string; value: boolean }>(STORES.META, 'migrated_spaces_v1'),
+    getByKey<{ key: string; value: boolean }>(STORES.META, 'seeded_preview_v1'),
     getByKey<{ key: string; value: AppLanguage }>(STORES.META, 'app_language'),
+    getAllFromStore<MessySpaceDoc>(STORES.SPACES),
     getAllFromStore<CanvasItem>(STORES.CANVAS),
     getAllFromStore<CreativeCanvasDoc>(STORES.CREATIVE_CANVASES),
     getAllFromStore<ChatThread>(STORES.THREADS),
@@ -309,6 +391,7 @@ export async function initializeWorkspaceStorage(
   const activeLanguage: AppLanguage = languageMeta?.value ?? fallbackLanguage;
 
   const hasAnyExistingData =
+    existingSpaces.length > 0 ||
     existingCanvas.length > 0 ||
     existingThreads.length > 0 ||
     existingArchive.length > 0 ||
@@ -316,20 +399,69 @@ export async function initializeWorkspaceStorage(
 
   if (!seededMeta?.value && !hasAnyExistingData) {
     await seedInitialDemoDataIfEmpty(activeLanguage);
-  } else if (!seededCreativeCanvasMeta?.value && existingCreativeCanvases.length === 0) {
-    const demoCreative = createDemoCreativeCanvases(activeLanguage);
-    await Promise.all([
-      ...demoCreative.map((cc) => putInStore(STORES.CREATIVE_CANVASES, cc)),
-      putInStore(STORES.META, { key: 'seeded_creative_canvas_v1', value: true }),
-    ]);
+  } else {
+    const migrationWrites: Promise<void>[] = [];
+
+    if (!seededCreativeCanvasMeta?.value && existingCreativeCanvases.length === 0) {
+      const demoCreative = createDemoCreativeCanvases(activeLanguage);
+      demoCreative.forEach((cc) => migrationWrites.push(putInStore(STORES.CREATIVE_CANVASES, cc)));
+      migrationWrites.push(
+        putInStore(STORES.META, { key: 'seeded_creative_canvas_v1', value: true })
+      );
+    } else if (!seededCreativeCanvasMeta?.value && existingCreativeCanvases.length > 0) {
+      migrationWrites.push(
+        putInStore(STORES.META, { key: 'seeded_creative_canvas_v1', value: true })
+      );
+    }
+
+    if (!migratedSpacesMeta?.value && existingSpaces.length === 0) {
+      const defaultSpaces = createDemoMessySpaces(activeLanguage);
+      const targetSpaceId = defaultSpaces[0]?.id ?? DEFAULT_SPACE_ID;
+      defaultSpaces.forEach((sp) => migrationWrites.push(putInStore(STORES.SPACES, sp)));
+      existingCanvas.forEach((item) => {
+        if (!item.spaceId) {
+          migrationWrites.push(putInStore(STORES.CANVAS, { ...item, spaceId: targetSpaceId }));
+        }
+      });
+      migrationWrites.push(
+        putInStore(STORES.META, { key: 'migrated_spaces_v1', value: true })
+      );
+    } else if (!migratedSpacesMeta?.value && existingSpaces.length > 0) {
+      const fallbackSpaceId = existingSpaces[0].id;
+      existingCanvas.forEach((item) => {
+        if (!item.spaceId) {
+          migrationWrites.push(putInStore(STORES.CANVAS, { ...item, spaceId: fallbackSpaceId }));
+        }
+      });
+      migrationWrites.push(
+        putInStore(STORES.META, { key: 'migrated_spaces_v1', value: true })
+      );
+    }
+
+    if (!seededPreviewMeta?.value && existingPreviews.length === 0) {
+      migrationWrites.push(putInStore(STORES.PREVIEW, createDemoCreativePreview(activeLanguage)));
+      migrationWrites.push(
+        putInStore(STORES.META, { key: 'seeded_preview_v1', value: true })
+      );
+    } else if (!seededPreviewMeta?.value && existingPreviews.length > 0) {
+      migrationWrites.push(
+        putInStore(STORES.META, { key: 'seeded_preview_v1', value: true })
+      );
+    }
+
+    if (migrationWrites.length > 0) {
+      await Promise.all(migrationWrites);
+    }
   }
 
   const [
-    canvasItems,
+    messySpacesRaw,
+    canvasItemsRaw,
     creativeCanvases,
     chatThreads,
     archiveRecords,
     previewList,
+    personalTemplates,
     aiSummaries,
     aiConnections,
     creativeVersions,
@@ -347,11 +479,13 @@ export async function initializeWorkspaceStorage(
     previewMediaModeMeta,
     legalNoticeMeta,
   ] = await Promise.all([
+    getAllFromStore<MessySpaceDoc>(STORES.SPACES),
     getAllFromStore<CanvasItem>(STORES.CANVAS),
     getAllFromStore<CreativeCanvasDoc>(STORES.CREATIVE_CANVASES),
     getAllFromStore<ChatThread>(STORES.THREADS),
     getAllFromStore<ArchiveRecord>(STORES.ARCHIVE),
     getAllFromStore<CreativePreviewData>(STORES.PREVIEW),
+    getAllFromStore<PersonalTemplateDoc>(STORES.PERSONAL_TEMPLATES),
     getAllFromStore<AiSummaryRecord>(STORES.AI_SUMMARIES),
     getAllFromStore<AiConnectionProfile>(STORES.AI_CONNECTIONS),
     getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
@@ -403,7 +537,25 @@ export async function initializeWorkspaceStorage(
     ),
   ]);
 
-  const rawPreview = previewList[0] ?? createDemoCreativePreview(activeLanguage);
+  const messySpaces = localizeDemoMessySpaces(messySpacesRaw, activeLanguage).sort(
+    (a, b) => a.createdAt - b.createdAt
+  );
+  const defaultSpaceFallbackId = messySpaces[0]?.id ?? '';
+  const canvasItems = localizeDemoCanvasItems(canvasItemsRaw, activeLanguage)
+    .map((it) =>
+      !it.spaceId && defaultSpaceFallbackId ? { ...it, spaceId: defaultSpaceFallbackId } : it
+    )
+    .sort((a, b) => a.zIndex - b.zIndex);
+
+  const sortedCanvases = localizeDemoCreativeCanvases(
+    creativeCanvases,
+    activeLanguage
+  ).sort((a, b) => b.updatedAt - a.updatedAt);
+
+  const sortedPreviews = previewList
+    .map((p) => normalizeCreativePreview(localizeDemoCreativePreview(p, activeLanguage)))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+
   const rawConnections =
     aiConnections.length > 0 ? aiConnections : existingConnections;
 
@@ -426,14 +578,27 @@ export async function initializeWorkspaceStorage(
   }
   setRuntimeWorkspaceMode(resolvedMode.mode);
 
+  const savedSpaceId = readLocalActiveId(LS_ACTIVE_SPACE_KEY);
+  const activeSpaceId = messySpaces.some((s) => s.id === savedSpaceId)
+    ? savedSpaceId
+    : messySpaces[0]?.id ?? '';
+
+  const savedCcId = readLocalActiveId(LS_ACTIVE_CC_KEY);
+  const activeCreativeCanvasId = sortedCanvases.some((c) => c.id === savedCcId)
+    ? savedCcId
+    : sortedCanvases[0]?.id ?? '';
+
+  const savedPreviewId = readLocalActiveId(LS_ACTIVE_PREVIEW_KEY);
+  const activePreviewId = sortedPreviews.some((p) => p.id === savedPreviewId)
+    ? savedPreviewId
+    : sortedPreviews[0]?.id ?? '';
+
   return {
-    canvasItems: localizeDemoCanvasItems(canvasItems, activeLanguage).sort(
-      (a, b) => a.zIndex - b.zIndex
-    ),
-    creativeCanvases: localizeDemoCreativeCanvases(
-      creativeCanvases,
-      activeLanguage
-    ).sort((a, b) => b.updatedAt - a.updatedAt),
+    messySpaces,
+    activeSpaceId,
+    canvasItems,
+    creativeCanvases: sortedCanvases,
+    activeCreativeCanvasId,
     chatThreads: localizeDemoChatThreads(
       chatThreads.map(normalizeChatThread),
       activeLanguage
@@ -447,7 +612,9 @@ export async function initializeWorkspaceStorage(
     archiveProjects: Array.isArray(projectsMeta?.value) ? projectsMeta.value : [],
     archiveFolders: Array.isArray(foldersMeta?.value) ? foldersMeta.value : [],
     archiveTags: Array.isArray(tagsMeta?.value) ? tagsMeta.value : [],
-    creativePreview: localizeDemoCreativePreview(rawPreview, activeLanguage),
+    creativePreviews: sortedPreviews,
+    activePreviewId,
+    personalTemplates: personalTemplates.sort((a, b) => b.updatedAt - a.updatedAt),
     previewMediaMode: previewMediaModeMeta?.value ?? cachedPreviewMode,
     aiSummaries: aiSummaries.sort((a, b) => b.updatedAt - a.updatedAt),
     aiConnections: localizeDemoConnectionProfiles(rawConnections, activeLanguage),
@@ -474,23 +641,26 @@ export async function initializeWorkspaceStorage(
  */
 export async function syncDemoRecordsForLanguage(params: {
   language: AppLanguage;
+  messySpaces: MessySpaceDoc[];
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
-  creativePreview: CreativePreviewData | null;
+  creativePreviews: CreativePreviewData[];
   aiConnections: AiConnectionProfile[];
   aiFeatureRouting: AiFeatureRouting[];
 }): Promise<{
+  messySpaces: MessySpaceDoc[];
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
-  creativePreview: CreativePreviewData | null;
+  creativePreviews: CreativePreviewData[];
   aiConnections: AiConnectionProfile[];
   aiFeatureRouting: AiFeatureRouting[];
 }> {
   const { language } = params;
+  const nextSpaces = localizeDemoMessySpaces(params.messySpaces, language);
   const nextCanvas = localizeDemoCanvasItems(params.canvasItems, language);
   const nextCreativeCanvases = localizeDemoCreativeCanvases(
     params.creativeCanvases,
@@ -498,9 +668,9 @@ export async function syncDemoRecordsForLanguage(params: {
   );
   const nextThreads = localizeDemoChatThreads(params.chatThreads, language);
   const nextArchive = localizeDemoArchiveRecords(params.archiveRecords, language);
-  const nextPreview = params.creativePreview
-    ? localizeDemoCreativePreview(params.creativePreview, language)
-    : null;
+  const nextPreviews = params.creativePreviews.map((p) =>
+    p.id === 'preview_main' ? localizeDemoCreativePreview(p, language) : p
+  );
   const nextConnections = localizeDemoConnectionProfiles(
     params.aiConnections,
     language
@@ -511,6 +681,11 @@ export async function syncDemoRecordsForLanguage(params: {
   );
 
   const writes: Promise<void>[] = [];
+  nextSpaces.forEach((sp, idx) => {
+    if (sp !== params.messySpaces[idx] && sp.origin === 'demo') {
+      writes.push(putInStore(STORES.SPACES, sp));
+    }
+  });
   nextCanvas.forEach((item, idx) => {
     if (item !== params.canvasItems[idx] && item.origin === 'demo') {
       writes.push(putInStore(STORES.CANVAS, item));
@@ -531,9 +706,11 @@ export async function syncDemoRecordsForLanguage(params: {
       writes.push(putInStore(STORES.ARCHIVE, rec));
     }
   });
-  if (nextPreview && nextPreview !== params.creativePreview) {
-    writes.push(putInStore(STORES.PREVIEW, nextPreview));
-  }
+  nextPreviews.forEach((pv, idx) => {
+    if (pv !== params.creativePreviews[idx] && pv.origin === 'demo') {
+      writes.push(putInStore(STORES.PREVIEW, pv));
+    }
+  });
   nextConnections.forEach((conn, idx) => {
     if (conn !== params.aiConnections[idx] && conn.origin === 'demo') {
       writes.push(putInStore(STORES.AI_CONNECTIONS, conn));
@@ -546,11 +723,12 @@ export async function syncDemoRecordsForLanguage(params: {
   await Promise.all(writes);
 
   return {
+    messySpaces: nextSpaces,
     canvasItems: nextCanvas,
     creativeCanvases: nextCreativeCanvases,
     chatThreads: nextThreads,
     archiveRecords: nextArchive,
-    creativePreview: nextPreview,
+    creativePreviews: nextPreviews,
     aiConnections: nextConnections,
     aiFeatureRouting: nextRouting,
   };
@@ -559,6 +737,7 @@ export async function syncDemoRecordsForLanguage(params: {
 async function seedInitialDemoDataIfEmpty(
   language: AppLanguage = 'zh-TW'
 ): Promise<void> {
+  const demoSpaces = createDemoMessySpaces(language);
   const demoCanvas = createDemoCanvasItems(language);
   const demoCreativeCanvases = createDemoCreativeCanvases(language);
   const demoThreads = createDemoChatThreads(language);
@@ -568,6 +747,7 @@ async function seedInitialDemoDataIfEmpty(
   const defaultRouting = getDefaultAiFeatureRouting(language);
 
   await Promise.all([
+    ...demoSpaces.map((sp) => putInStore(STORES.SPACES, sp)),
     ...demoCanvas.map((item) => putInStore(STORES.CANVAS, item)),
     ...demoCreativeCanvases.map((cc) => putInStore(STORES.CREATIVE_CANVASES, cc)),
     ...demoThreads.map((thread) => putInStore(STORES.THREADS, thread)),
@@ -580,6 +760,8 @@ async function seedInitialDemoDataIfEmpty(
     }),
     putInStore(STORES.META, { key: 'seeded_v1', value: true }),
     putInStore(STORES.META, { key: 'seeded_creative_canvas_v1', value: true }),
+    putInStore(STORES.META, { key: 'migrated_spaces_v1', value: true }),
+    putInStore(STORES.META, { key: 'seeded_preview_v1', value: true }),
   ]);
 }
 
@@ -598,6 +780,7 @@ export async function resetToDemoDataExplicit(
   const activeLanguage: AppLanguage = language ?? languageMeta?.value ?? 'zh-TW';
 
   await Promise.all([
+    clearStore(STORES.SPACES),
     clearStore(STORES.CANVAS),
     clearStore(STORES.CREATIVE_CANVASES),
     clearStore(STORES.THREADS),
@@ -615,7 +798,352 @@ export async function resetToDemoDataExplicit(
     putInStore(STORES.META, { key: 'chat_folders', value: [] }),
     putInStore(STORES.META, { key: 'chat_tags', value: [] }),
   ]);
+  writeLocalActiveId('messy_space', DEFAULT_SPACE_ID);
+  writeLocalActiveId('creative_canvas', 'cc_demo_harbor');
+  writeLocalActiveId('preview', 'preview_main');
   await seedInitialDemoDataIfEmpty(activeLanguage);
+}
+
+export type ClearFeatureTarget =
+  | 'messy_space'
+  | 'creative_canvas'
+  | 'creative_preview'
+  | 'personal_templates'
+  | 'versions'
+  | 'references'
+  | 'journal'
+  | 'chat'
+  | 'archive';
+
+export interface ClearFeatureRequest {
+  feature: ClearFeatureTarget;
+  itemId?: string;
+}
+
+export interface ClearDataReport {
+  mode: 'feature' | 'all';
+  feature?: ClearFeatureTarget;
+  itemId?: string;
+  deletedCounts: Record<string, number>;
+  totalDeleted: number;
+}
+
+function notifySyncQueueChangedSafe(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('messy-sync-queue-updated'));
+  }
+}
+
+async function pruneSyncQueueByPredicate(
+  predicate: (entry: SyncQueueEntry) => boolean
+): Promise<number> {
+  const entries = await getAllFromStore<SyncQueueEntry>(STORES.SYNC_QUEUE);
+  const toDelete = entries.filter(predicate);
+  if (toDelete.length === 0) return 0;
+  await Promise.all(toDelete.map((entry) => deleteFromStore(STORES.SYNC_QUEUE, entry.id)));
+  notifySyncQueueChangedSafe();
+  return toDelete.length;
+}
+
+/**
+ * Clears user-created records for a single selected feature (or a single item
+ * within Messy Space, Creative Canvas, Creative Preview, or Personal Templates)
+ * without touching other workspaces, app settings, built-in presets, or PWA caches.
+ */
+export async function clearFeatureDataExplicit(
+  request: ClearFeatureRequest
+): Promise<ClearDataReport> {
+  const { feature, itemId } = request;
+  const deletedCounts: Record<string, number> = {};
+
+  switch (feature) {
+    case 'messy_space': {
+      const [spaces, items] = await Promise.all([
+        getAllFromStore<MessySpaceDoc>(STORES.SPACES),
+        getAllFromStore<CanvasItem>(STORES.CANVAS),
+      ]);
+      if (itemId) {
+        const sortedSpaces = [...spaces].sort((a, b) => a.createdAt - b.createdAt);
+        const fallbackSpaceId = sortedSpaces[0]?.id ?? '';
+        const targetSpace = spaces.find((s) => s.id === itemId);
+        const matchingItems = items.filter(
+          (it) => (it.spaceId ?? fallbackSpaceId) === itemId
+        );
+        const matchingItemIds = new Set(matchingItems.map((it) => it.id));
+
+        const ops: Promise<void>[] = [];
+        if (targetSpace) {
+          ops.push(deleteFromStore(STORES.SPACES, itemId));
+          deletedCounts.messySpaces = 1;
+        } else {
+          deletedCounts.messySpaces = 0;
+        }
+        matchingItems.forEach((it) => ops.push(deleteFromStore(STORES.CANVAS, it.id)));
+        deletedCounts.canvasItems = matchingItems.length;
+
+        await Promise.all(ops);
+        await pruneSyncQueueByPredicate(
+          (e) =>
+            (e.entityType === 'messy_space' && e.entityId === itemId) ||
+            (e.entityType === 'canvas_item' && matchingItemIds.has(e.entityId))
+        );
+
+        const remainingSpaces = sortedSpaces.filter((s) => s.id !== itemId);
+        if (readLocalActiveId(LS_ACTIVE_SPACE_KEY) === itemId) {
+          writeLocalActiveId('messy_space', remainingSpaces[0]?.id ?? '');
+        }
+      } else {
+        await Promise.all([clearStore(STORES.SPACES), clearStore(STORES.CANVAS)]);
+        deletedCounts.messySpaces = spaces.length;
+        deletedCounts.canvasItems = items.length;
+        await pruneSyncQueueByPredicate(
+          (e) => e.entityType === 'messy_space' || e.entityType === 'canvas_item'
+        );
+        writeLocalActiveId('messy_space', '');
+      }
+      break;
+    }
+
+    case 'creative_canvas': {
+      const canvases = await getAllFromStore<CreativeCanvasDoc>(
+        STORES.CREATIVE_CANVASES
+      );
+      if (itemId) {
+        const exists = canvases.some((c) => c.id === itemId);
+        if (exists) {
+          await deleteFromStore(STORES.CREATIVE_CANVASES, itemId);
+        }
+        deletedCounts.creativeCanvases = exists ? 1 : 0;
+        await pruneSyncQueueByPredicate(
+          (e) => e.entityType === 'creative_canvas' && e.entityId === itemId
+        );
+        if (readLocalActiveId(LS_ACTIVE_CC_KEY) === itemId) {
+          const remaining = canvases
+            .filter((c) => c.id !== itemId)
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+          writeLocalActiveId('creative_canvas', remaining[0]?.id ?? '');
+        }
+      } else {
+        await clearStore(STORES.CREATIVE_CANVASES);
+        deletedCounts.creativeCanvases = canvases.length;
+        await pruneSyncQueueByPredicate(
+          (e) => e.entityType === 'creative_canvas'
+        );
+        writeLocalActiveId('creative_canvas', '');
+      }
+      break;
+    }
+
+    case 'creative_preview': {
+      const [previews, summaries] = await Promise.all([
+        getAllFromStore<CreativePreviewData>(STORES.PREVIEW),
+        getAllFromStore<AiSummaryRecord>(STORES.AI_SUMMARIES),
+      ]);
+      if (itemId) {
+        const exists = previews.some((p) => p.id === itemId);
+        if (exists) {
+          await deleteFromStore(STORES.PREVIEW, itemId);
+        }
+        deletedCounts.creativePreviews = exists ? 1 : 0;
+        await pruneSyncQueueByPredicate(
+          (e) => e.entityType === 'creative_preview' && e.entityId === itemId
+        );
+        if (readLocalActiveId(LS_ACTIVE_PREVIEW_KEY) === itemId) {
+          const remaining = previews
+            .filter((p) => p.id !== itemId)
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+          writeLocalActiveId('preview', remaining[0]?.id ?? '');
+        }
+      } else {
+        await Promise.all([
+          clearStore(STORES.PREVIEW),
+          clearStore(STORES.AI_SUMMARIES),
+        ]);
+        deletedCounts.creativePreviews = previews.length;
+        deletedCounts.aiSummaries = summaries.length;
+        await pruneSyncQueueByPredicate(
+          (e) =>
+            e.entityType === 'creative_preview' || e.entityType === 'ai_summary'
+        );
+        writeLocalActiveId('preview', '');
+      }
+      break;
+    }
+
+    case 'personal_templates': {
+      const templates = await getAllFromStore<PersonalTemplateDoc>(
+        STORES.PERSONAL_TEMPLATES
+      );
+      if (itemId) {
+        const exists = templates.some((t) => t.id === itemId);
+        if (exists) {
+          await deleteFromStore(STORES.PERSONAL_TEMPLATES, itemId);
+        }
+        deletedCounts.personalTemplates = exists ? 1 : 0;
+      } else {
+        await clearStore(STORES.PERSONAL_TEMPLATES);
+        deletedCounts.personalTemplates = templates.length;
+      }
+      break;
+    }
+
+    case 'versions': {
+      const versions = await getAllFromStore<CreativeVersionSnapshot>(
+        STORES.CREATIVE_VERSIONS
+      );
+      await clearStore(STORES.CREATIVE_VERSIONS);
+      deletedCounts.creativeVersions = versions.length;
+      await pruneSyncQueueByPredicate((e) => e.entityType === 'creative_version');
+      break;
+    }
+
+    case 'references': {
+      const refs = await getAllFromStore<SourceReferenceRecord>(
+        STORES.SOURCE_REFERENCES
+      );
+      await clearStore(STORES.SOURCE_REFERENCES);
+      deletedCounts.sourceReferences = refs.length;
+      await pruneSyncQueueByPredicate((e) => e.entityType === 'source_reference');
+      break;
+    }
+
+    case 'journal': {
+      const entries = await getAllFromStore<CreativeJournalEntry>(
+        STORES.JOURNAL_ENTRIES
+      );
+      await clearStore(STORES.JOURNAL_ENTRIES);
+      deletedCounts.journalEntries = entries.length;
+      await pruneSyncQueueByPredicate((e) => e.entityType === 'journal_entry');
+      break;
+    }
+
+    case 'chat': {
+      const threads = await getAllFromStore<ChatThread>(STORES.THREADS);
+      await Promise.all([
+        clearStore(STORES.THREADS),
+        putInStore(STORES.META, { key: 'chat_folders', value: [] }),
+        putInStore(STORES.META, { key: 'chat_tags', value: [] }),
+      ]);
+      deletedCounts.chatThreads = threads.length;
+      await pruneSyncQueueByPredicate((e) => e.entityType === 'chat_thread');
+      break;
+    }
+
+    case 'archive': {
+      const records = await getAllFromStore<ArchiveRecord>(STORES.ARCHIVE);
+      await Promise.all([
+        clearStore(STORES.ARCHIVE),
+        putInStore(STORES.META, { key: 'archive_projects', value: [] }),
+        putInStore(STORES.META, { key: 'archive_folders', value: [] }),
+        putInStore(STORES.META, { key: 'archive_tags', value: [] }),
+      ]);
+      deletedCounts.archiveRecords = records.length;
+      await pruneSyncQueueByPredicate((e) => e.entityType === 'archive_record');
+      break;
+    }
+  }
+
+  const totalDeleted = Object.values(deletedCounts).reduce(
+    (sum, n) => sum + n,
+    0
+  );
+  return {
+    mode: 'feature',
+    feature,
+    itemId,
+    deletedCounts,
+    totalDeleted,
+  };
+}
+
+/**
+ * Clears all personal user-created data across all Messy Inspiration workspaces
+ * while preserving application settings (theme, language, workspace mode, notices),
+ * AI connection setup, seeding flags (so demo data does not silently return),
+ * built-in templates/presets, and Service Worker offline caches.
+ */
+export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
+  const [
+    spaces,
+    canvasItems,
+    creativeCanvases,
+    previews,
+    personalTemplates,
+    threads,
+    archiveRecords,
+    aiSummaries,
+    creativeVersions,
+    sourceReferences,
+    journalEntries,
+  ] = await Promise.all([
+    getAllFromStore<MessySpaceDoc>(STORES.SPACES),
+    getAllFromStore<CanvasItem>(STORES.CANVAS),
+    getAllFromStore<CreativeCanvasDoc>(STORES.CREATIVE_CANVASES),
+    getAllFromStore<CreativePreviewData>(STORES.PREVIEW),
+    getAllFromStore<PersonalTemplateDoc>(STORES.PERSONAL_TEMPLATES),
+    getAllFromStore<ChatThread>(STORES.THREADS),
+    getAllFromStore<ArchiveRecord>(STORES.ARCHIVE),
+    getAllFromStore<AiSummaryRecord>(STORES.AI_SUMMARIES),
+    getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
+    getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
+    getAllFromStore<CreativeJournalEntry>(STORES.JOURNAL_ENTRIES),
+  ]);
+
+  await Promise.all([
+    clearStore(STORES.SPACES),
+    clearStore(STORES.CANVAS),
+    clearStore(STORES.CREATIVE_CANVASES),
+    clearStore(STORES.PREVIEW),
+    clearStore(STORES.PERSONAL_TEMPLATES),
+    clearStore(STORES.THREADS),
+    clearStore(STORES.ARCHIVE),
+    clearStore(STORES.AI_SUMMARIES),
+    clearStore(STORES.CREATIVE_VERSIONS),
+    clearStore(STORES.SOURCE_REFERENCES),
+    clearStore(STORES.JOURNAL_ENTRIES),
+    clearStore(STORES.SYNC_QUEUE),
+    putInStore(STORES.META, { key: 'archive_projects', value: [] }),
+    putInStore(STORES.META, { key: 'archive_folders', value: [] }),
+    putInStore(STORES.META, { key: 'archive_tags', value: [] }),
+    putInStore(STORES.META, { key: 'chat_folders', value: [] }),
+    putInStore(STORES.META, { key: 'chat_tags', value: [] }),
+    putInStore(STORES.META, { key: 'sync_conflicts', value: [] }),
+    // Keep seeded/migrated flags true so cleared workspaces stay empty until user creates content or explicitly resets to sample data
+    putInStore(STORES.META, { key: 'seeded_v1', value: true }),
+    putInStore(STORES.META, { key: 'seeded_creative_canvas_v1', value: true }),
+    putInStore(STORES.META, { key: 'migrated_spaces_v1', value: true }),
+    putInStore(STORES.META, { key: 'seeded_preview_v1', value: true }),
+  ]);
+
+  writeLocalActiveId('messy_space', '');
+  writeLocalActiveId('creative_canvas', '');
+  writeLocalActiveId('preview', '');
+  notifySyncQueueChangedSafe();
+
+  const deletedCounts: Record<string, number> = {
+    messySpaces: spaces.length,
+    canvasItems: canvasItems.length,
+    creativeCanvases: creativeCanvases.length,
+    creativePreviews: previews.length,
+    personalTemplates: personalTemplates.length,
+    chatThreads: threads.length,
+    archiveRecords: archiveRecords.length,
+    aiSummaries: aiSummaries.length,
+    creativeVersions: creativeVersions.length,
+    sourceReferences: sourceReferences.length,
+    journalEntries: journalEntries.length,
+  };
+
+  const totalDeleted = Object.values(deletedCounts).reduce(
+    (sum, n) => sum + n,
+    0
+  );
+
+  return {
+    mode: 'all',
+    deletedCounts,
+    totalDeleted,
+  };
 }
 
 // Persistent Sync Outbox Queue Helpers
@@ -742,6 +1270,27 @@ export interface SaveOptions {
   skipQueue?: boolean;
 }
 
+// Messy Space CRUD
+export async function saveMessySpace(
+  space: MessySpaceDoc,
+  options?: SaveOptions
+): Promise<void> {
+  await putInStore(STORES.SPACES, space);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('messy_space', space.id, 'upsert', space.updatedAt);
+  }
+}
+
+export async function deleteMessySpace(
+  id: string,
+  options?: SaveOptions
+): Promise<void> {
+  await deleteFromStore(STORES.SPACES, id);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('messy_space', id, 'delete');
+  }
+}
+
 // Canvas Item CRUD
 export async function saveCanvasItem(
   item: CanvasItem,
@@ -835,6 +1384,30 @@ export async function saveCreativePreview(
   if (!options?.skipQueue) {
     await enqueueSyncMutation('creative_preview', preview.id, 'upsert', preview.updatedAt);
   }
+}
+
+export async function deleteCreativePreview(
+  id: string,
+  options?: SaveOptions
+): Promise<void> {
+  await deleteFromStore(STORES.PREVIEW, id);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('creative_preview', id, 'delete');
+  }
+}
+
+// Private Local Personal Templates CRUD (strictly local by default; never auto-uploaded)
+export async function savePersonalTemplate(
+  template: PersonalTemplateDoc
+): Promise<void> {
+  await putInStore(STORES.PERSONAL_TEMPLATES, {
+    ...template,
+    isPrivateLocal: true,
+  });
+}
+
+export async function deletePersonalTemplate(id: string): Promise<void> {
+  await deleteFromStore(STORES.PERSONAL_TEMPLATES, id);
 }
 
 // Creative Preview Mode 2 (AI Summary) CRUD — strictly separate from Mode 1 and original sources

@@ -31,9 +31,12 @@ import {
   ChatThread,
   CreativeCanvasDoc,
   CreativeJournalEntry,
+  CreativePreviewData,
   CreativeVersionSnapshot,
   LegalNoticeDocId,
   LegalNoticeState,
+  MessySpaceDoc,
+  PersonalTemplateDoc,
   SettingsSection,
   SourceReferenceRecord,
   StorageHealthInfo,
@@ -66,8 +69,12 @@ interface SettingsViewProps {
   archiveRecords: ArchiveRecord[];
   onUpdateArchiveRecord: (record: ArchiveRecord) => void;
   onBulkUpdateArchiveRecords: (records: ArchiveRecord[]) => void;
+  messySpaces: MessySpaceDoc[];
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
+  creativePreviews: CreativePreviewData[];
+  aiSummariesCount?: number;
+  personalTemplates: PersonalTemplateDoc[];
   chatThreads: ChatThread[];
   creativeVersions: CreativeVersionSnapshot[];
   sourceReferences: SourceReferenceRecord[];
@@ -103,8 +110,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   archiveRecords,
   onUpdateArchiveRecord,
   onBulkUpdateArchiveRecords,
+  messySpaces,
   canvasItems,
   creativeCanvases,
+  creativePreviews,
+  aiSummariesCount = 0,
+  personalTemplates,
   chatThreads,
   creativeVersions,
   sourceReferences,
@@ -1016,8 +1027,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {activeSection === 'data' && (
             <DataManagementSection
               workspaceMode={workspaceMode}
+              messySpaces={messySpaces}
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
+              creativePreviews={creativePreviews}
+              aiSummariesCount={aiSummariesCount}
+              personalTemplates={personalTemplates}
               chatThreads={chatThreads}
               archiveRecords={archiveRecords}
               creativeVersions={creativeVersions}

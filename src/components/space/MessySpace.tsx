@@ -1,10 +1,13 @@
 import React, { useRef, useState } from 'react';
 import {
+  Check,
   FileText,
+  FolderOpen,
   Image as ImageIcon,
   Link2,
   MessageSquarePlus,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   StickyNote,
@@ -13,11 +16,17 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
-import { CanvasItem, CanvasItemType } from '../../types/models';
+import { CanvasItem, CanvasItemType, MessySpaceDoc } from '../../types/models';
 import { normalizeUrl } from '../../utils/formatters';
 import { CanvasItemCard } from './CanvasItemCard';
 
 interface MessySpaceProps {
+  spaces: MessySpaceDoc[];
+  activeSpaceId: string;
+  onSelectSpace: (spaceId: string) => void;
+  onCreateSpace: (title: string) => void;
+  onRenameSpace: (spaceId: string, title: string) => void;
+  onDeleteSpace: (spaceId: string) => void;
   items: CanvasItem[];
   highlightedItemId: string | null;
   onCreateItem: (item: CanvasItem) => void;
@@ -34,6 +43,12 @@ interface MarqueeBox {
 }
 
 export const MessySpace: React.FC<MessySpaceProps> = ({
+  spaces,
+  activeSpaceId,
+  onSelectSpace,
+  onCreateSpace,
+  onRenameSpace,
+  onDeleteSpace,
   items,
   highlightedItemId,
   onCreateItem,
@@ -44,6 +59,9 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
   const { t } = useI18n();
   const s = t.space;
 
+  const activeSpace = spaces.find((sp) => sp.id === activeSpaceId) ?? spaces[0] ?? null;
+  const effectiveSpaceId = activeSpace?.id ?? '';
+
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [zoom, setZoom] = useState<number>(1);
   const [isDragOverFiles, setIsDragOverFiles] = useState(false);
@@ -51,6 +69,12 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
   const [urlInput, setUrlInput] = useState('');
   const [urlTitle, setUrlTitle] = useState('');
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
+
+  const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
+  const [newSpaceTitle, setNewSpaceTitle] = useState('');
+  const [renamingSpace, setRenamingSpace] = useState(false);
+  const [renameSpaceDraft, setRenameSpaceDraft] = useState('');
+  const [confirmDeleteSpace, setConfirmDeleteSpace] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -74,11 +98,31 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
     };
   };
 
+  const handleSubmitNewSpace = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleaned = newSpaceTitle.trim() || s.spaceUntitledFallback;
+    onCreateSpace(cleaned);
+    setNewSpaceTitle('');
+    setCreateSpaceOpen(false);
+    setSelectedIds([]);
+  };
+
+  const handleCommitRenameSpace = () => {
+    if (!activeSpace) return;
+    const cleaned = renameSpaceDraft.trim();
+    if (cleaned) {
+      onRenameSpace(activeSpace.id, cleaned);
+    }
+    setRenamingSpace(false);
+  };
+
   const handleAddNote = (type: 'note' | 'long_note') => {
+    if (!effectiveSpaceId) return;
     const pos = getViewportDropCoordinates(items.length % 5);
     const now = Date.now();
     const newItem: CanvasItem = {
       id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      spaceId: effectiveSpaceId,
       type,
       title: type === 'long_note' ? s.newLongNoteTitle : s.newNoteTitle,
       content: '',
@@ -101,7 +145,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
     forcedType?: 'image' | 'document',
     dropPos?: { x: number; y: number }
   ) => {
-    if (!fileList || fileList.length === 0) return;
+    if (!effectiveSpaceId || !fileList || fileList.length === 0) return;
 
     const files = Array.from(fileList);
     for (let i = 0; i < files.length; i++) {
@@ -130,6 +174,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
       const now = Date.now() + i;
       const newItem: CanvasItem = {
         id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        spaceId: effectiveSpaceId,
         type: isImage ? 'image' : 'document',
         title: file.name,
         content: isImage ? '' : s.docSavedDefault,
@@ -155,12 +200,14 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
 
   const handleSubmitUrl = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!effectiveSpaceId) return;
     const cleaned = normalizeUrl(urlInput);
     if (!cleaned) return;
     const pos = getViewportDropCoordinates(items.length % 4);
     const now = Date.now();
     const newItem: CanvasItem = {
       id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      spaceId: effectiveSpaceId,
       type: 'url',
       title: urlTitle.trim() || cleaned.replace(/^https?:\/\//, '').split('/')[0],
       content: '',
@@ -201,7 +248,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
-    // Allow single-finger touch panning on canvas background; use marquee with mouse or non-touch
+    if (!effectiveSpaceId) return;
     if (e.pointerType === 'touch') {
       const target = e.target as HTMLElement;
       if (!target.closest('[data-canvas-item="true"]')) {
@@ -267,6 +314,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
   const handleDropOnCanvas = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOverFiles(false);
+    if (!effectiveSpaceId) return;
 
     const vp = viewportRef.current;
     let dropPos: { x: number; y: number } | undefined;
@@ -289,6 +337,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
       const isLink = /^https?:\/\//i.test(droppedText.trim());
       const newItem: CanvasItem = {
         id: `canvas_${now}`,
+        spaceId: effectiveSpaceId,
         type: isLink ? 'url' : 'note',
         title: isLink ? s.droppedUrlTitle : s.droppedTextTitle,
         content: isLink ? '' : droppedText.trim(),
@@ -309,6 +358,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
   const selectedItems = items.filter((i) => selectedIds.includes(i.id));
 
   const triggerCreateType = (type: CanvasItemType) => {
+    if (!effectiveSpaceId) return;
     if (type === 'note' || type === 'long_note') handleAddNote(type);
     if (type === 'image') imageInputRef.current?.click();
     if (type === 'document') docInputRef.current?.click();
@@ -340,54 +390,169 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
         }}
       />
 
-      {/* Top Workspace Action Bar */}
+      {/* Top Workspace Action Bar + Multi-Space Selector */}
       <header className="flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <h2 className="text-[15px] font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] whitespace-nowrap">
             {s.title}
           </h2>
-          <span className="text-xs text-[#75726B] dark:text-[#9D9A93] hidden sm:inline truncate">
-            {s.subtitle}
-          </span>
+
+          {/* Space Dropdown & Inline Controls */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {renamingSpace && activeSpace ? (
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={renameSpaceDraft}
+                  onChange={(e) => setRenameSpaceDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleCommitRenameSpace();
+                    if (e.key === 'Escape') setRenamingSpace(false);
+                  }}
+                  aria-label={s.renameSpace}
+                  autoFocus
+                  className="px-2.5 py-1 text-xs rounded-md bg-white dark:bg-[#171816] border border-[#2F5E4E] text-[#1E1F1C] dark:text-[#ECEAE4] w-40 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleCommitRenameSpace}
+                  aria-label={s.saveChanges}
+                  className="p-1.5 rounded-md bg-[#2F5E4E] text-white cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRenamingSpace(false)}
+                  aria-label={s.cancel}
+                  className="p-1.5 rounded-md text-[#6E6C66] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <>
+                {spaces.length > 0 && (
+                  <select
+                    aria-label={s.spaceSelectAria}
+                    value={effectiveSpaceId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__new_space__') {
+                        setCreateSpaceOpen(true);
+                        return;
+                      }
+                      setSelectedIds([]);
+                      setConfirmDeleteSpace(false);
+                      onSelectSpace(val);
+                    }}
+                    className="max-w-[200px] px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer focus:outline-none focus:border-[#2F5E4E]"
+                  >
+                    {spaces.map((sp) => (
+                      <option key={sp.id} value={sp.id}>
+                        {sp.title || s.spaceUntitledFallback}
+                      </option>
+                    ))}
+                    <option value="__new_space__">+ {s.newSpaceOption}</option>
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateSpaceOpen((prev) => !prev);
+                    setConfirmDeleteSpace(false);
+                  }}
+                  title={s.createSpaceTitle}
+                  className={`flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                    createSpaceOpen
+                      ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                      : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{s.newSpaceOption}</span>
+                </button>
+
+                {activeSpace && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameSpaceDraft(activeSpace.title);
+                        setRenamingSpace(true);
+                        setConfirmDeleteSpace(false);
+                      }}
+                      title={s.renameSpace}
+                      aria-label={s.renameSpace}
+                      className="p-1.5 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#5D5B55] dark:text-[#B8B4AB] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSpace((prev) => !prev)}
+                      title={s.deleteSpace}
+                      aria-label={s.deleteSpace}
+                      className="p-1.5 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#5D5B55] dark:text-[#B8B4AB] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+
+                    <span className="hidden lg:inline text-[11px] text-[#75726B] dark:text-[#9D9A93] font-tabular">
+                      {s.spaceCountBadge(items.length)}
+                    </span>
+                  </>
+                )}
+              </>
+            )}
+          </div>
         </div>
 
+        {/* Creation + Zoom Controls (active only when a space exists) */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            disabled={!effectiveSpaceId}
             onClick={() => triggerCreateType('note')}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors whitespace-nowrap cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
           >
             <StickyNote className="w-3.5 h-3.5 text-[#8C6D3F]" />
             <span>{s.btnNote}</span>
           </button>
           <button
             type="button"
+            disabled={!effectiveSpaceId}
             onClick={() => triggerCreateType('long_note')}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors whitespace-nowrap cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
           >
             <FileText className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#6BAF96]" />
             <span>{s.btnLongNote}</span>
           </button>
           <button
             type="button"
+            disabled={!effectiveSpaceId}
             onClick={() => triggerCreateType('image')}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors whitespace-nowrap cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
           >
             <ImageIcon className="w-3.5 h-3.5 text-[#4C6473] dark:text-[#7DA4B8]" />
             <span>{s.btnImage}</span>
           </button>
           <button
             type="button"
+            disabled={!effectiveSpaceId}
             onClick={() => triggerCreateType('document')}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors whitespace-nowrap cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5 text-[#6B5B53] dark:text-[#A8948A]" />
             <span>{s.btnDocument}</span>
           </button>
           <button
             type="button"
+            disabled={!effectiveSpaceId}
             onClick={() => setUrlBarOpen((prev) => !prev)}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer ${
               urlBarOpen
                 ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
                 : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10'
@@ -438,8 +603,75 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
         </div>
       </header>
 
+      {/* Inline Create Space Bar */}
+      {createSpaceOpen && (
+        <form
+          onSubmit={handleSubmitNewSpace}
+          className="flex flex-wrap items-center gap-2 px-4 sm:px-5 py-2.5 bg-[#EBF2EF] dark:bg-[#22352E] border-b border-[#2F5E4E]/20 shrink-0"
+        >
+          <FolderOpen className="w-4 h-4 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
+          <input
+            type="text"
+            value={newSpaceTitle}
+            onChange={(e) => setNewSpaceTitle(e.target.value)}
+            placeholder={s.spaceNamePlaceholder}
+            aria-label={s.createSpaceTitle}
+            autoFocus
+            className="flex-1 min-w-[180px] px-3 py-1.5 text-xs rounded-md bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
+          />
+          <button
+            type="submit"
+            className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer"
+          >
+            {s.createSpaceBtn}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateSpaceOpen(false);
+              setNewSpaceTitle('');
+            }}
+            className="px-2.5 py-1.5 text-xs text-[#5D5B55] dark:text-[#B8B4AB] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+          >
+            {s.cancel}
+          </button>
+        </form>
+      )}
+
+      {/* Inline Delete Space Confirmation Bar */}
+      {confirmDeleteSpace && activeSpace && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2.5 bg-red-50 dark:bg-red-950/35 border-b border-red-200 dark:border-red-900/50 text-xs shrink-0">
+          <span className="text-red-900 dark:text-red-200 font-medium">
+            {s.confirmDeleteSpacePrompt(
+              activeSpace.title || s.spaceUntitledFallback,
+              items.length
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteSpace(activeSpace.id);
+                setConfirmDeleteSpace(false);
+                setSelectedIds([]);
+              }}
+              className="px-3 py-1.5 rounded-md bg-red-700 hover:bg-red-800 text-white font-medium cursor-pointer"
+            >
+              {s.confirmDelete}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteSpace(false)}
+              className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
+            >
+              {s.cancel}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Inline URL Creation Bar */}
-      {urlBarOpen && (
+      {urlBarOpen && effectiveSpaceId && (
         <form
           onSubmit={handleSubmitUrl}
           className="flex flex-wrap items-center gap-2 px-4 sm:px-5 py-2.5 bg-[#EFECE5] dark:bg-[#232421] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0"
@@ -517,84 +749,118 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
         </div>
       )}
 
-      {/* Freeform Spatial Canvas Viewport */}
-      <div
-        ref={viewportRef}
-        onPointerDown={handleCanvasPointerDown}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setIsDragOverFiles(true);
-        }}
-        onDragLeave={() => setIsDragOverFiles(false)}
-        onDrop={(e) => void handleDropOnCanvas(e)}
-        className="relative flex-1 min-h-0 overflow-auto canvas-dot-grid"
-      >
-        {isDragOverFiles && (
-          <div className="sticky inset-0 z-50 pointer-events-none flex items-center justify-center bg-[#2F5E4E]/15 border-2 border-dashed border-[#2F5E4E] m-4 rounded-xl h-[calc(100%-2rem)]">
-            <div className="bg-white/95 dark:bg-[#232421] px-5 py-3 rounded-lg shadow-sm border border-[#2F5E4E]/25 text-sm font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-              {s.dropHint}
+      {/* Zero-Spaces Clean Empty State */}
+      {!activeSpace ? (
+        <div className="flex-1 min-h-0 flex items-center justify-center p-6 canvas-dot-grid">
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-sm p-6 space-y-4">
+            <div className="space-y-1.5">
+              <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {s.noSpacesTitle}
+              </h3>
+              <p className="text-xs sm:text-sm text-[#5C5A54] dark:text-[#B0ACA2] leading-relaxed">
+                {s.noSpacesDesc}
+              </p>
             </div>
+            <form onSubmit={handleSubmitNewSpace} className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={newSpaceTitle}
+                onChange={(e) => setNewSpaceTitle(e.target.value)}
+                placeholder={s.spaceNamePlaceholder}
+                aria-label={s.createFirstSpaceBtn}
+                className="flex-1 min-w-[160px] px-3 py-2 text-xs rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{s.createFirstSpaceBtn}</span>
+              </button>
+            </form>
           </div>
-        )}
-
+        </div>
+      ) : (
+        /* Freeform Spatial Canvas Viewport */
         <div
-          style={{
-            width: `${2400 * zoom}px`,
-            height: `${1800 * zoom}px`,
+          ref={viewportRef}
+          onPointerDown={handleCanvasPointerDown}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragOverFiles(true);
           }}
-          className="relative"
+          onDragLeave={() => setIsDragOverFiles(false)}
+          onDrop={(e) => void handleDropOnCanvas(e)}
+          className="relative flex-1 min-h-0 overflow-auto canvas-dot-grid"
         >
+          {isDragOverFiles && (
+            <div className="sticky inset-0 z-50 pointer-events-none flex items-center justify-center bg-[#2F5E4E]/15 border-2 border-dashed border-[#2F5E4E] m-4 rounded-xl h-[calc(100%-2rem)]">
+              <div className="bg-white/95 dark:bg-[#232421] px-5 py-3 rounded-lg shadow-sm border border-[#2F5E4E]/25 text-sm font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {s.dropHint}
+              </div>
+            </div>
+          )}
+
           <div
             style={{
-              width: '2400px',
-              height: '1800px',
-              transform: `scale(${zoom})`,
-              transformOrigin: 'top left',
+              width: `${2400 * zoom}px`,
+              height: `${1800 * zoom}px`,
             }}
             className="relative"
           >
-            {items.length === 0 && (
-              <div className="absolute left-6 sm:left-12 top-6 sm:top-12 max-w-md rounded-xl bg-white/85 dark:bg-[#232421]/95 border border-[#1E1F1C]/10 dark:border-white/10 p-6">
-                <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
-                  {s.emptyTitle}
-                </h3>
-                <p className="text-sm text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed mt-2">
-                  {s.emptyDesc}
-                </p>
-              </div>
-            )}
+            <div
+              style={{
+                width: '2400px',
+                height: '1800px',
+                transform: `scale(${zoom})`,
+                transformOrigin: 'top left',
+              }}
+              className="relative"
+            >
+              {items.length === 0 && (
+                <div className="absolute left-6 sm:left-12 top-6 sm:top-12 max-w-md rounded-xl bg-white dark:bg-[#2E302C] border border-[#C8C4B8] dark:border-[#555850] shadow-[0_2px_8px_rgba(30,31,28,0.08)] dark:shadow-[0_4px_14px_rgba(0,0,0,0.48)] p-6">
+                  <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#F0EEE8]">
+                    {s.emptyTitle}
+                  </h3>
+                  <p className="text-sm text-[#5C5A54] dark:text-[#B0ACA2] leading-relaxed mt-2">
+                    {s.emptyDesc}
+                  </p>
+                </div>
+              )}
 
-            {items.map((item) => (
-              <CanvasItemCard
-                key={item.id}
-                item={item}
-                zoom={zoom}
-                isSelected={selectedIds.includes(item.id)}
-                isHighlighted={highlightedItemId === item.id}
-                onSelect={handleSelectItem}
-                onBringToFront={handleBringToFront}
-                onUpdate={onUpdateItem}
-                onDelete={(id) => {
-                  onDeleteItems([id]);
-                  setSelectedIds((prev) => prev.filter((x) => x !== id));
-                }}
-              />
-            ))}
+              {items.map((item) => (
+                <CanvasItemCard
+                  key={item.id}
+                  item={item}
+                  zoom={zoom}
+                  isSelected={selectedIds.includes(item.id)}
+                  isHighlighted={highlightedItemId === item.id}
+                  onSelect={handleSelectItem}
+                  onBringToFront={handleBringToFront}
+                  onUpdate={onUpdateItem}
+                  onDelete={(id) => {
+                    onDeleteItems([id]);
+                    setSelectedIds((prev) => prev.filter((x) => x !== id));
+                  }}
+                />
+              ))}
 
-            {marquee && (
-              <div
-                style={{
-                  left: `${Math.min(marquee.startX, marquee.currentX)}px`,
-                  top: `${Math.min(marquee.startY, marquee.currentY)}px`,
-                  width: `${Math.abs(marquee.currentX - marquee.startX)}px`,
-                  height: `${Math.abs(marquee.currentY - marquee.startY)}px`,
-                }}
-                className="absolute pointer-events-none border border-[#2F5E4E] bg-[#2F5E4E]/10 rounded-xs z-[999]"
-              />
-            )}
+              {marquee && (
+                <div
+                  style={{
+                    left: `${Math.min(marquee.startX, marquee.currentX)}px`,
+                    top: `${Math.min(marquee.startY, marquee.currentY)}px`,
+                    width: `${Math.abs(marquee.currentX - marquee.startX)}px`,
+                    height: `${Math.abs(marquee.currentY - marquee.startY)}px`,
+                  }}
+                  className="absolute pointer-events-none border border-[#2F5E4E] bg-[#2F5E4E]/10 rounded-xs z-[999]"
+                />
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };
+

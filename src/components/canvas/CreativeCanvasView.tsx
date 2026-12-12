@@ -60,6 +60,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import {
+  CanvasElementPresetKind,
   CanvasItem,
   CreativeCanvasBackground,
   CreativeCanvasConnection,
@@ -67,10 +68,13 @@ import {
   CreativeCanvasElement,
   CreativeCanvasExportArea,
   CreativeCanvasImageMask,
+  CreativeCanvasShapeStyleMode,
   CreativeCanvasShapeType,
   CreativeCanvasStroke,
   CreativeCanvasStrokePoint,
   CreativeCanvasViewport,
+  MessySpaceDoc,
+  PersonalTemplateDoc,
 } from '../../types/models';
 import {
   computeBoundingBox,
@@ -82,17 +86,41 @@ import {
   createCanvasFromTemplate,
 } from '../../services/canvasTemplates';
 import {
+  ALL_CANVAS_PRESET_KINDS,
+  createCanvasPresetElement,
+} from '../../services/canvasElementPresets';
+import {
+  createCanvasPersonalTemplate,
+  instantiateCanvasFromPersonalTemplate,
+  instantiateTemplateElementsAtPoint,
+  parsePersonalTemplateImport,
+  triggerDownloadPersonalTemplate,
+} from '../../services/personalTemplates';
+import {
   extractDominantColorsFromBlob,
   loadSavedCustomColors,
   removeCustomColor,
   saveCustomColor,
 } from '../../utils/canvasColorExtract';
+import {
+  CANVAS_BACKGROUND_PRESET_GROUPS,
+  hexToRgbaCss,
+  resolveCanvasBackgroundInfo,
+} from '../../utils/canvasColors';
+import {
+  SHAPE_LIBRARY_GROUPS,
+  getDefaultShapeSize,
+  isOpenStrokeShape,
+  isSquareAspectShape,
+} from '../../utils/canvasShapes';
 import { formatRelativeOrDate } from '../../utils/formatters';
 import { CanvasElementNode } from './CanvasElementNode';
 import { CanvasMinimap } from './CanvasMinimap';
+import { ColorPickerPanel } from './ColorPickerPanel';
 import { CreativeCanvasExportModal } from './CreativeCanvasExportModal';
 import { ImageCropModal } from './ImageCropModal';
 import { MessySpaceImportModal } from './MessySpaceImportModal';
+import { ShapeIconPreview } from './ShapeSvg';
 
 type ToolMode =
   | 'select'
@@ -113,6 +141,10 @@ interface CreativeCanvasViewProps {
   canvases: CreativeCanvasDoc[];
   activeCanvasId: string;
   messyItems: CanvasItem[];
+  messySpaces?: MessySpaceDoc[];
+  personalTemplates?: PersonalTemplateDoc[];
+  onSavePersonalTemplate?: (tpl: PersonalTemplateDoc) => void;
+  onDeletePersonalTemplate?: (id: string) => void;
   onSelectCanvas: (id: string) => void;
   onCreateCanvas: (canvas: CreativeCanvasDoc) => void;
   onSaveCanvas: (canvas: CreativeCanvasDoc) => Promise<void> | void;
@@ -120,12 +152,24 @@ interface CreativeCanvasViewProps {
   onJumpToMessyItem: (itemId: string) => void;
 }
 
-const STROKE_SWATCHES = ['#1E1F1C', '#2F5E4E', '#2B5B84', '#9E4739', '#8C6D3F', '#FFFFFF'];
-const FILL_SWATCHES = ['#FAF0CA', '#E9F2EC', '#E6EEF5', '#F7E8E4', '#FFFFFF', '#272926'];
+type DrawingToolKey = 'pen' | 'pencil' | 'highlighter';
+
+interface DrawingToolPref {
+  color: string;
+  size: number;
+  opacity: number;
+}
+
+const DEFAULT_DRAWING_PREFS: Record<DrawingToolKey, DrawingToolPref> = {
+  pen: { color: '#1E1F1C', size: 3, opacity: 1 },
+  pencil: { color: '#4F4D47', size: 2.5, opacity: 0.8 },
+  highlighter: { color: '#EAB308', size: 8, opacity: 0.38 },
+};
 
 interface HistorySnapshot {
   title: string;
   background: CreativeCanvasBackground;
+  backgroundColor?: string;
   elements: CreativeCanvasElement[];
   strokes: CreativeCanvasStroke[];
   connections: CreativeCanvasConnection[];
@@ -182,6 +226,10 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
   canvases,
   activeCanvasId,
   messyItems,
+  messySpaces = [],
+  personalTemplates = [],
+  onSavePersonalTemplate,
+  onDeletePersonalTemplate,
   onSelectCanvas,
   onCreateCanvas,
   onSaveCanvas,
@@ -217,10 +265,16 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
 
   const [tool, setTool] = useState<ToolMode>('select');
   const [shapeKind, setShapeKind] = useState<CreativeCanvasShapeType>('rounded_rect');
+  const [drawingPrefs, setDrawingPrefs] =
+    useState<Record<DrawingToolKey, DrawingToolPref>>(DEFAULT_DRAWING_PREFS);
   const [strokeColor, setStrokeColor] = useState('#1E1F1C');
   const [strokeSize, setStrokeSize] = useState(3);
   const [drawOpacity, setDrawOpacity] = useState(1);
   const [fillColor, setFillColor] = useState('#FAF0CA');
+  const [fillOpacity, setFillOpacity] = useState(1);
+  const [shapeStyleMode, setShapeStyleMode] =
+    useState<CreativeCanvasShapeStyleMode>('filled_outline');
+  const [textColorPref, setTextColorPref] = useState('#1E1F1C');
   const [fontSize, setFontSize] = useState(14);
   const [textAlign, setTextAlign] = useState<'left' | 'center' | 'right'>('left');
 
@@ -260,7 +314,13 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
   const [mobileStyleSheetOpen, setMobileStyleSheetOpen] = useState(false);
   const [layersPopoverOpen, setLayersPopoverOpen] = useState(false);
   const [templatePopoverOpen, setTemplatePopoverOpen] = useState(false);
+  const [presetPopoverOpen, setPresetPopoverOpen] = useState(false);
+  const [personalTplName, setPersonalTplName] = useState('');
+  const [confirmDeleteTplId, setConfirmDeleteTplId] = useState<string | null>(null);
   const [palettePopoverOpen, setPalettePopoverOpen] = useState(false);
+  const [bgPopoverOpen, setBgPopoverOpen] = useState(false);
+  const [bgCustomPickerOpen, setBgCustomPickerOpen] = useState(false);
+  const [shapePickerOpen, setShapePickerOpen] = useState(false);
   const [minimapCollapsed, setMinimapCollapsed] = useState<boolean>(() => {
     try {
       return window.innerWidth < 768;
@@ -285,10 +345,9 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
   const [savedCustomColors, setSavedCustomColors] = useState<string[]>(() =>
     loadSavedCustomColors()
   );
-  const [customPickerColor, setCustomPickerColor] = useState('#2F5E4E');
   const [extractedColors, setExtractedColors] = useState<string[]>([]);
   const [extractingPalette, setExtractingPalette] = useState(false);
-  const [paletteTarget, setPaletteTarget] = useState<'stroke' | 'fill'>('fill');
+  const [paletteTarget, setPaletteTarget] = useState<'stroke' | 'fill' | 'text'>('stroke');
 
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -314,8 +373,18 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
   const replaceImageInputRef = useRef<HTMLInputElement>(null);
   const fileUploadRef = useRef<HTMLInputElement>(null);
   const jsonImportRef = useRef<HTMLInputElement>(null);
+  const personalTplImportRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyDocRef = useRef<CreativeCanvasDoc | null>(null);
+
+  const canvasPersonalTemplates = useMemo(
+    () =>
+      personalTemplates.filter(
+        (tpl) =>
+          tpl.scope === 'creative_canvas' || tpl.scope === 'creative_canvas_element'
+      ),
+    [personalTemplates]
+  );
 
   const messyById = useMemo(
     () => new Map(messyItems.map((it) => [it.id, it])),
@@ -347,7 +416,11 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
 
   // Sync when switching canvas or receiving external updates
   useEffect(() => {
-    if (!propDoc) return;
+    if (!propDoc) {
+      dirtyDocRef.current = null;
+      setDoc(null);
+      return;
+    }
     if (!docRef.current || docRef.current.id !== propDoc.id) {
       if (dirtyDocRef.current) {
         void persistImmediately(dirtyDocRef.current);
@@ -402,11 +475,56 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     [persistImmediately]
   );
 
+  const updateStrokeColor = useCallback(
+    (hex: string) => {
+      setStrokeColor(hex);
+      if (tool === 'pen' || tool === 'pencil' || tool === 'highlighter') {
+        setDrawingPrefs((prev) => ({
+          ...prev,
+          [tool]: { ...prev[tool], color: hex },
+        }));
+      }
+    },
+    [tool]
+  );
+
+  const updateStrokeSize = useCallback(
+    (size: number) => {
+      setStrokeSize(size);
+      if (tool === 'pen' || tool === 'pencil' || tool === 'highlighter') {
+        setDrawingPrefs((prev) => ({
+          ...prev,
+          [tool]: { ...prev[tool], size },
+        }));
+      }
+    },
+    [tool]
+  );
+
+  const updateDrawOpacity = useCallback(
+    (alpha: number) => {
+      setDrawOpacity(alpha);
+      if (tool === 'pen' || tool === 'pencil' || tool === 'highlighter') {
+        setDrawingPrefs((prev) => ({
+          ...prev,
+          [tool]: { ...prev[tool], opacity: alpha },
+        }));
+      }
+    },
+    [tool]
+  );
+
   const handleSelectTool = (nextTool: ToolMode) => {
     setTool(nextTool);
-    if (nextTool === 'pen') setDrawOpacity(1);
-    else if (nextTool === 'pencil') setDrawOpacity(0.75);
-    else if (nextTool === 'highlighter') setDrawOpacity(0.35);
+    if (nextTool === 'pen' || nextTool === 'pencil' || nextTool === 'highlighter') {
+      const pref = drawingPrefs[nextTool];
+      setStrokeColor(pref.color);
+      setStrokeSize(pref.size);
+      setDrawOpacity(pref.opacity);
+    }
+    if (nextTool !== 'shape') {
+      setShapePickerOpen(false);
+    }
     setContextMenu(null);
   };
 
@@ -416,6 +534,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
       {
         title: snapshotSource.title,
         background: snapshotSource.background,
+        backgroundColor: snapshotSource.backgroundColor,
         elements: snapshotSource.elements,
         strokes: snapshotSource.strokes,
         connections: snapshotSource.connections,
@@ -456,6 +575,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
       {
         title: docRef.current.title,
         background: docRef.current.background,
+        backgroundColor: docRef.current.backgroundColor,
         elements: docRef.current.elements,
         strokes: docRef.current.strokes,
         connections: docRef.current.connections,
@@ -484,6 +604,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
       {
         title: docRef.current.title,
         background: docRef.current.background,
+        backgroundColor: docRef.current.backgroundColor,
         elements: docRef.current.elements,
         strokes: docRef.current.strokes,
         connections: docRef.current.connections,
@@ -643,6 +764,96 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     onCreateCanvas(created);
     onSelectCanvas(created.id);
   };
+
+  const handleInsertElementPreset = useCallback(
+    (kind: CanvasElementPresetKind) => {
+      if (!docRef.current) return;
+      const stage = stageRef.current;
+      const center = stage
+        ? screenToCanvas(
+            stage.getBoundingClientRect().left + stage.clientWidth * 0.42,
+            stage.getBoundingClientRect().top + stage.clientHeight * 0.36
+          )
+        : { x: 220, y: 180 };
+      const stagger = (docRef.current.elements.length % 5) * 18;
+      const presetEl = createCanvasPresetElement({
+        kind,
+        language,
+        x: Math.round(center.x - 120 + stagger),
+        y: Math.round(center.y - 80 + stagger),
+        zIndex: getNextZIndex(docRef.current),
+      });
+      commitDocUpdate((prev) => ({
+        ...prev,
+        elements: [...prev.elements, presetEl],
+      }));
+      setSelectedElementIds([presetEl.id]);
+      setSelectedStrokeIds([]);
+      setSelectedConnectionIds([]);
+      setTool('select');
+      setPresetPopoverOpen(false);
+    },
+    [commitDocUpdate, language, screenToCanvas]
+  );
+
+  const handleSaveAsPersonalTemplate = useCallback(
+    (selectionOnly: boolean) => {
+      if (!docRef.current || !onSavePersonalTemplate) return;
+      const chosenName =
+        personalTplName.trim() ||
+        (selectionOnly ? `${docRef.current.title} (${c.selectedCount(selectedElementIds.length)})` : docRef.current.title);
+      const tpl = createCanvasPersonalTemplate(
+        chosenName,
+        docRef.current,
+        selectionOnly ? selectedElementIds : undefined
+      );
+      onSavePersonalTemplate(tpl);
+      setPersonalTplName('');
+      showTempNotice(c.savedTemplateSuccess(tpl.title));
+    },
+    [c, onSavePersonalTemplate, personalTplName, selectedElementIds, showTempNotice]
+  );
+
+  const handleCreateCanvasFromPersonalTemplate = useCallback(
+    (tpl: PersonalTemplateDoc) => {
+      const created = instantiateCanvasFromPersonalTemplate(tpl);
+      setCanvasFilter('active');
+      setTemplatePopoverOpen(false);
+      onCreateCanvas(created);
+      onSelectCanvas(created.id);
+    },
+    [onCreateCanvas, onSelectCanvas]
+  );
+
+  const handleInsertPersonalTemplateElements = useCallback(
+    (tpl: PersonalTemplateDoc) => {
+      if (!docRef.current) return;
+      const stage = stageRef.current;
+      const center = stage
+        ? screenToCanvas(
+            stage.getBoundingClientRect().left + stage.clientWidth * 0.38,
+            stage.getBoundingClientRect().top + stage.clientHeight * 0.32
+          )
+        : { x: 200, y: 160 };
+      const elementsToAdd = instantiateTemplateElementsAtPoint(
+        tpl,
+        center.x - 100,
+        center.y - 60,
+        getNextZIndex(docRef.current)
+      );
+      if (elementsToAdd.length === 0) return;
+      commitDocUpdate((prev) => ({
+        ...prev,
+        elements: [...prev.elements, ...elementsToAdd],
+      }));
+      setSelectedElementIds(elementsToAdd.map((e) => e.id));
+      setSelectedStrokeIds([]);
+      setSelectedConnectionIds([]);
+      setTool('select');
+      setTemplatePopoverOpen(false);
+    },
+    [commitDocUpdate, screenToCanvas]
+  );
 
   const handleDuplicateActiveCanvas = () => {
     if (!doc) return;
@@ -1018,10 +1229,16 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     }));
   };
 
-  // Style update for selected unlocked elements & strokes
+  // Style update for selected unlocked elements, strokes & connections
   const applyStyleToSelection = useCallback(
     (patch: Partial<CreativeCanvasElement>) => {
-      if (selectedElementIds.length === 0 && selectedStrokeIds.length === 0) return;
+      if (
+        selectedElementIds.length === 0 &&
+        selectedStrokeIds.length === 0 &&
+        selectedConnectionIds.length === 0
+      ) {
+        return;
+      }
       commitDocUpdate((prev) => ({
         ...prev,
         elements: prev.elements.map((el) =>
@@ -1042,9 +1259,21 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                   : st
               )
             : prev.strokes,
+        connections:
+          patch.borderColor || patch.strokeWidth
+            ? prev.connections.map((cn) =>
+                selectedConnectionIds.includes(cn.id) && !cn.locked
+                  ? {
+                      ...cn,
+                      color: patch.borderColor ?? cn.color,
+                      strokeWidth: patch.strokeWidth ?? cn.strokeWidth,
+                    }
+                  : cn
+              )
+            : prev.connections,
       }));
     },
-    [selectedElementIds, selectedStrokeIds, commitDocUpdate]
+    [selectedElementIds, selectedStrokeIds, selectedConnectionIds, commitDocUpdate]
   );
 
   // Image replacement (preserves x, y, width, height, rotation, zIndex, groupId, locked)
@@ -1106,10 +1335,16 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     }
   };
 
-  const applyColorChoice = (hex: string, mode: 'stroke' | 'fill' = paletteTarget) => {
+  const applyColorChoice = (
+    hex: string,
+    mode: 'stroke' | 'fill' | 'text' = paletteTarget
+  ) => {
     if (mode === 'stroke') {
-      setStrokeColor(hex);
-      applyStyleToSelection({ borderColor: hex, textColor: hex });
+      updateStrokeColor(hex);
+      applyStyleToSelection({ borderColor: hex });
+    } else if (mode === 'text') {
+      setTextColorPref(hex);
+      applyStyleToSelection({ textColor: hex });
     } else {
       setFillColor(hex);
       applyStyleToSelection({ backgroundColor: hex });
@@ -1333,7 +1568,10 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
         setContextMenu(null);
         setLayersPopoverOpen(false);
         setTemplatePopoverOpen(false);
+        setPresetPopoverOpen(false);
         setPalettePopoverOpen(false);
+        setBgPopoverOpen(false);
+        setShapePickerOpen(false);
       }
 
       const mod = e.metaKey || e.ctrlKey;
@@ -1837,6 +2075,8 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     setLayersPopoverOpen(false);
     setTemplatePopoverOpen(false);
     setPalettePopoverOpen(false);
+    setBgPopoverOpen(false);
+    setShapePickerOpen(false);
 
     if (e.button === 2) return;
 
@@ -2051,6 +2291,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     // 3. Sticky Note / Text Creation
     if (tool === 'sticky' || tool === 'text') {
       const now = Date.now();
+      const stageIsDark = resolveCanvasBackgroundInfo(current).isDark;
       const newEl: CreativeCanvasElement = {
         id: `cc_el_${now}_${Math.random().toString(36).slice(2, 5)}`,
         kind: tool === 'sticky' ? 'sticky_note' : 'text_box',
@@ -2061,8 +2302,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
         rotation: 0,
         zIndex: getNextZIndex(current),
         backgroundColor: tool === 'sticky' ? fillColor : undefined,
-        textColor:
-          tool === 'text' && current.background === 'dark' ? '#ECEAE4' : '#1E1F1C',
+        textColor: tool === 'text' && stageIsDark ? '#ECEAE4' : '#1E1F1C',
         fontSize,
         textAlign,
         text: '',
@@ -2083,6 +2323,8 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     if (tool === 'shape' || tool === 'frame') {
       const now = Date.now();
       const id = `cc_sh_${now}_${Math.random().toString(36).slice(2, 5)}`;
+      const stageIsDark = resolveCanvasBackgroundInfo(current).isDark;
+      const defaultSize = getDefaultShapeSize(shapeKind);
       let currentPt = worldStart;
 
       const onMove = (me: PointerEvent) => {
@@ -2100,17 +2342,49 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
         window.removeEventListener('pointerup', onUp);
         setMarquee(null);
 
-        const w = Math.abs(currentPt.x - worldStart.x);
-        const h = Math.abs(currentPt.y - worldStart.y);
-        const finalW = w > 24 ? Math.round(w) : tool === 'frame' ? 420 : 180;
-        const finalH = h > 24 ? Math.round(h) : tool === 'frame' ? 300 : 120;
-        const finalX = Math.round(
-          w > 24 ? Math.min(worldStart.x, currentPt.x) : worldStart.x - finalW / 2
-        );
-        const finalY = Math.round(
-          h > 24 ? Math.min(worldStart.y, currentPt.y) : worldStart.y - finalH / 2
-        );
+        const rawW = Math.abs(currentPt.x - worldStart.x);
+        const rawH = Math.abs(currentPt.y - worldStart.y);
+        const isDrag = Math.max(rawW, rawH) > 20;
 
+        let finalW: number;
+        let finalH: number;
+        let finalX: number;
+        let finalY: number;
+
+        if (tool === 'frame') {
+          finalW = isDrag ? Math.max(120, Math.round(rawW)) : 420;
+          finalH = isDrag ? Math.max(90, Math.round(rawH)) : 300;
+          finalX = Math.round(
+            isDrag ? Math.min(worldStart.x, currentPt.x) : worldStart.x - finalW / 2
+          );
+          finalY = Math.round(
+            isDrag ? Math.min(worldStart.y, currentPt.y) : worldStart.y - finalH / 2
+          );
+        } else if (isDrag) {
+          if (isSquareAspectShape(shapeKind)) {
+            const side = Math.max(44, Math.round(Math.max(rawW, rawH)));
+            finalW = side;
+            finalH = side;
+            finalX = Math.round(
+              currentPt.x >= worldStart.x ? worldStart.x : worldStart.x - side
+            );
+            finalY = Math.round(
+              currentPt.y >= worldStart.y ? worldStart.y : worldStart.y - side
+            );
+          } else {
+            finalW = Math.max(36, Math.round(rawW));
+            finalH = Math.max(24, Math.round(rawH));
+            finalX = Math.round(Math.min(worldStart.x, currentPt.x));
+            finalY = Math.round(Math.min(worldStart.y, currentPt.y));
+          }
+        } else {
+          finalW = defaultSize.width;
+          finalH = defaultSize.height;
+          finalX = Math.round(worldStart.x - finalW / 2);
+          finalY = Math.round(worldStart.y - finalH / 2);
+        }
+
+        const openOnly = isOpenStrokeShape(shapeKind);
         const newEl: CreativeCanvasElement =
           tool === 'frame'
             ? {
@@ -2124,10 +2398,9 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                 rotation: 0,
                 zIndex: 1,
                 borderColor: strokeColor,
-                backgroundColor:
-                  current.background === 'dark'
-                    ? 'rgba(255,255,255,0.04)'
-                    : 'rgba(255,255,255,0.52)',
+                backgroundColor: stageIsDark
+                  ? 'rgba(255,255,255,0.04)'
+                  : 'rgba(255,255,255,0.52)',
                 createdAt: now,
                 updatedAt: now,
               }
@@ -2142,8 +2415,10 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                 rotation: 0,
                 zIndex: getNextZIndex(docRef.current ?? current),
                 borderColor: strokeColor,
-                strokeWidth: Math.max(2, strokeSize),
-                backgroundColor: fillColor,
+                strokeWidth: Math.max(1.5, strokeSize),
+                backgroundColor: openOnly ? undefined : fillColor,
+                fillOpacity: openOnly ? 1 : fillOpacity,
+                shapeStyleMode: openOnly ? 'outline' : shapeStyleMode,
                 text: '',
                 fontSize,
                 textAlign,
@@ -2360,11 +2635,191 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     }
   };
 
+  const templateList: CreativeCanvasTemplateId[] = [
+    'blank',
+    'moodboard',
+    'creative_journal',
+    'character_board',
+    'mind_map',
+    'timeline',
+    'scrapbook',
+  ];
+
+  const hiddenImportsEl = (
+    <>
+      <input
+        ref={jsonImportRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          void parseCreativeCanvasImport(file, language)
+            .then((imported) => {
+              onCreateCanvas(imported);
+              onSelectCanvas(imported.id);
+              showTempNotice(c.importJsonSuccess(imported.title));
+            })
+            .catch(() => {
+              showTempNotice(c.importJsonError);
+            });
+        }}
+      />
+      <input
+        ref={personalTplImportRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          void parsePersonalTemplateImport(file, [
+            'creative_canvas',
+            'creative_canvas_element',
+          ])
+            .then((tpl) => {
+              onSavePersonalTemplate?.(tpl);
+              showTempNotice(c.importTemplateSuccess(tpl.title));
+            })
+            .catch(() => {
+              showTempNotice(c.importTemplateError);
+            });
+        }}
+      />
+    </>
+  );
+
   if (!doc) {
-    return null;
+    return (
+      <div className="flex flex-col h-full min-w-0 bg-[#F6F5F0] dark:bg-[#161715] overflow-y-auto">
+        {hiddenImportsEl}
+        <header className="px-4 py-3 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <h2 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+            {c.title}
+          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleCreateCanvasByTemplate('blank')}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white text-xs font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{c.newCanvas}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => jsonImportRef.current?.click()}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-xs text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{c.importCanvasJson}</span>
+            </button>
+            {onSavePersonalTemplate && (
+              <button
+                type="button"
+                onClick={() => personalTplImportRef.current?.click()}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-xs text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" />
+                <span>{c.importTemplateJsonBtn}</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
+          <div className="w-full max-w-2xl rounded-2xl bg-[#FAF9F5] dark:bg-[#1C1D1B] border border-[#1E1F1C]/10 dark:border-white/12 shadow-sm p-6 sm:p-8 space-y-5">
+            <div className="text-center space-y-1.5">
+              <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {c.emptyZeroCanvasesTitle}
+              </h3>
+              <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] leading-relaxed">
+                {c.emptyZeroCanvasesDesc}
+              </p>
+            </div>
+
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => handleCreateCanvasByTemplate('blank')}
+                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2F5E4E] hover:bg-[#264D40] text-white text-xs font-medium cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{c.newCanvas}</span>
+              </button>
+            </div>
+
+            <div className="space-y-2 pt-3 border-t border-[#1E1F1C]/8 dark:border-white/10">
+              <div className="text-xs font-medium text-[#5D5B55] dark:text-[#A8A49B]">
+                {c.templatesTitle}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {templateList
+                  .filter((id) => id !== 'blank')
+                  .map((tplId) => (
+                    <button
+                      key={tplId}
+                      type="button"
+                      onClick={() => handleCreateCanvasByTemplate(tplId)}
+                      className="text-left p-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 hover:border-[#2F5E4E] transition-colors cursor-pointer"
+                    >
+                      <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                        {c.templates[tplId]}
+                      </div>
+                      <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
+                        {c.templates[`${tplId}Desc` as const]}
+                      </div>
+                    </button>
+                  ))}
+              </div>
+            </div>
+
+            {canvasPersonalTemplates.length > 0 && (
+              <div className="space-y-2 pt-3 border-t border-[#1E1F1C]/8 dark:border-white/10">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#5D5B55] dark:text-[#A8A49B]">
+                    {c.personalTemplatesTitle}
+                  </span>
+                  <span className="text-[10.5px] px-2 py-0.5 rounded bg-[#EBF2EF] dark:bg-[#22352E] text-[#2F5E4E] dark:text-[#78C4A8]">
+                    {c.personalTemplatesBadge}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {canvasPersonalTemplates.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => handleCreateCanvasFromPersonalTemplate(tpl)}
+                      className="text-left p-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12 hover:border-[#2F5E4E] cursor-pointer"
+                    >
+                      <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                        {tpl.title}
+                      </div>
+                      <div className="text-[11px] text-[#2F5E4E] dark:text-[#78C4A8] mt-1">
+                        {c.applyPersonalTemplateBtn}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {statusNotice && (
+              <p className="text-xs text-center text-[#2F5E4E] dark:text-[#78C4A8] pt-1">
+                {statusNotice}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   }
 
-  const isDarkBg = doc.background === 'dark';
+  const bgInfo = resolveCanvasBackgroundInfo(doc);
+  const isDarkBg = bgInfo.isDark;
   const zoomPercent = Math.round((doc.viewport.zoom || 1) * 100);
   const stageBounds = stageRef.current?.getBoundingClientRect();
 
@@ -2372,14 +2827,20 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     const z = doc.viewport.zoom || 1;
     const ox = doc.viewport.x;
     const oy = doc.viewport.y;
-    if (doc.background === 'plain_white') return { backgroundColor: '#FFFFFF' };
-    if (doc.background === 'warm_paper') return { backgroundColor: '#FAF7F0' };
-    if (doc.background === 'dark') return { backgroundColor: '#181917' };
+    if (bgInfo.isTransparent) {
+      return {
+        backgroundColor: '#F5F5F4',
+        backgroundImage:
+          'conic-gradient(#E6E5E1 90deg, #FFFFFF 90deg 180deg, #E6E5E1 180deg 270deg, #FFFFFF 270deg)',
+        backgroundSize: '20px 20px',
+      };
+    }
+    const baseColor = bgInfo.baseColor ?? '#FFFFFF';
     if (doc.background === 'dotted') {
       const step = Math.max(8, 24 * z);
       return {
-        backgroundColor: '#FFFFFF',
-        backgroundImage: 'radial-gradient(rgba(30,31,28,0.18) 1.2px, transparent 1.2px)',
+        backgroundColor: baseColor,
+        backgroundImage: `radial-gradient(${bgInfo.dotRgba} 1.2px, transparent 1.2px)`,
         backgroundSize: `${step}px ${step}px`,
         backgroundPosition: `${ox}px ${oy}px`,
       };
@@ -2387,9 +2848,8 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     if (doc.background === 'grid') {
       const step = Math.max(10, 32 * z);
       return {
-        backgroundColor: '#FFFFFF',
-        backgroundImage:
-          'linear-gradient(to right, rgba(30,31,28,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(30,31,28,0.08) 1px, transparent 1px)',
+        backgroundColor: baseColor,
+        backgroundImage: `linear-gradient(to right, ${bgInfo.gridRgba} 1px, transparent 1px), linear-gradient(to bottom, ${bgInfo.gridRgba} 1px, transparent 1px)`,
         backgroundSize: `${step}px ${step}px`,
         backgroundPosition: `${ox}px ${oy}px`,
       };
@@ -2397,19 +2857,13 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     if (doc.background === 'lined') {
       const step = Math.max(12, 32 * z);
       return {
-        backgroundColor: '#FFFEFA',
-        backgroundImage:
-          'linear-gradient(to bottom, transparent 96%, rgba(59,102,140,0.16) 96%)',
+        backgroundColor: baseColor,
+        backgroundImage: `linear-gradient(to bottom, transparent 96%, ${bgInfo.lineRgba} 96%)`,
         backgroundSize: `100% ${step}px`,
         backgroundPosition: `0px ${oy}px`,
       };
     }
-    return {
-      backgroundColor: '#F5F5F4',
-      backgroundImage:
-        'conic-gradient(#E6E5E1 90deg, #FFFFFF 90deg 180deg, #E6E5E1 180deg 270deg, #FFFFFF 270deg)',
-      backgroundSize: '20px 20px',
-    };
+    return { backgroundColor: baseColor };
   };
 
   const toolItems: Array<{
@@ -2465,6 +2919,12 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
   const hasLinkedSelection = selectedElementsList.some(
     (el) => el.kind === 'linked_material'
   );
+  const selectedUnlockedShapes = selectedElementsList.filter(
+    (el) => el.kind === 'shape' && !el.locked
+  );
+  const hasClosedShapeSelected = selectedUnlockedShapes.some(
+    (el) => !isOpenStrokeShape(el.shapeType ?? 'rounded_rect')
+  );
   const isDrawingTool = tool === 'pen' || tool === 'pencil' || tool === 'highlighter';
   const allConnections = draftConnection
     ? [...doc.connections, draftConnection]
@@ -2508,18 +2968,9 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
     return rows.sort((a, b) => b.zIndex - a.zIndex);
   }, [doc.elements, doc.strokes, c]);
 
-  const templateList: CreativeCanvasTemplateId[] = [
-    'blank',
-    'moodboard',
-    'creative_journal',
-    'character_board',
-    'mind_map',
-    'timeline',
-    'scrapbook',
-  ];
-
   return (
     <div className="flex flex-col h-full min-w-0 bg-[#F6F5F0] dark:bg-[#161715] overflow-hidden select-none">
+      {hiddenImportsEl}
       {/* Hidden File Inputs */}
       <input
         ref={imageUploadRef}
@@ -2552,26 +3003,6 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
         onChange={(e) => {
           if (e.target.files) void insertUploadedFiles(e.target.files, 'file');
           e.target.value = '';
-        }}
-      />
-      <input
-        ref={jsonImportRef}
-        type="file"
-        accept=".json,application/json"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          e.target.value = '';
-          if (!file) return;
-          void parseCreativeCanvasImport(file, language)
-            .then((imported) => {
-              onCreateCanvas(imported);
-              onSelectCanvas(imported.id);
-              showTempNotice(c.importJsonSuccess(imported.title));
-            })
-            .catch(() => {
-              showTempNotice(c.importJsonError);
-            });
         }}
       />
 
@@ -2619,7 +3050,14 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
           <div className="relative flex items-center">
             <select
               value={doc.id}
-              onChange={(e) => onSelectCanvas(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__new_canvas__') {
+                  handleCreateCanvasByTemplate('blank');
+                  return;
+                }
+                onSelectCanvas(val);
+              }}
               aria-label={c.title}
               className="max-w-[140px] sm:max-w-[195px] pl-2.5 pr-6 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] appearance-none cursor-pointer truncate"
             >
@@ -2629,6 +3067,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                   {cv.isArchived ? ` (${c.archivedTag})` : ''}
                 </option>
               ))}
+              <option value="__new_canvas__">+ {c.newCanvas}</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-[#6E6C66] absolute right-2 pointer-events-none" />
           </div>
@@ -2683,7 +3122,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
             {templatePopoverOpen && (
               <div
                 onPointerDown={(e) => e.stopPropagation()}
-                className="absolute left-0 top-full mt-1.5 w-72 sm:w-80 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-xl p-3 z-50 space-y-2"
+                className="absolute left-0 top-full mt-1.5 w-80 sm:w-96 max-h-[80vh] overflow-y-auto rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-xl p-3 z-50 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
@@ -2700,7 +3139,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                 <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] leading-relaxed">
                   {c.templatesDesc}
                 </p>
-                <div className="space-y-1 max-h-64 overflow-y-auto pr-0.5">
+                <div className="space-y-1 max-h-52 overflow-y-auto pr-0.5">
                   {templateList.map((tplId) => (
                     <button
                       key={tplId}
@@ -2721,6 +3160,139 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                     </button>
                   ))}
                 </div>
+
+                {/* Private Personal Templates */}
+                {onSavePersonalTemplate && (
+                  <div className="pt-2.5 border-t border-[#1E1F1C]/10 dark:border-white/10 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                        {c.personalTemplatesTitle}
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#EBF2EF] dark:bg-[#22352E] text-[#2F5E4E] dark:text-[#78C4A8]">
+                        {c.personalTemplatesBadge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] leading-snug">
+                      {c.personalTemplatesDesc}
+                    </p>
+
+                    <div className="space-y-1.5">
+                      <input
+                        type="text"
+                        value={personalTplName}
+                        onChange={(e) => setPersonalTplName(e.target.value)}
+                        placeholder={c.personalTemplateNamePlaceholder}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E]"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveAsPersonalTemplate(false)}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          {c.saveAsPersonalTemplateBtn}
+                        </button>
+                        {selectedElementIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleSaveAsPersonalTemplate(true)}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#EBF2EF] dark:bg-[#22352E] text-[#2F5E4E] dark:text-[#78C4A8] text-[11px] font-medium cursor-pointer"
+                          >
+                            {c.saveSelectionAsTemplateBtn}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {canvasPersonalTemplates.length === 0 ? (
+                      <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] py-1">
+                        {c.personalTemplateEmpty}
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                        {canvasPersonalTemplates.map((tpl) => (
+                          <div
+                            key={tpl.id}
+                            className="p-2 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                                {tpl.title}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => triggerDownloadPersonalTemplate(tpl)}
+                                  title={c.exportTemplateJsonBtn}
+                                  className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 text-[#5D5B55] dark:text-[#A8A49B] cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3" />
+                                </button>
+                                {confirmDeleteTplId === tpl.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onDeletePersonalTemplate?.(tpl.id);
+                                        setConfirmDeleteTplId(null);
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-red-700 text-white text-[10px] cursor-pointer"
+                                    >
+                                      {c.confirmDelete}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteTplId(null)}
+                                      className="px-1.5 py-0.5 rounded bg-[#EFECE5] dark:bg-[#2A2C29] text-[10px] cursor-pointer"
+                                    >
+                                      {c.cancel}
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteTplId(tpl.id)}
+                                    title={c.confirmDeleteTemplate}
+                                    className="p-1 rounded hover:text-red-700 dark:hover:text-red-400 text-[#5D5B55] dark:text-[#A8A49B] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {tpl.scope === 'creative_canvas' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCreateCanvasFromPersonalTemplate(tpl)}
+                                  className="px-2 py-1 rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[11px] text-[#1E1F1C] dark:text-[#ECEAE4] hover:border-[#2F5E4E] cursor-pointer"
+                                >
+                                  {c.applyPersonalTemplateBtn}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleInsertPersonalTemplateElements(tpl)}
+                                className="px-2 py-1 rounded bg-[#EBF2EF] dark:bg-[#22352E] text-[#2F5E4E] dark:text-[#78C4A8] text-[11px] font-medium cursor-pointer"
+                              >
+                                {c.insertTemplateElementsBtn}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => personalTplImportRef.current?.click()}
+                      className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#EFECE5] dark:bg-[#2A2C29] hover:bg-[#E5E1D8] dark:hover:bg-[#333632] text-[11px] font-medium text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{c.importTemplateJsonBtn}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2749,7 +3321,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
             )}
           </button>
 
-          {canvases.length > 1 && !confirmDeleteCanvas && (
+          {canvases.length > 0 && !confirmDeleteCanvas && (
             <button
               type="button"
               onClick={() => setConfirmDeleteCanvas(true)}
@@ -2980,24 +3552,191 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
             )}
           </div>
 
-          <select
-            value={doc.background}
-            onChange={(e) =>
-              commitDocUpdate((prev) => ({
-                ...prev,
-                background: e.target.value as CreativeCanvasBackground,
-              }))
-            }
-            aria-label={c.backgroundLabel}
-            title={c.backgroundLabel}
-            className="hidden sm:block px-2 py-1.5 text-xs rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer"
-          >
-            {(Object.keys(c.backgrounds) as CreativeCanvasBackground[]).map((bgKey) => (
-              <option key={bgKey} value={bgKey}>
-                {c.backgrounds[bgKey]}
-              </option>
-            ))}
-          </select>
+          {/* Canvas Background Surface & Colour Popover */}
+          <div className="relative hidden sm:block">
+            <button
+              type="button"
+              onClick={() => {
+                setBgPopoverOpen((v) => !v);
+                setLayersPopoverOpen(false);
+                setTemplatePopoverOpen(false);
+                setPalettePopoverOpen(false);
+                setShapePickerOpen(false);
+              }}
+              title={c.backgroundLabel}
+              aria-label={c.backgroundLabel}
+              className={`flex items-center gap-1.5 px-2 py-1.5 text-xs rounded-md border cursor-pointer ${
+                bgPopoverOpen
+                  ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E] text-[#2F5E4E] dark:text-[#78C4A8]'
+                  : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10'
+              }`}
+            >
+              <span
+                className="w-3.5 h-3.5 rounded-xs border border-black/20 dark:border-white/25 shrink-0"
+                style={
+                  bgInfo.isTransparent
+                    ? {
+                        backgroundImage:
+                          'conic-gradient(#D8D6CF 90deg, #FFFFFF 90deg 180deg, #D8D6CF 180deg 270deg, #FFFFFF 270deg)',
+                        backgroundSize: '8px 8px',
+                      }
+                    : { backgroundColor: bgInfo.baseColor ?? '#FFFFFF' }
+                }
+              />
+              <span className="hidden lg:inline truncate max-w-[96px]">
+                {c.backgrounds[doc.background]}
+              </span>
+              <ChevronDown className="w-3 h-3 opacity-65 shrink-0" />
+            </button>
+
+            {bgPopoverOpen && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute right-0 top-full mt-1.5 w-80 max-h-[78vh] overflow-y-auto rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-xl p-3 z-50 space-y-3 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    {c.backgroundLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBgPopoverOpen(false)}
+                    className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Surface Pattern */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93]">
+                    {c.backgroundSurfaceLabel}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      ['plain_white', 'dotted', 'grid', 'lined', 'transparent'] as CreativeCanvasBackground[]
+                    ).map((patKey) => {
+                      const activePat =
+                        doc.background === patKey ||
+                        (patKey === 'plain_white' &&
+                          (doc.background === 'warm_paper' || doc.background === 'dark'));
+                      return (
+                        <button
+                          key={patKey}
+                          type="button"
+                          onClick={() =>
+                            commitDocUpdate((prev) => ({
+                              ...prev,
+                              background: patKey,
+                              backgroundColor:
+                                patKey === 'transparent'
+                                  ? prev.backgroundColor
+                                  : prev.backgroundColor ?? bgInfo.baseColor ?? '#FFFFFF',
+                            }))
+                          }
+                          className={`px-2 py-1.5 rounded-md border text-[11px] truncate cursor-pointer ${
+                            activePat
+                              ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E] text-[#2F5E4E] dark:text-[#78C4A8] font-medium'
+                              : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/12 text-[#4F4D47] dark:text-[#C2BEB5]'
+                          }`}
+                        >
+                          {c.backgrounds[patKey]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Curated Comfortable Presets (Light, Greys, Dark, Warm Pastels, Cool Pastels) */}
+                <div className="space-y-2.5 pt-1 border-t border-[#1E1F1C]/10 dark:border-white/10">
+                  {CANVAS_BACKGROUND_PRESET_GROUPS.map((group) => (
+                    <div key={group.key} className="space-y-1">
+                      <div className="text-[10.5px] font-medium text-[#6E6C66] dark:text-[#9D9A93]">
+                        {c.backgroundGroups[group.key]}
+                      </div>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {group.colors.map((swatch) => {
+                          const selectedSwatch =
+                            !bgInfo.isTransparent &&
+                            (bgInfo.baseColor ?? '').toUpperCase() ===
+                              swatch.hex.toUpperCase();
+                          return (
+                            <button
+                              key={swatch.hex}
+                              type="button"
+                              onClick={() =>
+                                commitDocUpdate((prev) => ({
+                                  ...prev,
+                                  background:
+                                    prev.background === 'dotted' ||
+                                    prev.background === 'grid' ||
+                                    prev.background === 'lined'
+                                      ? prev.background
+                                      : 'plain_white',
+                                  backgroundColor: swatch.hex,
+                                }))
+                              }
+                              style={{ backgroundColor: swatch.hex }}
+                              title={`${swatch.name} (${swatch.hex})`}
+                              aria-label={`${swatch.name} (${swatch.hex})`}
+                              className={`h-7 rounded-md border cursor-pointer transition-transform active:scale-95 ${
+                                selectedSwatch
+                                  ? 'ring-2 ring-[#2F5E4E] dark:ring-[#78C4A8] ring-offset-1 border-[#1E1F1C]'
+                                  : 'border-black/20 dark:border-white/20'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Custom Background Colour Picker */}
+                <div className="pt-2 border-t border-[#1E1F1C]/10 dark:border-white/10 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setBgCustomPickerOpen((v) => !v)}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] hover:border-[#2F5E4E] cursor-pointer"
+                  >
+                    <span className="font-medium">{c.backgroundCustomColorLabel}</span>
+                    <span className="flex items-center gap-1.5 font-mono text-[10.5px]">
+                      <span
+                        className="w-4 h-4 rounded border border-black/20"
+                        style={{ backgroundColor: bgInfo.baseColor ?? '#FFFFFF' }}
+                      />
+                      <span>{bgInfo.baseColor ?? '#FFFFFF'}</span>
+                    </span>
+                  </button>
+                  {bgCustomPickerOpen && (
+                    <ColorPickerPanel
+                      compact
+                      color={bgInfo.baseColor ?? '#FFFFFF'}
+                      onChangeColor={(hex) =>
+                        commitDocUpdate((prev) => ({
+                          ...prev,
+                          background:
+                            prev.background === 'dotted' ||
+                            prev.background === 'grid' ||
+                            prev.background === 'lined'
+                              ? prev.background
+                              : 'plain_white',
+                          backgroundColor: hex,
+                        }))
+                      }
+                      savedColors={savedCustomColors}
+                      onSaveCustomColor={(hex) =>
+                        setSavedCustomColors(saveCustomColor(hex))
+                      }
+                      onRemoveCustomColor={(hex) =>
+                        setSavedCustomColors(removeCustomColor(hex))
+                      }
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -3054,6 +3793,89 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
       <div className="hidden md:flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 bg-[#EFECE5] dark:bg-[#191A18] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0 relative z-20">
         <div className="flex flex-wrap items-center gap-1">
           {toolItems.map((item) => {
+            if (item.id === 'shape') {
+              const active = tool === 'shape';
+              return (
+                <div key="shape" className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTool('shape');
+                      setShapePickerOpen((v) => !v);
+                      setPalettePopoverOpen(false);
+                      setBgPopoverOpen(false);
+                      setLayersPopoverOpen(false);
+                    }}
+                    title={`${c.shapeLibraryTitle}: ${c.shapes[shapeKind]}`}
+                    aria-label={`${c.shapeLibraryTitle}: ${c.shapes[shapeKind]}`}
+                    aria-pressed={active}
+                    className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
+                      active || shapePickerOpen
+                        ? 'bg-[#2F5E4E] text-white font-medium shadow-xs'
+                        : 'text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-white/70 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <ShapeIconPreview shapeType={shapeKind} className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">{c.shapes[shapeKind]}</span>
+                    <ChevronDown className="w-3 h-3 opacity-80" />
+                  </button>
+
+                  {shapePickerOpen && (
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="absolute left-0 top-full mt-1.5 w-[340px] max-h-[72vh] overflow-y-auto rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-xl p-3 z-50 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                          {c.shapeLibraryTitle}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShapePickerOpen(false)}
+                          className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {SHAPE_LIBRARY_GROUPS.map((grp) => (
+                        <div key={grp.category} className="space-y-1.5">
+                          <div className="text-[10.5px] font-medium text-[#6E6C66] dark:text-[#9D9A93]">
+                            {c.shapeGroups[grp.category]}
+                          </div>
+                          <div className="grid grid-cols-5 gap-1.5">
+                            {grp.shapes.map((st) => {
+                              const selectedShape = shapeKind === st;
+                              return (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  onClick={() => {
+                                    setShapeKind(st);
+                                    setTool('shape');
+                                    setShapePickerOpen(false);
+                                  }}
+                                  title={c.shapes[st]}
+                                  aria-label={c.shapes[st]}
+                                  className={`flex flex-col items-center justify-center gap-1 p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                                    selectedShape
+                                      ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E] text-[#2F5E4E] dark:text-[#78C4A8]'
+                                      : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/10 text-[#4F4D47] dark:text-[#C2BEB5] hover:border-[#2F5E4E]/50'
+                                  }`}
+                                >
+                                  <ShapeIconPreview shapeType={st} className="w-5 h-5" />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             const Icon = item.icon;
             const active = tool === item.id;
             return (
@@ -3076,124 +3898,136 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
             );
           })}
 
-          {tool === 'shape' && (
-            <select
-              value={shapeKind}
-              onChange={(e) => setShapeKind(e.target.value as CreativeCanvasShapeType)}
-              aria-label={c.tools.shape}
-              className="ml-1 px-2 py-1 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4]"
-            >
-              <option value="rectangle">{c.shapes.rectangle}</option>
-              <option value="rounded_rect">{c.shapes.rounded_rect}</option>
-              <option value="ellipse">{c.shapes.ellipse}</option>
-              <option value="diamond">{c.shapes.diamond}</option>
-            </select>
-          )}
-        </div>
-
-        {/* Stroke / Fill / Drawing Opacity / Palette / Typography Controls */}
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="flex items-center gap-1">
-            {STROKE_SWATCHES.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                onClick={() => {
-                  setStrokeColor(hex);
-                  applyStyleToSelection({ borderColor: hex, textColor: hex });
-                }}
-                style={{ backgroundColor: hex }}
-                aria-label={`${c.strokeColor} ${hex}`}
-                className={`w-4 h-4 rounded-full border cursor-pointer ${
-                  strokeColor === hex
-                    ? 'ring-2 ring-[#2F5E4E] ring-offset-1 border-[#1E1F1C]'
-                    : 'border-black/25'
-                }`}
-              />
-            ))}
-          </div>
-
-          <select
-            value={strokeSize}
-            onChange={(e) => {
-              const val = Number(e.target.value);
-              setStrokeSize(val);
-              applyStyleToSelection({ strokeWidth: val });
-            }}
-            aria-label={c.strokeSize}
-            className="px-1.5 py-1 rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4]"
-          >
-            {[2, 3, 5, 8, 14].map((sz) => (
-              <option key={sz} value={sz}>
-                {sz}px
-              </option>
-            ))}
-          </select>
-
-          {isDrawingTool && (
-            <label className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-white/70 dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12">
-              <span className="text-[11px] text-[#5D5B55] dark:text-[#A8A49B]">
-                {c.drawOpacityLabel}
-              </span>
-              <input
-                type="range"
-                min={10}
-                max={100}
-                step={5}
-                value={Math.round(drawOpacity * 100)}
-                onChange={(e) => setDrawOpacity(Number(e.target.value) / 100)}
-                aria-label={c.drawOpacityLabel}
-                className="w-16 accent-[#2F5E4E] cursor-pointer"
-              />
-              <span className="text-[10.5px] font-tabular w-7 text-right text-[#1E1F1C] dark:text-[#ECEAE4]">
-                {Math.round(drawOpacity * 100)}%
-              </span>
-            </label>
-          )}
-
-          <div className="h-4 w-px bg-[#1E1F1C]/15 dark:bg-white/15" />
-
-          <div className="flex items-center gap-1">
-            {FILL_SWATCHES.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                onClick={() => {
-                  setFillColor(hex);
-                  applyStyleToSelection({ backgroundColor: hex });
-                }}
-                style={{ backgroundColor: hex }}
-                aria-label={`${c.fillColor} ${hex}`}
-                className={`w-4 h-4 rounded-sm border cursor-pointer ${
-                  fillColor === hex
-                    ? 'ring-2 ring-[#2F5E4E] ring-offset-1 border-[#1E1F1C]'
-                    : 'border-black/25'
-                }`}
-              />
-            ))}
-          </div>
-
-          {/* Custom Colour Palette Popover */}
-          <div className="relative">
+          {/* Optional Creative Element Presets Popover */}
+          <div className="relative pl-1 ml-1 border-l border-[#1E1F1C]/12 dark:border-white/15">
             <button
               type="button"
-              onClick={() => setPalettePopoverOpen((v) => !v)}
+              onClick={() => {
+                setPresetPopoverOpen((v) => !v);
+                setShapePickerOpen(false);
+                setPalettePopoverOpen(false);
+                setBgPopoverOpen(false);
+                setLayersPopoverOpen(false);
+              }}
+              title={c.presetElementsTitle}
+              aria-label={c.presetElementsBtn}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
+                presetPopoverOpen
+                  ? 'bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E] text-[#2F5E4E] dark:text-[#78C4A8] font-medium'
+                  : 'text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-white/70 dark:hover:bg-white/10'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8]" />
+              <span className="hidden lg:inline">{c.presetElementsBtn}</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {presetPopoverOpen && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute left-0 top-full mt-1.5 w-72 sm:w-80 max-h-[75vh] overflow-y-auto rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-xl p-3 z-50 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    {c.presetElementsTitle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPresetPopoverOpen(false)}
+                    className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] leading-relaxed">
+                  {c.presetElementsDesc}
+                </p>
+                <div className="space-y-1.5">
+                  {ALL_CANVAS_PRESET_KINDS.map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => handleInsertElementPreset(kind)}
+                      className="w-full text-left px-2.5 py-2 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 hover:border-[#2F5E4E] transition-colors cursor-pointer"
+                    >
+                      <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                        {c.presets[kind]}
+                      </div>
+                      <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
+                        {c.presetsDesc[kind]}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Stroke / Fill / Drawing Opacity / Full Colour Picker / Typography Controls */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {/* Active Stroke & Fill Swatch Triggers */}
+          <div className="relative flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setPaletteTarget('stroke');
+                setPalettePopoverOpen((v) => (paletteTarget === 'stroke' ? !v : true));
+                setShapePickerOpen(false);
+                setBgPopoverOpen(false);
+              }}
+              title={`${c.strokeColor}: ${strokeColor}`}
+              aria-label={`${c.strokeColor}: ${strokeColor}`}
+              className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] hover:border-[#2F5E4E] cursor-pointer"
+            >
+              <span
+                className="w-3.5 h-3.5 rounded-full border border-black/25 dark:border-white/25 shrink-0"
+                style={{ backgroundColor: strokeColor }}
+              />
+              <span className="hidden xl:inline text-[11px]">{c.strokeColor}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPaletteTarget('fill');
+                setPalettePopoverOpen((v) => (paletteTarget === 'fill' ? !v : true));
+                setShapePickerOpen(false);
+                setBgPopoverOpen(false);
+              }}
+              title={`${c.fillColor}: ${fillColor}`}
+              aria-label={`${c.fillColor}: ${fillColor}`}
+              className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] hover:border-[#2F5E4E] cursor-pointer"
+            >
+              <span
+                className="w-3.5 h-3.5 rounded-xs border border-black/25 dark:border-white/25 shrink-0"
+                style={{ backgroundColor: hexToRgbaCss(fillColor, fillOpacity) }}
+              />
+              <span className="hidden xl:inline text-[11px]">{c.fillColor}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPalettePopoverOpen((v) => !v);
+                setShapePickerOpen(false);
+                setBgPopoverOpen(false);
+              }}
               title={c.paletteTitle}
               aria-label={c.paletteTitle}
-              className={`flex items-center gap-1 px-2 py-1 rounded border cursor-pointer ${
+              className={`flex items-center gap-1 px-2 py-1 rounded-md border cursor-pointer ${
                 palettePopoverOpen
                   ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E] text-[#2F5E4E] dark:text-[#78C4A8]'
                   : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5]'
               }`}
             >
               <Palette className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{c.paletteTitle}</span>
             </button>
 
             {palettePopoverOpen && (
               <div
                 onPointerDown={(e) => e.stopPropagation()}
-                className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-xl p-3 z-50 space-y-3 text-xs"
+                className="absolute right-0 top-full mt-1.5 w-80 max-h-[78vh] overflow-y-auto rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 shadow-xl p-3 z-50 space-y-2.5 text-xs"
               >
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
@@ -3208,8 +4042,8 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                   </button>
                 </div>
 
-                {/* Apply target selector: Stroke vs Fill */}
-                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#EFECE5] dark:bg-[#171816] text-[11px]">
+                {/* Target Switcher: Stroke / Fill / Text */}
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#EFECE5] dark:bg-[#171816] text-[11px]">
                   <button
                     type="button"
                     onClick={() => setPaletteTarget('stroke')}
@@ -3232,70 +4066,53 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                   >
                     {c.fillColor}
                   </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    value={customPickerColor}
-                    onChange={(e) => {
-                      const val = e.target.value.toUpperCase();
-                      setCustomPickerColor(val);
-                      applyColorChoice(val);
-                    }}
-                    aria-label={c.customColorLabel}
-                    className="w-9 h-8 rounded border border-[#1E1F1C]/15 cursor-pointer bg-transparent p-0"
-                  />
-                  <span className="font-mono text-[11px] text-[#4F4D47] dark:text-[#C2BEB5] flex-1">
-                    {customPickerColor}
-                  </span>
                   <button
                     type="button"
-                    onClick={() =>
-                      setSavedCustomColors(saveCustomColor(customPickerColor))
-                    }
-                    className="px-2.5 py-1.5 rounded-md bg-[#2F5E4E] text-white text-[11px] font-medium cursor-pointer"
+                    onClick={() => setPaletteTarget('text')}
+                    className={`py-1 rounded-md cursor-pointer ${
+                      paletteTarget === 'text'
+                        ? 'bg-white dark:bg-[#232421] font-medium text-[#1E1F1C] dark:text-[#ECEAE4]'
+                        : 'text-[#6E6C66] dark:text-[#9D9A93]'
+                    }`}
                   >
-                    {c.saveColorBtn}
+                    {c.textColorLabel}
                   </button>
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93]">
-                    {c.savedColorsLabel}
-                  </div>
-                  {savedCustomColors.length === 0 ? (
-                    <p className="text-[11px] text-[#8A8780]">{c.noSavedColors}</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {savedCustomColors.map((hex) => (
-                        <div key={hex} className="relative group">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomPickerColor(hex);
-                              applyColorChoice(hex);
-                            }}
-                            style={{ backgroundColor: hex }}
-                            title={hex}
-                            className="w-6 h-6 rounded-md border border-black/20 cursor-pointer"
-                          />
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSavedCustomColors(removeCustomColor(hex));
-                            }}
-                            aria-label={`Remove ${hex}`}
-                            className="hidden group-hover:flex absolute -top-1.5 -right-1.5 w-3.5 h-3.5 rounded-full bg-black/75 text-white items-center justify-center text-[9px] cursor-pointer"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <ColorPickerPanel
+                  color={
+                    paletteTarget === 'stroke'
+                      ? strokeColor
+                      : paletteTarget === 'fill'
+                        ? fillColor
+                        : textColorPref
+                  }
+                  onChangeColor={(hex) => applyColorChoice(hex, paletteTarget)}
+                  showOpacity={
+                    paletteTarget === 'fill' ||
+                    (paletteTarget === 'stroke' &&
+                      (isDrawingTool || selectedStrokesList.length > 0))
+                  }
+                  opacity={paletteTarget === 'fill' ? fillOpacity : drawOpacity}
+                  onChangeOpacity={(alpha) => {
+                    if (paletteTarget === 'fill') {
+                      setFillOpacity(alpha);
+                      applyStyleToSelection({ fillOpacity: alpha });
+                    } else {
+                      updateDrawOpacity(alpha);
+                      if (selectedStrokesList.length > 0) {
+                        applyStyleToSelection({ opacity: alpha });
+                      }
+                    }
+                  }}
+                  savedColors={savedCustomColors}
+                  onSaveCustomColor={(hex) =>
+                    setSavedCustomColors(saveCustomColor(hex))
+                  }
+                  onRemoveCustomColor={(hex) =>
+                    setSavedCustomColors(removeCustomColor(hex))
+                  }
+                />
 
                 {selectedImageForExtract && (
                   <div className="pt-2 border-t border-[#1E1F1C]/10 dark:border-white/10 space-y-2">
@@ -3317,9 +4134,8 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                             key={hex}
                             type="button"
                             onClick={() => {
-                              setCustomPickerColor(hex);
                               setSavedCustomColors(saveCustomColor(hex));
-                              applyColorChoice(hex);
+                              applyColorChoice(hex, paletteTarget);
                             }}
                             style={{ backgroundColor: hex }}
                             title={hex}
@@ -3333,6 +4149,44 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
               </div>
             )}
           </div>
+
+          <select
+            value={strokeSize}
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              updateStrokeSize(val);
+              applyStyleToSelection({ strokeWidth: val });
+            }}
+            aria-label={c.strokeSize}
+            className="px-1.5 py-1 rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4]"
+          >
+            {[1, 2, 3, 5, 8, 12, 18, 24].map((sz) => (
+              <option key={sz} value={sz}>
+                {sz}px
+              </option>
+            ))}
+          </select>
+
+          {isDrawingTool && (
+            <label className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-white/70 dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/12">
+              <span className="text-[11px] text-[#5D5B55] dark:text-[#A8A49B]">
+                {c.drawOpacityLabel}
+              </span>
+              <input
+                type="range"
+                min={10}
+                max={100}
+                step={5}
+                value={Math.round(drawOpacity * 100)}
+                onChange={(e) => updateDrawOpacity(Number(e.target.value) / 100)}
+                aria-label={c.drawOpacityLabel}
+                className="w-16 accent-[#2F5E4E] cursor-pointer"
+              />
+              <span className="text-[10.5px] font-tabular w-7 text-right text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {Math.round(drawOpacity * 100)}%
+              </span>
+            </label>
+          )}
 
           <select
             value={fontSize}
@@ -3539,6 +4393,63 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                 <ArrowDownToLine className="w-3.5 h-3.5" />
               </button>
             </div>
+
+            {/* Shape Style Mode & Fill Opacity when closed shapes are selected */}
+            {hasClosedShapeSelected && (
+              <>
+                <div className="flex items-center rounded bg-white/85 dark:bg-[#1C1D1B] overflow-hidden">
+                  {(
+                    ['filled_outline', 'filled', 'outline'] as CreativeCanvasShapeStyleMode[]
+                  ).map((modeKey, idx) => {
+                    const currentMode =
+                      selectedUnlockedShapes[0]?.shapeStyleMode ?? shapeStyleMode;
+                    return (
+                      <button
+                        key={modeKey}
+                        type="button"
+                        onClick={() => {
+                          setShapeStyleMode(modeKey);
+                          applyStyleToSelection({ shapeStyleMode: modeKey });
+                        }}
+                        className={`px-2 py-1 text-[11px] cursor-pointer ${
+                          idx > 0
+                            ? 'border-l border-black/8 dark:border-white/10'
+                            : ''
+                        } ${
+                          currentMode === modeKey
+                            ? 'bg-[#2F5E4E] text-white font-medium'
+                            : 'text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        {c.shapeStyleModes[modeKey]}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <label className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded bg-white/85 dark:bg-[#1C1D1B]">
+                  <span className="text-[11px] text-[#5D5B55] dark:text-[#A8A49B]">
+                    {c.fillOpacityLabel}
+                  </span>
+                  <input
+                    type="range"
+                    min={10}
+                    max={100}
+                    step={5}
+                    value={Math.round(
+                      (selectedUnlockedShapes[0]?.fillOpacity ?? fillOpacity) * 100
+                    )}
+                    onChange={(e) => {
+                      const nextAlpha = Number(e.target.value) / 100;
+                      setFillOpacity(nextAlpha);
+                      applyStyleToSelection({ fillOpacity: nextAlpha });
+                    }}
+                    aria-label={c.fillOpacityLabel}
+                    className="w-14 accent-[#2F5E4E] cursor-pointer"
+                  />
+                </label>
+              </>
+            )}
 
             {/* Opacity Slider for Selected Elements / Strokes */}
             {!allSelectedLocked && (
@@ -3803,7 +4714,13 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                   <path
                     d={pathD}
                     fill="none"
-                    stroke={isSelectedConn ? '#2F5E4E' : conn.color}
+                    stroke={
+                      isSelectedConn
+                        ? isDarkBg
+                          ? '#78C4A8'
+                          : '#2F5E4E'
+                        : conn.color
+                    }
                     strokeWidth={isSelectedConn ? conn.strokeWidth + 1.5 : conn.strokeWidth}
                     strokeLinecap="round"
                     markerEnd={hasArrow ? 'url(#cc-live-arrow)' : undefined}
@@ -3841,7 +4758,13 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                     height={Math.max(12, box.maxY - box.minY + 12)}
                     rx={4}
                     fill="none"
-                    stroke={stroke.locked ? '#D97706' : '#2F5E4E'}
+                    stroke={
+                      stroke.locked
+                        ? '#D97706'
+                        : isDarkBg
+                          ? '#78C4A8'
+                          : '#2F5E4E'
+                    }
                     strokeWidth={1.5 / Math.max(0.3, doc.viewport.zoom)}
                     strokeDasharray="4 3"
                   />
@@ -3949,8 +4872,12 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                 top: `${Math.min(marquee.startY, marquee.currentY)}px`,
                 width: `${Math.abs(marquee.currentX - marquee.startX)}px`,
                 height: `${Math.abs(marquee.currentY - marquee.startY)}px`,
+                borderColor: isDarkBg ? '#78C4A8' : '#2F5E4E',
+                backgroundColor: isDarkBg
+                  ? 'rgba(120, 196, 168, 0.14)'
+                  : 'rgba(47, 94, 78, 0.10)',
               }}
-              className="absolute pointer-events-none border border-[#2F5E4E] bg-[#2F5E4E]/10 rounded-xs z-[999]"
+              className="absolute pointer-events-none border rounded-xs z-[999]"
             />
           )}
         </div>
@@ -4402,7 +5329,9 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                     type="button"
                     onClick={() => {
                       handleSelectTool(item.id);
-                      setMobileToolsDrawerOpen(false);
+                      if (item.id !== 'shape') {
+                        setMobileToolsDrawerOpen(false);
+                      }
                     }}
                     className={`flex items-center gap-2 px-3 py-2.5 rounded-lg border min-h-[44px] ${
                       tool === item.id
@@ -4410,12 +5339,53 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                         : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/12'
                     }`}
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
+                    {item.id === 'shape' ? (
+                      <ShapeIconPreview shapeType={shapeKind} className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Icon className="w-4 h-4 shrink-0" />
+                    )}
                     <span className="truncate">{item.label}</span>
                   </button>
                 );
               })}
             </div>
+
+            {/* Mobile Shape Library Picker */}
+            <div className="space-y-2 pt-2 border-t border-[#1E1F1C]/10 dark:border-white/10">
+              <div className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {c.shapeLibraryTitle}
+              </div>
+              {SHAPE_LIBRARY_GROUPS.map((grp) => (
+                <div key={grp.category} className="space-y-1">
+                  <div className="text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93]">
+                    {c.shapeGroups[grp.category]}
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {grp.shapes.map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => {
+                          setShapeKind(st);
+                          setTool('shape');
+                          setMobileToolsDrawerOpen(false);
+                        }}
+                        title={c.shapes[st]}
+                        aria-label={c.shapes[st]}
+                        className={`min-h-[44px] flex items-center justify-center rounded-lg border ${
+                          tool === 'shape' && shapeKind === st
+                            ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E] text-[#2F5E4E] dark:text-[#78C4A8]'
+                            : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/10 text-[#4F4D47] dark:text-[#C2BEB5]'
+                        }`}
+                      >
+                        <ShapeIconPreview shapeType={st} className="w-5 h-5" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
             <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#1E1F1C]/10 dark:border-white/10 text-xs">
               <button
                 type="button"
@@ -4489,6 +5459,44 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
                 <Copy className="w-4 h-4" />
                 <span className="truncate">{c.duplicateCanvas}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDeleteCanvas(true);
+                  setMobileToolsDrawerOpen(false);
+                }}
+                className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 min-h-[44px]"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span className="truncate">{c.deleteCanvas}</span>
+              </button>
+            </div>
+
+            {/* Mobile Optional Element Presets */}
+            <div className="space-y-2 pt-2 border-t border-[#1E1F1C]/10 dark:border-white/10">
+              <div className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {c.presetElementsTitle}
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                {ALL_CANVAS_PRESET_KINDS.map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => {
+                      handleInsertElementPreset(kind);
+                      setMobileToolsDrawerOpen(false);
+                    }}
+                    className="text-left px-3 py-2 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12"
+                  >
+                    <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                      {c.presets[kind]}
+                    </div>
+                    <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                      {c.presetsDesc[kind]}
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>
@@ -4501,7 +5509,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
           onClick={() => setMobileStyleSheetOpen(false)}
         >
           <div
-            className="w-full rounded-t-2xl bg-white dark:bg-[#232421] p-4 space-y-4 max-h-[75vh] overflow-y-auto text-xs"
+            className="w-full rounded-t-2xl bg-white dark:bg-[#232421] p-4 space-y-4 max-h-[82vh] overflow-y-auto text-xs text-[#1E1F1C] dark:text-[#ECEAE4]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -4515,115 +5523,195 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
               </button>
             </div>
 
-            <div className="space-y-1.5">
+            {/* Canvas Background Surface & Presets */}
+            <div className="space-y-2">
               <div className="font-medium">{c.backgroundLabel}</div>
-              <select
-                value={doc.background}
-                onChange={(e) =>
-                  commitDocUpdate((prev) => ({
-                    ...prev,
-                    background: e.target.value as CreativeCanvasBackground,
-                  }))
-                }
-                className="w-full px-3 py-2 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/15"
-              >
-                {(Object.keys(c.backgrounds) as CreativeCanvasBackground[]).map((k) => (
-                  <option key={k} value={k}>
-                    {c.backgrounds[k]}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="font-medium">{c.strokeColor}</div>
-              <div className="flex flex-wrap gap-2">
-                {STROKE_SWATCHES.map((hex) => (
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  ['plain_white', 'dotted', 'grid', 'lined', 'transparent'] as CreativeCanvasBackground[]
+                ).map((patKey) => (
                   <button
-                    key={hex}
+                    key={patKey}
                     type="button"
-                    onClick={() => {
-                      setStrokeColor(hex);
-                      applyStyleToSelection({ borderColor: hex, textColor: hex });
-                    }}
-                    style={{ backgroundColor: hex }}
-                    className={`w-8 h-8 rounded-full border ${
-                      strokeColor === hex ? 'ring-2 ring-[#2F5E4E]' : 'border-black/25'
+                    onClick={() =>
+                      commitDocUpdate((prev) => ({
+                        ...prev,
+                        background: patKey,
+                        backgroundColor:
+                          patKey === 'transparent'
+                            ? prev.backgroundColor
+                            : prev.backgroundColor ?? bgInfo.baseColor ?? '#FFFFFF',
+                      }))
+                    }
+                    className={`min-h-[40px] px-2 py-1.5 rounded-lg border text-[11px] truncate ${
+                      doc.background === patKey
+                        ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E] text-[#2F5E4E] dark:text-[#78C4A8] font-medium'
+                        : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/12 dark:border-white/12'
                     }`}
-                  />
+                  >
+                    {c.backgrounds[patKey]}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2 pt-1">
+                {CANVAS_BACKGROUND_PRESET_GROUPS.map((group) => (
+                  <div key={group.key} className="space-y-1">
+                    <div className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93]">
+                      {c.backgroundGroups[group.key]}
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {group.colors.map((swatch) => (
+                        <button
+                          key={swatch.hex}
+                          type="button"
+                          onClick={() =>
+                            commitDocUpdate((prev) => ({
+                              ...prev,
+                              background:
+                                prev.background === 'dotted' ||
+                                prev.background === 'grid' ||
+                                prev.background === 'lined'
+                                  ? prev.background
+                                  : 'plain_white',
+                              backgroundColor: swatch.hex,
+                            }))
+                          }
+                          style={{ backgroundColor: swatch.hex }}
+                          aria-label={swatch.name}
+                          className={`h-8 rounded-md border ${
+                            !bgInfo.isTransparent &&
+                            (bgInfo.baseColor ?? '').toUpperCase() ===
+                              swatch.hex.toUpperCase()
+                              ? 'ring-2 ring-[#2F5E4E] dark:ring-[#78C4A8] border-[#1E1F1C]'
+                              : 'border-black/20 dark:border-white/20'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="font-medium">
-                {c.drawOpacityLabel}: {Math.round(drawOpacity * 100)}%
-              </div>
-              <input
-                type="range"
-                min={10}
-                max={100}
-                step={5}
-                value={Math.round(drawOpacity * 100)}
-                onChange={(e) => setDrawOpacity(Number(e.target.value) / 100)}
-                className="w-full accent-[#2F5E4E]"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="font-medium">{c.fillColor}</div>
-              <div className="flex flex-wrap gap-2">
-                {FILL_SWATCHES.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => {
-                      setFillColor(hex);
-                      applyStyleToSelection({ backgroundColor: hex });
-                    }}
-                    style={{ backgroundColor: hex }}
-                    className={`w-8 h-8 rounded-md border ${
-                      fillColor === hex ? 'ring-2 ring-[#2F5E4E]' : 'border-black/25'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5 pt-2 border-t border-[#1E1F1C]/10 dark:border-white/10">
-              <div className="font-medium">{c.savedColorsLabel}</div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={customPickerColor}
+            {/* Stroke Size & Shape Style Mode */}
+            <div className="space-y-2 pt-2 border-t border-[#1E1F1C]/10 dark:border-white/10">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">{c.strokeSize}</span>
+                <select
+                  value={strokeSize}
                   onChange={(e) => {
-                    const val = e.target.value.toUpperCase();
-                    setCustomPickerColor(val);
-                    applyColorChoice(val, 'fill');
+                    const val = Number(e.target.value);
+                    updateStrokeSize(val);
+                    applyStyleToSelection({ strokeWidth: val });
                   }}
-                  className="w-10 h-9 rounded border border-[#1E1F1C]/15"
-                />
+                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/15"
+                >
+                  {[1, 2, 3, 5, 8, 12, 18, 24].map((sz) => (
+                    <option key={sz} value={sz}>
+                      {sz}px
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {(tool === 'shape' || hasClosedShapeSelected) && (
+                <div className="space-y-1.5">
+                  <div className="font-medium">{c.shapeStyleLabel}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      ['filled_outline', 'filled', 'outline'] as CreativeCanvasShapeStyleMode[]
+                    ).map((modeKey) => (
+                      <button
+                        key={modeKey}
+                        type="button"
+                        onClick={() => {
+                          setShapeStyleMode(modeKey);
+                          applyStyleToSelection({ shapeStyleMode: modeKey });
+                        }}
+                        className={`min-h-[40px] px-2 py-1.5 rounded-lg border text-[11px] ${
+                          shapeStyleMode === modeKey
+                            ? 'bg-[#2F5E4E] text-white border-[#2F5E4E] font-medium'
+                            : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/12 dark:border-white/12'
+                        }`}
+                      >
+                        {c.shapeStyleModes[modeKey]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Full Spectrum Colour Picker on Mobile */}
+            <div className="space-y-2.5 pt-2 border-t border-[#1E1F1C]/10 dark:border-white/10">
+              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#EFECE5] dark:bg-[#171816] text-[11px]">
                 <button
                   type="button"
-                  onClick={() =>
-                    setSavedCustomColors(saveCustomColor(customPickerColor))
-                  }
-                  className="px-3 py-2 rounded-lg bg-[#2F5E4E] text-white font-medium"
+                  onClick={() => setPaletteTarget('stroke')}
+                  className={`py-1.5 rounded-md ${
+                    paletteTarget === 'stroke'
+                      ? 'bg-white dark:bg-[#232421] font-medium text-[#1E1F1C] dark:text-[#ECEAE4]'
+                      : 'text-[#6E6C66] dark:text-[#9D9A93]'
+                  }`}
                 >
-                  {c.saveColorBtn}
+                  {c.strokeColor}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaletteTarget('fill')}
+                  className={`py-1.5 rounded-md ${
+                    paletteTarget === 'fill'
+                      ? 'bg-white dark:bg-[#232421] font-medium text-[#1E1F1C] dark:text-[#ECEAE4]'
+                      : 'text-[#6E6C66] dark:text-[#9D9A93]'
+                  }`}
+                >
+                  {c.fillColor}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaletteTarget('text')}
+                  className={`py-1.5 rounded-md ${
+                    paletteTarget === 'text'
+                      ? 'bg-white dark:bg-[#232421] font-medium text-[#1E1F1C] dark:text-[#ECEAE4]'
+                      : 'text-[#6E6C66] dark:text-[#9D9A93]'
+                  }`}
+                >
+                  {c.textColorLabel}
                 </button>
               </div>
-              <div className="flex flex-wrap gap-2 pt-1">
-                {savedCustomColors.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => applyColorChoice(hex, 'fill')}
-                    style={{ backgroundColor: hex }}
-                    className="w-7 h-7 rounded-md border border-black/20"
-                  />
-                ))}
-              </div>
+
+              <ColorPickerPanel
+                compact
+                color={
+                  paletteTarget === 'stroke'
+                    ? strokeColor
+                    : paletteTarget === 'fill'
+                      ? fillColor
+                      : textColorPref
+                }
+                onChangeColor={(hex) => applyColorChoice(hex, paletteTarget)}
+                showOpacity={paletteTarget !== 'text'}
+                opacity={paletteTarget === 'fill' ? fillOpacity : drawOpacity}
+                onChangeOpacity={(alpha) => {
+                  if (paletteTarget === 'fill') {
+                    setFillOpacity(alpha);
+                    applyStyleToSelection({ fillOpacity: alpha });
+                  } else {
+                    updateDrawOpacity(alpha);
+                    if (selectedStrokesList.length > 0) {
+                      applyStyleToSelection({ opacity: alpha });
+                    }
+                  }
+                }}
+                savedColors={savedCustomColors}
+                onSaveCustomColor={(hex) =>
+                  setSavedCustomColors(saveCustomColor(hex))
+                }
+                onRemoveCustomColor={(hex) =>
+                  setSavedCustomColors(removeCustomColor(hex))
+                }
+              />
             </div>
           </div>
         </div>
@@ -4668,6 +5756,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
       {messyImportOpen && (
         <MessySpaceImportModal
           messyItems={messyItems}
+          messySpaces={messySpaces}
           onInsert={(items, mode) => insertMessySpaceItems(items, mode)}
           onClose={() => setMessyImportOpen(false)}
         />

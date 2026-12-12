@@ -5,8 +5,10 @@ import {
   ChatThread,
   CreativeCanvasDoc,
   CreativePreviewData,
+  MessySpaceDoc,
 } from '../types/models';
 
+export const DEFAULT_SPACE_ID = 'space_default';
 const ALL_LANGUAGES: AppLanguage[] = ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'];
 
 function svgStringToImageBlob(svgMarkup: string): Blob {
@@ -591,6 +593,69 @@ const DEMO_PACKS: Record<AppLanguage, DemoPack> = {
   },
 };
 
+const DEMO_SPACE_TEXT: Record<AppLanguage, { title: string; description: string }> = {
+  en: {
+    title: 'Ashharbor Inspiration Space',
+    description: 'Rough sparks, mood images, and unsorted notes.',
+  },
+  'zh-TW': {
+    title: '灰港靈感空間',
+    description: '隨手記下的點子、氛圍圖與尚未整理的零散片段。',
+  },
+  'zh-CN': {
+    title: '灰港靈感空間',
+    description: '隨手記下的點子、氛圍圖與尚未整理的零散片段。',
+  },
+  ja: {
+    title: '灰港インスピレーション空間',
+    description: '思いついた断片、雰囲気画像、未整理のメモ。',
+  },
+  ko: {
+    title: '잿빛항구 영감 공간',
+    description: '떠오른 조각, 분위기 이미지, 정리되지 않은 메모.',
+  },
+};
+
+export function createDemoMessySpaces(language: AppLanguage = 'zh-TW'): MessySpaceDoc[] {
+  const now = Date.now();
+  const pack = DEMO_SPACE_TEXT[language] ?? DEMO_SPACE_TEXT['zh-TW'];
+  return [
+    {
+      id: DEFAULT_SPACE_ID,
+      title: pack.title,
+      description: pack.description,
+      createdAt: now - 86400000 * 3,
+      updatedAt: now - 3600000,
+      origin: 'demo',
+    },
+  ];
+}
+
+export function localizeDemoMessySpaces(
+  spaces: MessySpaceDoc[],
+  language: AppLanguage
+): MessySpaceDoc[] {
+  const target = DEMO_SPACE_TEXT[language] ?? DEMO_SPACE_TEXT['zh-TW'];
+  const allTitles = Object.values(DEMO_SPACE_TEXT).map((d) => d.title);
+  const allDescs = Object.values(DEMO_SPACE_TEXT).map((d) => d.description);
+  return spaces.map((sp) => {
+    if (sp.origin === 'user' || sp.origin === 'imported' || sp.id !== DEFAULT_SPACE_ID) {
+      return sp;
+    }
+    const titleMatches = allTitles.includes(sp.title);
+    const descMatches = !sp.description || allDescs.includes(sp.description);
+    if (!titleMatches && !descMatches) {
+      return { ...sp, origin: 'user' };
+    }
+    return {
+      ...sp,
+      origin: 'demo',
+      title: titleMatches ? target.title : sp.title,
+      description: descMatches ? target.description : sp.description,
+    };
+  });
+}
+
 export function createDemoCanvasItems(language: AppLanguage = 'zh-TW'): CanvasItem[] {
   const now = Date.now();
   const pack = (DEMO_PACKS[language] ?? DEMO_PACKS['zh-TW']).canvas;
@@ -600,6 +665,7 @@ export function createDemoCanvasItems(language: AppLanguage = 'zh-TW'): CanvasIt
   return [
     {
       id: 'canvas_demo_note_1',
+      spaceId: DEFAULT_SPACE_ID,
       type: 'note',
       origin: 'demo',
       title: pack.note1Title,
@@ -615,6 +681,7 @@ export function createDemoCanvasItems(language: AppLanguage = 'zh-TW'): CanvasIt
     },
     {
       id: 'canvas_demo_image_1',
+      spaceId: DEFAULT_SPACE_ID,
       type: 'image',
       origin: 'demo',
       title: pack.img1Title,
@@ -633,6 +700,7 @@ export function createDemoCanvasItems(language: AppLanguage = 'zh-TW'): CanvasIt
     },
     {
       id: 'canvas_demo_long_1',
+      spaceId: DEFAULT_SPACE_ID,
       type: 'long_note',
       origin: 'demo',
       title: pack.long1Title,
@@ -648,6 +716,7 @@ export function createDemoCanvasItems(language: AppLanguage = 'zh-TW'): CanvasIt
     },
     {
       id: 'canvas_demo_image_2',
+      spaceId: DEFAULT_SPACE_ID,
       type: 'image',
       origin: 'demo',
       title: pack.img2Title,
@@ -666,6 +735,7 @@ export function createDemoCanvasItems(language: AppLanguage = 'zh-TW'): CanvasIt
     },
     {
       id: 'canvas_demo_note_2',
+      spaceId: DEFAULT_SPACE_ID,
       type: 'note',
       origin: 'demo',
       title: pack.note2Title,
@@ -681,6 +751,7 @@ export function createDemoCanvasItems(language: AppLanguage = 'zh-TW'): CanvasIt
     },
     {
       id: 'canvas_demo_doc_1',
+      spaceId: DEFAULT_SPACE_ID,
       type: 'document',
       origin: 'demo',
       title: pack.doc1Title,
@@ -701,6 +772,7 @@ export function createDemoCanvasItems(language: AppLanguage = 'zh-TW'): CanvasIt
     },
     {
       id: 'canvas_demo_url_1',
+      spaceId: DEFAULT_SPACE_ID,
       type: 'url',
       origin: 'demo',
       title: pack.url1Title,
@@ -927,6 +999,8 @@ export function createDemoCreativePreview(
   return {
     id: 'preview_main',
     origin: 'demo',
+    templateKind: 'story_showcase',
+    canonKind: 'main_canon',
     conceptTitle: pack.conceptTitle,
     conceptSummary: pack.conceptSummary,
     fragments: [

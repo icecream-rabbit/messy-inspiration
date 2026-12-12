@@ -1,12 +1,16 @@
 import {
   AiProviderCategory,
+  CanvasElementPresetKind,
   CanvasItemType,
+  ContentRelationKind,
   CreativeCanvasBackground,
   CreativeCanvasExportArea,
   ExternalAiPlatform,
   JournalCategory,
   LegalNoticeDocId,
   NoteTone,
+  PreviewCanonKind,
+  PreviewTemplateKind,
   ReferenceAttributionRequirement,
   ReferenceCommercialUse,
   ReferenceCopyrightStatus,
@@ -123,6 +127,21 @@ export interface TranslationSchema {
     downloadDoc: string;
     emptyNoteHint: string;
     resizeHandleTitle: string;
+    spaceSelectAria: string;
+    newSpaceOption: string;
+    createSpaceTitle: string;
+    spaceNamePlaceholder: string;
+    createSpaceBtn: string;
+    renameSpace: string;
+    deleteSpace: string;
+    confirmDeleteSpacePrompt: (title: string, count: number) => string;
+    noSpacesTitle: string;
+    noSpacesDesc: string;
+    createFirstSpaceBtn: string;
+    spaceCountBadge: (count: number) => string;
+    spaceUntitledFallback: string;
+    cancel: string;
+    confirmDelete: string;
   };
   chat: {
     sectionAria: string;
@@ -429,6 +448,50 @@ export interface TranslationSchema {
     questionPlaceholder: string;
     questionPlaceholderAntiAi: string;
     deleteQuestionAria: string;
+    newPreview: string;
+    newFromTemplateBtn: string;
+    renamePreview: string;
+    duplicatePreview: string;
+    branchAsIfAu: string;
+    deletePreview: string;
+    confirmDeletePreview: string;
+    exportPreviewJson: string;
+    exportPreviewTxt: string;
+    previewSelectAria: string;
+    noPreviewsTitle: string;
+    noPreviewsDesc: string;
+    createFirstPreviewBtn: string;
+    canonKindLabel: string;
+    canonKinds: Record<PreviewCanonKind, string>;
+    templateChooserTitle: string;
+    templateChooserDesc: string;
+    templates: Record<PreviewTemplateKind, string>;
+    templatesDesc: Record<PreviewTemplateKind, string>;
+    customSectionsTitle: string;
+    addCustomSectionBtn: string;
+    customSectionHeadingPlaceholder: string;
+    customSectionContentPlaceholder: string;
+    deleteCustomSectionAria: string;
+    relationLabel: string;
+    relations: Record<ContentRelationKind, string>;
+    inheritedFromLabel: (title: string) => string;
+    sharedTagLabel: (group: string) => string;
+    makeSharedBtn: string;
+    linkToSharedPoolPlaceholder: string;
+    detachToIndependentBtn: string;
+    canonIsolationHint: string;
+    personalTemplatesTitle: string;
+    personalTemplatesBadge: string;
+    saveAsTemplateBtn: string;
+    applyTemplateBtn: string;
+    templateNamePlaceholder: string;
+    exportTemplateJson: string;
+    importTemplateJson: string;
+    importTemplateError: string;
+    importTemplateSuccess: (name: string) => string;
+    savedTemplateSuccess: (name: string) => string;
+    confirmDeleteBtn: string;
+    cancelBtn: string;
     mode2: {
       needConnectionTitle: string;
       needConnectionDesc: string;
@@ -639,9 +702,12 @@ export interface TranslationSchema {
       dbDescAntiAi: string;
       offlineNoticeDistinction: string;
       statCanvas: string;
+      statSpaces: string;
       statCreativeCanvas: string;
       statChats: string;
       statArchive: string;
+      statPreviews: string;
+      statPersonalTemplates: string;
       statVersions: string;
       statReferences: string;
       statJournal: string;
@@ -674,10 +740,13 @@ export interface TranslationSchema {
       importReport: (added: number, updated: number, skipped: number) => string;
       importVerifiedHeader: (fmt: string) => string;
       cancelImport: string;
+      importSpacesLabel: (total: number) => string;
       importCanvasLabel: (sel: number, total: number) => string;
       importCreativeCanvasLabel: (sel: number, total: number) => string;
       importChatLabel: (sel: number, total: number) => string;
       importArchiveLabel: (sel: number, total: number) => string;
+      importPreviewsLabel: (total: number) => string;
+      importPersonalTemplatesLabel: (total: number) => string;
       importVersionsLabel: (total: number) => string;
       importReferencesLabel: (total: number) => string;
       importJournalLabel: (total: number) => string;
@@ -716,9 +785,69 @@ export interface TranslationSchema {
       catArchive: string;
       catPreview: string;
       catVersions: string;
+      catPersonalTemplates: string;
       catReferences: string;
       catJournal: string;
       catSettings: string;
+      clearDataBtn: string;
+      clearData: {
+        modalTitle: string;
+        modalSubtitle: string;
+        modeALabel: string;
+        modeADesc: string;
+        modeBLabel: string;
+        modeBDesc: string;
+        selectFeatureLabel: string;
+        scopeAllInFeature: string;
+        scopeSpecificItem: string;
+        selectItemLabel: string;
+        noItemsInFeature: string;
+        featureLabels: {
+          messy_space: string;
+          creative_canvas: string;
+          creative_preview: string;
+          personal_templates: string;
+          versions: string;
+          references: string;
+          journal: string;
+          chat: string;
+          archive: string;
+        };
+        backupReminder: string;
+        quickBackupBtn: string;
+        exportingBackupBtn: string;
+        willDeleteTitle: string;
+        willPreserveTitle: string;
+        irreversibleWarning: string;
+        preserveBuiltInTemplates: string;
+        preserveOtherFeatures: string;
+        preserveAppPreferences: string;
+        preserveOfflineApp: string;
+        summarySpacesAndItems: (spaces: number, items: number) => string;
+        summarySingleSpaceAndItems: (name: string, items: number) => string;
+        summaryCanvases: (count: number) => string;
+        summarySingleCanvas: (name: string) => string;
+        summaryPreviews: (previews: number, summaries: number) => string;
+        summarySinglePreview: (name: string) => string;
+        summaryPersonalTemplates: (count: number) => string;
+        summarySingleTemplate: (name: string) => string;
+        summaryRecords: (count: number) => string;
+        summaryAllModeB: (total: number) => string;
+        modeBAllIncludedList: string[];
+        continueToConfirmBtn: string;
+        backToSelectBtn: string;
+        confirmStepTitle: string;
+        confirmStepModeBTitle: string;
+        typePhraseLabel: (phrase: string) => string;
+        typePhrasePlaceholder: string;
+        confirmModeABtn: string;
+        confirmModeBBtn: string;
+        clearingBtn: string;
+        closeBtn: string;
+        successFeature: (count: number) => string;
+        successAll: (count: number) => string;
+        errorFailed: string;
+      };
     };
   };
   sync: {
@@ -727,6 +856,8 @@ export interface TranslationSchema {
     synced: string;
     syncFailed: string;
     offline: string;
+    offlineBannerTitle: string;
+    offlineBannerDesc: string;
     pendingCount: (count: number) => string;
     pwaInstallBtn: string;
     pwaInstallIosBtn: string;
@@ -766,9 +897,73 @@ export interface TranslationSchema {
     shapes: {
       rectangle: string;
       rounded_rect: string;
+      square: string;
+      circle: string;
       ellipse: string;
+      triangle: string;
+      right_triangle: string;
       diamond: string;
+      pentagon: string;
+      hexagon: string;
+      octagon: string;
+      line_straight: string;
+      line_dashed: string;
+      line_dotted: string;
+      arrow_single: string;
+      arrow_double: string;
+      arrow_curved: string;
+      star_5: string;
+      star_6: string;
+      star_8: string;
+      heart: string;
+      speech_bubble: string;
+      cloud: string;
+      lightning: string;
+      cross_plus: string;
+      bracket_left: string;
+      bracket_right: string;
+      trapezoid: string;
+      parallelogram: string;
+      cylinder: string;
+      arch: string;
+      crescent: string;
       frame: string;
+    };
+    shapeGroups: {
+      basic: string;
+      lines_arrows: string;
+      stars_decorative: string;
+      additional: string;
+    };
+    shapeLibraryTitle: string;
+    shapeStyleLabel: string;
+    shapeStyleModes: {
+      filled_outline: string;
+      filled: string;
+      outline: string;
+    };
+    fillOpacityLabel: string;
+    textColorLabel: string;
+    backgroundSurfaceLabel: string;
+    backgroundCustomColorLabel: string;
+    backgroundGroups: {
+      light_neutral: string;
+      neutral_greys: string;
+      dark_tones: string;
+      warm_pastel: string;
+      cool_pastel: string;
+    };
+    colorPicker: {
+      spectrumLabel: string;
+      hueLabel: string;
+      palettes: {
+        basic: string;
+        neutral: string;
+        pastel: string;
+        warm: string;
+        cool: string;
+        dark: string;
+      };
     };
     strokeColor: string;
     strokeSize: string;
@@ -927,6 +1122,28 @@ export interface TranslationSchema {
     extractingPalette: string;
     deleteStrokeLabel: string;
     noSavedColors: string;
+    presetElementsBtn: string;
+    presetElementsTitle: string;
+    presetElementsDesc: string;
+    presets: Record<CanvasElementPresetKind, string>;
+    presetsDesc: Record<CanvasElementPresetKind, string>;
+    emptyZeroCanvasesTitle: string;
+    emptyZeroCanvasesDesc: string;
+    personalTemplatesTitle: string;
+    personalTemplatesDesc: string;
+    personalTemplatesBadge: string;
+    saveAsPersonalTemplateBtn: string;
+    saveSelectionAsTemplateBtn: string;
+    personalTemplateNamePlaceholder: string;
+    personalTemplateEmpty: string;
+    applyPersonalTemplateBtn: string;
+    insertTemplateElementsBtn: string;
+    exportTemplateJsonBtn: string;
+    importTemplateJsonBtn: string;
+    importTemplateError: string;
+    importTemplateSuccess: (name: string) => string;
+    savedTemplateSuccess: (name: string) => string;
+    confirmDeleteTemplate: string;
   };
   formatters: {
     justNow: string;

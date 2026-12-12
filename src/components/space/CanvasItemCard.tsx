@@ -28,23 +28,43 @@ interface CanvasItemCardProps {
 
 const TONE_SURFACE_CLASSES: Record<NoteTone, string> = {
   paper:
-    'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/12',
+    'bg-white dark:bg-[#2E302C] border-[#C8C4B8] dark:border-[#555850]',
   sand:
-    'bg-[#FAF5E8] dark:bg-[#2B271D] border-[#D8CCA8] dark:border-[#5D5238]',
+    'bg-[#F5E9C8] dark:bg-[#3B3423] border-[#CBB37A] dark:border-[#7F6E45]',
   sage:
-    'bg-[#EEF3EF] dark:bg-[#1E2924] border-[#C1D1C6] dark:border-[#395246]',
+    'bg-[#DFECE2] dark:bg-[#24372E] border-[#93B39D] dark:border-[#4D7360]',
   mist:
-    'bg-[#EFF3F6] dark:bg-[#1E252B] border-[#C6D2DC] dark:border-[#3B4B59]',
+    'bg-[#E0EBF4] dark:bg-[#25323E] border-[#95AFC6] dark:border-[#516E87]',
   clay:
-    'bg-[#F7F0EC] dark:bg-[#2A2220] border-[#DFCAC0] dark:border-[#59433D]',
+    'bg-[#F3DFD6] dark:bg-[#3B2B27] border-[#C89D8B] dark:border-[#7E5B52]',
 };
 
 const TONE_SWATCHES: Array<{ tone: NoteTone; swatchClass: string }> = [
-  { tone: 'paper', swatchClass: 'bg-white border-[#1E1F1C]/25' },
-  { tone: 'sand', swatchClass: 'bg-[#EFE2BE] border-[#B9A773]' },
-  { tone: 'sage', swatchClass: 'bg-[#D3E3D8] border-[#83A790]' },
-  { tone: 'mist', swatchClass: 'bg-[#D4E1EB] border-[#8AA4B8]' },
-  { tone: 'clay', swatchClass: 'bg-[#EAD5CB] border-[#B8907E]' },
+  {
+    tone: 'paper',
+    swatchClass:
+      'bg-white dark:bg-[#2E302C] border-[#B6B2A6] dark:border-[#6A6E64]',
+  },
+  {
+    tone: 'sand',
+    swatchClass:
+      'bg-[#EFE0B4] dark:bg-[#49402B] border-[#B89F62] dark:border-[#8F7C4E]',
+  },
+  {
+    tone: 'sage',
+    swatchClass:
+      'bg-[#CEE2D3] dark:bg-[#2D4539] border-[#7DA48B] dark:border-[#59846E]',
+  },
+  {
+    tone: 'mist',
+    swatchClass:
+      'bg-[#CFE0EE] dark:bg-[#2D3E4D] border-[#7E9EB8] dark:border-[#5D7E9A]',
+  },
+  {
+    tone: 'clay',
+    swatchClass:
+      'bg-[#ECCFC2] dark:bg-[#48342F] border-[#B78876] dark:border-[#8C655B]',
+  },
 ];
 
 export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
@@ -222,23 +242,23 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
         zIndex: item.zIndex,
       }}
       className={`group absolute flex flex-col rounded-xl border transition-shadow ${
-        TONE_SURFACE_CLASSES[item.tone]
+        TONE_SURFACE_CLASSES[item.tone] ?? TONE_SURFACE_CLASSES.paper
       } ${
         isSelected
-          ? 'ring-2 ring-[#2F5E4E] dark:ring-[#6BAF96] shadow-md'
+          ? 'ring-2 ring-[#2F5E4E] dark:ring-[#78C4A8] shadow-[0_8px_22px_rgba(30,31,28,0.15)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.62)]'
           : isHighlighted
-            ? 'ring-2 ring-[#B68A45] shadow-md'
-            : 'shadow-xs hover:shadow-sm'
+            ? 'ring-2 ring-[#B68A45] dark:ring-[#D9A758] shadow-[0_8px_22px_rgba(30,31,28,0.15)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.62)]'
+            : 'shadow-[0_2px_8px_rgba(30,31,28,0.08),0_1px_2px_rgba(30,31,28,0.04)] hover:shadow-[0_6px_16px_rgba(30,31,28,0.12),0_2px_4px_rgba(30,31,28,0.06)] dark:shadow-[0_4px_14px_rgba(0,0,0,0.48),0_1px_3px_rgba(0,0,0,0.32)] dark:hover:shadow-[0_8px_22px_rgba(0,0,0,0.6),0_2px_6px_rgba(0,0,0,0.4)]'
       }`}
     >
       {/* Card Top Handle Bar (touch-none so touch drag works smoothly) */}
       <div
         onPointerDown={handleStartDrag}
-        className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1.5 border-b border-[#1E1F1C]/6 dark:border-white/8 cursor-grab active:cursor-grabbing touch-none"
+        className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1.5 border-b border-[#1E1F1C]/12 dark:border-white/14 cursor-grab active:cursor-grabbing touch-none"
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <GripHorizontal className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#9D9A93] shrink-0" />
-          <span className="text-[11px] text-[#6E6C66] dark:text-[#A8A49B] truncate">
+          <GripHorizontal className="w-3.5 h-3.5 text-[#6E6B64] dark:text-[#A8A49B] shrink-0" />
+          <span className="text-[11px] font-medium text-[#5C5A54] dark:text-[#B0ACA2] truncate">
             {s.cardTypes[item.type]}
           </span>
         </div>
@@ -254,7 +274,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
                 }}
                 title={s.tonePaletteAria}
                 aria-label={s.tonePaletteAria}
-                className="p-1 rounded hover:bg-[#1E1F1C]/8 dark:hover:bg-white/10 text-[#6E6C66] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                className="p-1 rounded hover:bg-[#1E1F1C]/8 dark:hover:bg-white/12 text-[#5C5A54] dark:text-[#B0ACA2] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
               >
                 <Palette className="w-3.5 h-3.5" />
               </button>
@@ -262,7 +282,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
               {tonePickerOpen && (
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute right-0 top-7 z-30 flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 shadow-md"
+                  className="absolute right-0 top-7 z-30 flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-white dark:bg-[#2A2C28] border border-[#C8C4B8] dark:border-[#555850] shadow-lg"
                 >
                   {TONE_SWATCHES.map((dot) => {
                     const toneLabel = s.tones[dot.tone];
@@ -278,7 +298,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
                         }}
                         className={`w-4 h-4 rounded-full border cursor-pointer ${dot.swatchClass} ${
                           item.tone === dot.tone
-                            ? 'ring-2 ring-[#2F5E4E] scale-110'
+                            ? 'ring-2 ring-[#2F5E4E] dark:ring-[#78C4A8] ring-offset-1 ring-offset-white dark:ring-offset-[#2A2C28] scale-110'
                             : ''
                         }`}
                       />
@@ -311,7 +331,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
               }}
               title={s.editContent}
               aria-label={s.editContent}
-              className="p-1 rounded hover:bg-[#1E1F1C]/8 dark:hover:bg-white/10 text-[#6E6C66] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+              className="p-1 rounded hover:bg-[#1E1F1C]/8 dark:hover:bg-white/12 text-[#5C5A54] dark:text-[#B0ACA2] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
             >
               <Pencil className="w-3.5 h-3.5" />
             </button>
@@ -325,7 +345,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
             }}
             title={s.deleteItem}
             aria-label={s.deleteItem}
-            className="p-1 rounded hover:bg-red-500/10 text-[#6E6C66] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+            className="p-1 rounded hover:bg-red-500/12 text-[#5C5A54] dark:text-[#B0ACA2] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -374,14 +394,14 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
         ) : (
           <>
             {item.title && (
-              <h3 className="text-[14px] font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] leading-snug mb-1.5 shrink-0 truncate">
+              <h3 className="text-[14px] font-semibold text-[#1E1F1C] dark:text-[#F0EEE8] leading-snug mb-1.5 shrink-0 truncate">
                 {item.title}
               </h3>
             )}
 
             {item.type === 'image' && (
               <div className="flex-1 min-h-0 flex flex-col gap-2">
-                <div className="flex-1 min-h-0 rounded-lg overflow-hidden bg-[#ECEAE3] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 flex items-center justify-center">
+                <div className="flex-1 min-h-0 rounded-lg overflow-hidden bg-[#ECEAE3] dark:bg-[#1D1F1C] border border-[#1E1F1C]/12 dark:border-white/14 flex items-center justify-center">
                   {objectUrl && !imageLoadError ? (
                     <img
                       src={objectUrl}
@@ -391,13 +411,13 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
                       className="w-full h-full object-contain select-none pointer-events-none"
                     />
                   ) : (
-                    <div className="p-3 text-center text-xs text-[#6E6C66] dark:text-[#9D9A93]">
+                    <div className="p-3 text-center text-xs text-[#5C5A54] dark:text-[#B0ACA2]">
                       {s.imageFallback}
                     </div>
                   )}
                 </div>
                 {item.content && (
-                  <p className="text-xs text-[#57554F] dark:text-[#B8B4AB] line-clamp-2 shrink-0">
+                  <p className="text-xs text-[#4E4C46] dark:text-[#C4C0B7] line-clamp-2 shrink-0">
                     {item.content}
                   </p>
                 )}
@@ -406,14 +426,14 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
 
             {item.type === 'document' && (
               <div className="flex-1 min-h-0 flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#F6F5F0] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 shrink-0">
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#F4F2EC] dark:bg-[#1F211E] border border-[#1E1F1C]/12 dark:border-white/14 shrink-0">
                   <div className="flex items-center gap-2 min-w-0">
-                    <FileText className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96] shrink-0" />
+                    <FileText className="w-4 h-4 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                      <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#F0EEE8] truncate">
                         {item.fileName || item.title}
                       </div>
-                      <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
+                      <div className="text-[11px] text-[#5C5A54] dark:text-[#B0ACA2] font-tabular">
                         {formatFileSize(item.fileSize, language)}
                       </div>
                     </div>
@@ -424,19 +444,19 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
                       download={item.fileName || 'document'}
                       onClick={(e) => e.stopPropagation()}
                       title={s.downloadDoc}
-                      className="p-1.5 rounded hover:bg-[#1E1F1C]/8 dark:hover:bg-white/10 text-[#4F4D47] dark:text-[#C2BEB5] shrink-0"
+                      className="p-1.5 rounded hover:bg-[#1E1F1C]/8 dark:hover:bg-white/10 text-[#4F4D47] dark:text-[#C8C4BB] shrink-0"
                     >
                       <Download className="w-3.5 h-3.5" />
                     </a>
                   )}
                 </div>
                 {item.textPreview ? (
-                  <div className="flex-1 min-h-0 overflow-y-auto text-xs leading-relaxed text-[#46443F] dark:text-[#D1CEC6] whitespace-pre-wrap bg-[#FAF9F6] dark:bg-[#1A1B19] rounded p-2 border border-[#1E1F1C]/6 dark:border-white/8">
+                  <div className="flex-1 min-h-0 overflow-y-auto text-xs leading-relaxed text-[#3A3834] dark:text-[#D7D4CC] whitespace-pre-wrap bg-[#FAF9F6] dark:bg-[#1F211E] rounded p-2 border border-[#1E1F1C]/10 dark:border-white/12">
                     {item.textPreview}
                   </div>
                 ) : (
                   item.content && (
-                    <p className="text-xs text-[#57554F] dark:text-[#B8B4AB] overflow-y-auto">
+                    <p className="text-xs text-[#4E4C46] dark:text-[#C4C0B7] overflow-y-auto">
                       {item.content}
                     </p>
                   )
@@ -447,7 +467,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
             {item.type === 'url' && (
               <div className="flex-1 min-h-0 flex flex-col justify-between gap-2">
                 {item.content && (
-                  <p className="text-xs leading-relaxed text-[#4F4D47] dark:text-[#C2BEB5] overflow-y-auto">
+                  <p className="text-xs leading-relaxed text-[#45433E] dark:text-[#C8C4BB] overflow-y-auto">
                     {item.content}
                   </p>
                 )}
@@ -457,7 +477,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(e) => e.stopPropagation()}
-                    className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white/80 dark:bg-[#171816] hover:bg-white dark:hover:bg-[#1F201E] border border-[#1E1F1C]/10 dark:border-white/12 text-xs text-[#2F5E4E] dark:text-[#78C4A8] font-medium transition-colors shrink-0"
+                    className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white/85 dark:bg-[#1F211E] hover:bg-white dark:hover:bg-[#272A26] border border-[#1E1F1C]/14 dark:border-white/16 text-xs text-[#265243] dark:text-[#7ECBB0] font-medium transition-colors shrink-0"
                   >
                     <span className="flex items-center gap-1.5 min-w-0 truncate">
                       <Link2 className="w-3.5 h-3.5 shrink-0" />
@@ -470,9 +490,9 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
             )}
 
             {(item.type === 'note' || item.type === 'long_note') && (
-              <div className="flex-1 min-h-0 overflow-y-auto text-[13px] leading-relaxed text-[#2D2E2A] dark:text-[#E2DFD7] whitespace-pre-wrap select-text">
+              <div className="flex-1 min-h-0 overflow-y-auto text-[13px] leading-relaxed text-[#262723] dark:text-[#E4E1D9] whitespace-pre-wrap select-text">
                 {item.content || (
-                  <span className="text-[#8A8780] dark:text-[#78756E] italic">
+                  <span className="text-[#6E6B64] dark:text-[#A4A096] italic">
                     {s.emptyNoteHint}
                   </span>
                 )}
@@ -487,7 +507,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
         data-resize-handle="true"
         onPointerDown={handleStartResize}
         title={s.resizeHandleTitle}
-        className="absolute right-1 bottom-1 w-6 h-6 sm:w-5 sm:h-5 flex items-center justify-center cursor-nwse-resize touch-none text-[#8A8780] dark:text-[#9D9A93] opacity-75 md:opacity-50 md:group-hover:opacity-100 transition-opacity"
+        className="absolute right-1 bottom-1 w-6 h-6 sm:w-5 sm:h-5 flex items-center justify-center cursor-nwse-resize touch-none text-[#6E6B64] dark:text-[#A8A49B] opacity-75 md:opacity-55 md:group-hover:opacity-100 transition-opacity"
       >
         <Maximize2 className="w-3 h-3 rotate-90" />
       </div>

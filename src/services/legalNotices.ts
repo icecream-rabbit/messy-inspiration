@@ -9,9 +9,10 @@ import { AppLanguage, LegalNoticeDocId, LegalNoticeState } from '../types/models
  *   (`src/services/dataPortability.ts`), and `sync_service_config` is not included in exports.
  *   TXT export writes plain text content without credentials.
  * - Remote Sync: Disabled by default (`syncEngine.ts`). When enabled with a custom URL, syncs only
- *   `canvas_item`, `creative_canvas`, `chat_thread`, `archive_record`, `creative_preview`, and `ai_summary`.
- *   `stripBlobsForTransport()` removes binary blobs (`blob`) from `canvas_item`, `creative_canvas`, and
- *   `chat_thread` attachments; AI API keys (`AI_CONNECTIONS`) are never synced.
+ *   `messy_space`, `canvas_item`, `creative_canvas`, `chat_thread`, `archive_record`, `creative_preview`,
+ *   and `ai_summary`. Private `personalTemplates` (`isPrivateLocal: true`) are strictly local and excluded
+ *   from remote sync. `stripBlobsForTransport()` removes binary blobs (`blob`) from `canvas_item`,
+ *   `creative_canvas`, and `chat_thread` attachments; AI API keys (`AI_CONNECTIONS`) are never synced.
  * - AI Mode vs Anti-AI Mode: `assertAiModeAllowed()` blocks Buddy chat, AI summaries, and endpoint tests
  *   in Anti-AI Mode (`src/services/workspaceMode.ts`). In AI Mode, Buddy chat sends system prompt,
  *   up to 12 recent history messages, current text prompt, and up to 6 messages per authorised archive
@@ -106,7 +107,7 @@ const NOTICES_EN: LegalNoticeBundle = {
   aboutProjectTitle: 'About This Project',
   aboutProjectItems: [
     { label: 'Maintained by', value: 'An independent creator' },
-    { label: 'Last Updated', value: '2026-12-07' },
+    { label: 'Last Updated', value: '2026-12-10' },
   ],
   welcome: {
     badge: 'Local-First Creative Workspace · Quick Overview',
@@ -161,25 +162,26 @@ const NOTICES_EN: LegalNoticeBundle = {
         {
           heading: '1. Information the Application Handles',
           paragraphs: [
-            'Messy Inspiration handles only the creative materials and settings you create, paste, or import locally—such as Messy Space notes and attachments, Creative Canvases, Creative Preview concepts, Creative Version snapshots, Source & Reference records (including locally stored images and rights notes), Manual Process Journal entries, and (in AI Mode) Buddy chats and imported external AI archives.',
+            'Messy Inspiration handles only the creative materials and settings you create, paste, or import locally across its separated workspaces—including multiple Messy Spaces (notes and attachments), Creative Canvases (alongside optional built-in element presets and private local Personal Templates), multiple Creative Previews (including Main Canon and isolated IF/AU/branching concepts), Creative Version snapshots, Source & Reference records (including locally stored images and rights notes), Manual Process Journal entries, and (in AI Mode) Buddy chats and imported external AI archives.',
             'If you choose to enter an AI API key or Remote Sync token in Settings, those credentials are stored locally in your browser database so your browser can send requests when you trigger them. Messy Inspiration has no user accounts, advertising trackers, or built-in analytics.',
           ],
         },
         {
-          heading: '2. Local Storage & Security Boundaries',
+          heading: '2. Local Storage, Workspace Separation & Security Boundaries',
           paragraphs: [
             'Your creative materials are stored locally by default. Workspace content and application records are stored in your browser’s IndexedDB (messy-inspiration-db), lightweight preferences (such as language, theme, and workspace mode) are stored in Local Storage, and the offline application shell is stored in the Service Worker Cache API.',
+            'Messy Space, Creative Canvas, and Creative Preview operate as distinct, separated workspaces by design. Within Creative Preview, multiple projects and timelines (such as Main Canon versus IF Timelines, AU, Paro, or branching concepts) remain isolated by default—editing a branched or IF/AU preview never modifies Main Canon unless you explicitly link items as shared. Built-in layout and element presets ship inside the app, whereas Personal Templates you save stay strictly private and local on your device unless you choose to export them.',
             'Browser storage is not encrypted by the application and is not a permanent backup. Malicious scripts running in the same browser context or unauthorised access to your device could read locally stored data.',
           ],
         },
         {
           heading: '3. When Network Requests or Data Transfers Occur',
           paragraphs: [
-            'By default, Messy Inspiration does not upload your creative materials to a developer server. Normal online visits may still load external website resources, and your workspace content leaves your device only when you configure and actively use optional connected features:',
+            'By default, Messy Inspiration does not upload your creative materials to a developer server or external database. Normal online visits may still load external website resources, and your workspace content leaves your device only when you configure and actively use optional connected features:',
           ],
           bullets: [
-            'Optional External AI Connections (AI Mode only): External AI providers only receive information when you configure an endpoint and actively trigger an AI feature. Depending on the feature you trigger, your browser sends: connection test probes, Buddy chat system prompts with recent conversation messages and explicitly authorised external archive excerpts (without binary file attachments), or selected authorised source text excerpts for AI Summary. Simulated Buddy replies and Anti-AI Mode make zero AI API requests.',
-            'Optional Remote Sync (disabled by default): Remote Sync only operates when you enter a custom sync server URL in Settings → Data Management and enable sync. When enabled, supported workspace text records and metadata are transmitted, while saved AI API keys and binary media blobs (images and file attachments) are excluded and are not included in remote synchronization.',
+            'Optional External AI Connections (AI Mode only): External AI providers only receive information when you configure an endpoint and actively trigger an AI feature. Depending on the feature you trigger, your browser sends only the specific prompt, context, or selected authorised excerpts you chose to submit (without binary file attachments). Simulated Buddy replies and Anti-AI Mode make zero AI API requests.',
+            'Optional Remote Sync (disabled by default): Remote Sync only operates when you enter a custom sync server URL in Settings → Data Management and enable sync. When enabled, supported workspace text records and metadata (Spaces, Canvas items, Canvases, Previews, Buddy threads, external AI archives, and AI summaries) are transmitted, while Private Personal Templates, saved AI API keys, and binary media blobs (images and file attachments) are excluded and remain strictly local.',
             'Source URL Checks: When you manually click to check a source URL in Source & Reference Tracker, your browser may send a request to that external website.',
             'Google Fonts: When externally hosted fonts are loaded during online use, Google Fonts may receive requests for stylesheets and font files.',
           ],
@@ -194,8 +196,8 @@ const NOTICES_EN: LegalNoticeBundle = {
         {
           heading: '5. Managing, Exporting & Deleting Your Data',
           paragraphs: [
-            'You can export full or selective backups (ZIP, JSON, TXT) anytime in Settings → Data Management. Both ZIP and JSON exports exclude saved AI API keys (and TXT exports plain text only without credentials).',
-            'Deleting individual records or resetting sample data removes or replaces those records in the application’s IndexedDB stores, while browser-level preferences in Local Storage or offline shell files in the Service Worker Cache API remain until you clear site data through your browser controls.',
+            'You can export full or selective backups (ZIP, JSON, TXT) anytime in Settings → Data Management—or export clean JSON template files that exclude private provenance links and media blobs. Both ZIP and JSON backups exclude saved AI API keys (and TXT exports plain text only without credentials). Keeping regular independent backups remains your responsibility.',
+            'Deleting individual Spaces, Canvases, Previews, Personal Templates, or resetting sample data removes or replaces those records in the application’s IndexedDB stores, while browser-level preferences in Local Storage or offline shell files in the Service Worker Cache API remain until you clear site data through your browser controls.',
           ],
         },
         {
@@ -282,7 +284,8 @@ const NOTICES_EN: LegalNoticeBundle = {
             'Do not treat browser storage on a single device as a permanent archive. Export regular backups:',
           ],
           bullets: [
-            'Full or Selective ZIP Backup: Go to Settings → Data Management → Export and choose ZIP to preserve text records alongside locally stored images, attachments, version snapshots, references, and journal entries (saved AI API keys are omitted from export files for safety).',
+            'Full or Selective ZIP Backup: Go to Settings → Data Management → Export and choose ZIP to preserve Spaces, Creative Canvases, Creative Previews, Private Personal Templates, locally stored images, attachments, version snapshots, references, and journal entries (saved AI API keys are omitted from export files for safety).',
+            'Clean Template Sharing: To reuse or share a Canvas or Preview structure without personal notes or links, export a clean JSON template directly from the Personal Templates panel.',
             'Moving Across Browsers, Devices, or Origins: Export a ZIP backup in your current browser, then use Import on another browser, device, or origin (Merge or Replace).',
             'Browser Persistent Storage: Where supported, clicking "Request Persistent Storage" in Data Management may reduce automatic eviction risk—though it does not replace backups.',
           ],
@@ -302,7 +305,7 @@ const NOTICES_ZH_TW: LegalNoticeBundle = {
   aboutProjectTitle: '關於本專案',
   aboutProjectItems: [
     { label: '維護者', value: '獨立創作者' },
-    { label: '最後更新', value: '2026-12-07' },
+    { label: '最後更新', value: '2026-12-10' },
   ],
   welcome: {
     badge: '本地優先創作空間 · 快速概覽',
@@ -354,25 +357,26 @@ const NOTICES_ZH_TW: LegalNoticeBundle = {
         {
           heading: '1. 應用程式處理哪些資訊',
           paragraphs: [
-            'Messy Inspiration 僅處理你在工作區內主動建立、貼上或匯入的創作內容與設定，包括：零散空間筆記與附件、創意畫布、創意預覽構想、創意版本快照、來源與參考追蹤紀錄（含儲存在本機的圖片與權利備註）、手動創作歷程日誌，以及（在 AI 模式下）夥伴對話紀錄與你匯入的外部 AI 對話存檔。',
+            'Messy Inspiration 僅處理你在各自獨立的工作區內主動建立、貼上或匯入的創作內容與設定，包括：多個零散空間（筆記與附件）、創意畫布（含內建元素預設與僅存本機的個人範本）、多個創意預覽（含本篇與彼此隔離的 IF／AU／分支版本）、創意版本快照、來源與參考追蹤紀錄（含儲存在本機的圖片與權利備註）、手動創作歷程日誌，以及（在 AI 模式下）夥伴對話紀錄與你匯入的外部 AI 對話存檔。',
             '如果你選擇在「設定」中輸入 AI API 金鑰或遠端同步權杖，這些憑證會保存在你瀏覽器的本機資料庫中，以便在你觸發連線時發送請求。本應用不設使用者帳號，也不含廣告追蹤器或內建行為分析。',
           ],
         },
         {
-          heading: '2. 本機儲存與安全邊界',
+          heading: '2. 本機儲存、工作區隔離與安全邊界',
           paragraphs: [
             '你的創作內容預設儲存在本機。工作區內容與應用程式紀錄存放於目前瀏覽器的 IndexedDB（messy-inspiration-db），輕量介面偏好（例如語言、主題與工作區模式）存放於 Local Storage，離線應用程式外殼則存放於 Service Worker Cache API。',
+            '「零散空間」、「創意畫布」與「創意預覽」依設計維持為三個彼此區隔的工作區。在「創意預覽」中，多個預覽與時間線（例如本篇 Canon 與 IF 時間線／AU／Paro／分支構想）預設彼此獨立隔離——編輯分支或 IF／AU 版本絕不會改動本篇內容，除非你明確將特定條目標記為跨預覽共享。系統內建的佈局與元素預設隨應用程式提供，而你儲存的個人範本預設僅私密保留於本機裝置，不會自動同步或上傳。',
             '應用程式不會對瀏覽器儲存進行加密，瀏覽器儲存亦非永久備份。同瀏覽器環境下執行的惡意腳本或未經授權存取你裝置的人員，仍有可能讀取本機儲存的資料。',
           ],
         },
         {
           heading: '3. 何時會產生網路請求或資料傳輸',
           paragraphs: [
-            '預設情況下，Messy Inspiration 不會將你的創作內容上傳至開發者伺服器。正常連網瀏覽時仍可能載入外部網頁資源；而你的工作區內容只會在你設定並主動使用以下可選連線功能時離開裝置：',
+            '預設情況下，Messy Inspiration 不會將你的創作內容上傳至開發者伺服器或外部資料庫。正常連網瀏覽時仍可能載入外部網頁資源；而你的工作區內容只會在你設定並主動使用以下可選連線功能時離開裝置：',
           ],
           bullets: [
-            '可選外部 AI 連線（僅限 AI 模式）：僅當你設定端點並主動觸發 AI 功能時，外部 AI 供應商才會收到相關資訊。依觸發的功能不同，瀏覽器會傳送：連線測試探測、夥伴對話系統提示與近期對話訊息及明確授權的外部存檔節錄（不含二進位附件），或 AI 摘要所選取的已授權來源文字節錄。模擬夥伴回覆與 Anti-AI 模式不會發送任何 AI API 請求。',
-            '可選遠端同步（預設關閉）：僅當你在「設定 → 資料管理」填入自訂同步伺服器 URL 並啟用同步時才會運作。啟用後會傳送支援的工作區文字紀錄與中繼資料，而儲存的 AI API 金鑰與二進位媒體檔案（圖片與檔案附件）會被排除，不會包含在遠端同步中。',
+            '可選外部 AI 連線（僅限 AI 模式）：僅當你設定端點並主動觸發 AI 功能時，外部 AI 供應商才會收到相關資訊，且僅傳送你所選取與觸發的特定提示詞、對話脈絡或已授權文字節錄（不含二進位附件）。模擬夥伴回覆與無 AI（Anti-AI）模式不會發送任何 AI API 請求。',
+            '可選遠端同步（預設關閉）：僅當你在「設定 → 資料管理」填入自訂同步伺服器 URL 並啟用同步時才會運作。啟用後會傳送支援的工作區文字紀錄與中繼資料（零散空間、空間條目、創意畫布、創意預覽、夥伴對話、外部 AI 存檔與 AI 摘要），而私人本機個人範本、已儲存的 AI API 金鑰與二進位媒體檔案（圖片與檔案附件）會被排除並僅留存本機。',
             '來源網址檢查：當你在「來源與參考追蹤」手動點擊檢查來源網址時，瀏覽器可能會對該外部網站發送請求。',
             'Google Fonts：在連網使用並載入外部託管的字型時，Google Fonts 可能會收到樣式表與字型檔案請求。',
           ],
@@ -387,8 +391,8 @@ const NOTICES_ZH_TW: LegalNoticeBundle = {
         {
           heading: '5. 管理、匯出與刪除資料',
           paragraphs: [
-            '你可隨時在「設定 → 資料管理」匯出完整或選取的備份（ZIP、JSON、TXT）。ZIP 與 JSON 匯出皆會排除已儲存的 AI API 金鑰（TXT 則僅匯出純文字而不含憑證）。',
-            '刪除單筆紀錄或重置範例資料會移除或替換應用程式 IndexedDB 儲存區中的該等紀錄；而 Local Storage 中的瀏覽器層級偏好設定或 Service Worker Cache API 中的離線外殼檔案，則會保留至你透過瀏覽器控制項目清除網站資料為止。',
+            '你可隨時在「設定 → 資料管理」匯出完整或選取的備份（ZIP、JSON、TXT），或匯出已清除來源關聯與媒體二進位檔的乾淨 JSON 範本檔。ZIP 與 JSON 匯出皆會排除已儲存的 AI API 金鑰（TXT 則僅匯出純文字而不含憑證）。保留定期的個人獨立備份仍屬你自身的責任。',
+            '刪除單個零散空間、創意畫布、創意預覽、個人範本或重置範例資料會移除或替換應用程式 IndexedDB 儲存區中的該等紀錄；而 Local Storage 中的瀏覽器層級偏好設定或 Service Worker Cache API 中的離線外殼檔案，則會保留至你透過瀏覽器控制項目清除網站資料為止。',
           ],
         },
         {
@@ -473,7 +477,8 @@ const NOTICES_ZH_TW: LegalNoticeBundle = {
             '切勿將單一裝置上的瀏覽器儲存視為永久封存。請定期匯出備份：',
           ],
           bullets: [
-            '完整或分類 ZIP 備份：前往「設定 → 資料管理 → 匯出」選擇 ZIP，可同時保存文字紀錄與儲存在本機的圖片、附件、版本快照、參考資料與日誌（為安全起見，匯出檔會略過已儲存的 AI API 金鑰）。',
+            '完整或分類 ZIP 備份：前往「設定 → 資料管理 → 匯出」選擇 ZIP，可同時保存零散空間、創意畫布、創意預覽、私人個人範本，以及儲存在本機的圖片、附件、版本快照、參考資料與日誌（為安全起見，匯出檔會略過已儲存的 AI API 金鑰）。',
+            '乾淨範本分享：若要在不含個人筆記或來源關聯的情況下重用或分享畫布／預覽結構，可從個人範本面板直接匯出乾淨的 JSON 範本檔。',
             '跨瀏覽器、裝置或來源搬遷：在目前瀏覽器匯出 ZIP 備份後，於另一款瀏覽器、裝置或來源透過「匯入」（合併或覆蓋）恢復。',
             '瀏覽器持久儲存權限：在支援的瀏覽器中，於「資料管理」點擊「申請瀏覽器永久儲存權限」可降低瀏覽器自動回收空間的風險，但仍無法取代備份。',
           ],
@@ -493,7 +498,7 @@ const NOTICES_ZH_CN: LegalNoticeBundle = {
   aboutProjectTitle: '关于本项目',
   aboutProjectItems: [
     { label: '维护者', value: '独立创作者' },
-    { label: '最后更新', value: '2026-12-07' },
+    { label: '最後更新', value: '2026-12-10' },
   ],
   welcome: {
     badge: '本地优先创作空间 · 快速概览',
@@ -543,43 +548,44 @@ const NOTICES_ZH_CN: LegalNoticeBundle = {
       subtitle: '以平实语言说明应用处理哪些信息、数据存放在何处，以及何时会离开你的设备。',
       sections: [
         {
-          heading: '1. 应用处理哪些信息',
+          heading: '1. 應用程式處理哪些資訊',
           paragraphs: [
-            'Messy Inspiration 仅处理你在工作区内主动创建、粘贴或导入的创作材料与设置，包括：零散空间笔记与附件、创意画布、创意预览构想、创意版本快照、来源与参考追踪记录（含储存在本地的图片与权利备注）、手动创作历程日志，以及（在 AI 模式下）伙伴对话记录与你导入的外部 AI 对话存档。',
-            '如果你选择在“设置”中输入 AI API 密钥或远程同步令牌，这些凭据会保存在你浏览器的本地数据库中，以便在你触发连接时发出请求。本应用不设用户账号，也不包含广告跟踪器或内置行为分析。',
+            'Messy Inspiration 僅處理你在各自獨立的工作區內主動建立、貼上或匯入的創作內容與設定，包括：多個零散空間（筆記與附件）、創意畫布（含內建元素預設與僅存本機的個人範本）、多個創意預覽（含本篇與彼此隔離的 IF／AU／分支版本）、創意版本快照、來源與參考追蹤紀錄（含儲存在本機的圖片與權利備註）、手動創作歷程日誌，以及（在 AI 模式下）夥伴對話紀錄與你匯入的外部 AI 對話存檔。',
+            '如果你選擇在「設定」中輸入 AI API 金鑰或遠端同步權杖，這些憑證會保存在你瀏覽器的本機資料庫中，以便在你觸發連線時發送請求。本應用不設使用者帳號，也不含廣告追蹤器或內建行為分析。',
           ],
         },
         {
-          heading: '2. 本地存储与安全边界',
+          heading: '2. 本機儲存、工作區隔離與安全邊界',
           paragraphs: [
-            '你的创作材料默认保存在本地。工作区内容与应用记录储存在当前浏览器的 IndexedDB（messy-inspiration-db），轻量偏好设置（例如语言、主题与工作区模式）储存在 Local Storage，离线应用外壳则储存在 Service Worker Cache API 中。',
-            '应用不会对浏览器存储进行加密，浏览器存储亦非永久备份。同浏览器环境下运行的恶意脚本或未经授权访问你设备的人员，仍有可能读取本地存储的数据。',
+            '你的創作內容預設儲存在本機。工作區內容與應用程式紀錄存放於目前瀏覽器的 IndexedDB（messy-inspiration-db），輕量介面偏好（例如語言、主題與工作區模式）存放於 Local Storage，離線應用程式外殼則存放於 Service Worker Cache API。',
+            '「零散空間」、「創意畫布」與「創意預覽」依設計維持為三個彼此區隔的工作區。在「創意預覽」中，多個預覽與時間線（例如本篇 Canon 與 IF 時間線／AU／Paro／分支構想）預設彼此獨立隔離——編輯分支或 IF／AU 版本絕不會改動本篇內容，除非你明確將特定條目標記為跨預覽共享。系統內建的佈局與元素預設隨應用程式提供，而你儲存的個人範本預設僅私密保留於本機裝置，不會自動同步或上傳。',
+            '應用程式不會對瀏覽器儲存進行加密，瀏覽器儲存亦非永久備份。同瀏覽器環境下執行的惡意腳本或未經授權存取你裝置的人員，仍有可能讀取本機儲存的資料。',
           ],
         },
         {
-          heading: '3. 何时会产生网络请求或数据传输',
+          heading: '3. 何時會產生網路請求或資料傳輸',
           paragraphs: [
-            '默认情况下，Messy Inspiration 不会将你的创作材料上传至开发者服务器。正常联网访问时仍可能加载外部网站资源；而你的工作区内容仅在你配置并主动使用以下可选联网功能时才会离开设备：',
+            '預設情況下，Messy Inspiration 不會將你的創作內容上傳至開發者伺服器或外部資料庫。正常連網瀏覽時仍可能載入外部網頁資源；而你的工作區內容只會在你設定並主動使用以下可選連線功能時離開裝置：',
           ],
           bullets: [
-            '可选外部 AI 连接（仅限 AI 模式）：仅当你配置端点并主动触发 AI 功能时，外部 AI 提供方才会收到相关信息。视触发的功能而定，浏览器会发送：连接测试探测、伙伴对话系统提示与近期对话消息及明确授权的外部存档摘录（不含二进制附件），或 AI 摘要所选取的已授权来源文本摘录。模拟伙伴回复与 Anti-AI 模式不会发送任何 AI API 请求。',
-            '可选远程同步（默认关闭）：仅当你在“设置 → 数据管理”填写自定义同步服务器 URL 并启用同步时才会运行。启用后会传输支持的工作区文本记录与元数据，而保存的 AI API 密钥与二进制媒体文件（图片和文件附件）会被排除，不会包含在远程同步中。',
-            '来源链接检查：当你在“来源与参考追踪”手动点击检查来源网址时，浏览器可能会向该外部网站发送请求。',
-            'Google Fonts：在线使用并加载外部托管的字体时，Google Fonts 可能会收到样式表与字体文件请求。',
+            '可選外部 AI 連線（僅限 AI 模式）：僅當你設定端點並主動觸發 AI 功能時，外部 AI 供應商才會收到相關資訊，且僅傳送你所選取與觸發的特定提示詞、對話脈絡或已授權文字節錄（不含二進位附件）。模擬夥伴回覆與無 AI（Anti-AI）模式不會發送任何 AI API 請求。',
+            '可選遠端同步（預設關閉）：僅當你在「設定 → 資料管理」填入自訂同步伺服器 URL 並啟用同步時才會運作。啟用後會傳送支援的工作區文字紀錄與中繼資料（零散空間、空間條目、創意畫布、創意預覽、夥伴對話、外部 AI 存檔與 AI 摘要），而私人本機個人範本、已儲存的 AI API 金鑰與二進位媒體檔案（圖片與檔案附件）會被排除並僅留存本機。',
+            '來源網址檢查：當你在「來源與參考追蹤」手動點擊檢查來源網址時，瀏覽器可能會對該外部網站發送請求。',
+            'Google Fonts：在連網使用並載入外部託管的字型時，Google Fonts 可能會收到樣式表與字型檔案請求。',
           ],
         },
         {
-          heading: '4. 第三方服务与托管基础设施',
+          heading: '4. 第三方服務與託管基礎設施',
           paragraphs: [
-            '如果你连接外部 AI 提供方或自定义同步服务器，发送至该服务商的数据将受该第三方自身的隐私政策与数据保留实践约束，而非由 Messy Inspiration 控制。',
-            '此外，托管基础设施或内容分发网络（CDN）可能会收集标准 HTTP 访问日志（如 IP 地址、时间戳和浏览器 User-Agent），具体取决于实际的托管提供方。',
+            '若你連接外部 AI 供應商或自訂同步伺服器，傳送給該服務商的資料將受該第三方自身的隱私政策與資料保留做法規範，而非由 Messy Inspiration 控制。',
+            '此外，託管基礎設施或內容傳遞網路（CDN）可能會收集標準 HTTP 連線日誌（如 IP 位址、時間戳記與瀏覽器 User-Agent），實際情況依所使用的託管供應商而定。',
           ],
         },
         {
-          heading: '5. 管理、导出与删除数据',
+          heading: '5. 管理、匯出與刪除資料',
           paragraphs: [
-            '你可以随时在“设置 → 数据管理”导出完整或部分备份（ZIP、JSON、TXT）。ZIP 与 JSON 导出均会排除已保存的 AI API 密钥（TXT 则仅导出纯文本而不含凭据）。',
-            '删除单条记录或重置示例数据会移除或替换应用 IndexedDB 存储区中的相应记录；而 Local Storage 中的浏览器级偏好设置或 Service Worker Cache API 中的离线外壳文件，则会保留至你通过浏览器控件清除站点数据为止。',
+            '你可隨時在「設定 → 資料管理」匯出完整或選取的備份（ZIP、JSON、TXT），或匯出已清除來源關聯與媒體二進位檔的乾淨 JSON 範本檔。ZIP 與 JSON 匯出皆會排除已儲存的 AI API 金鑰（TXT 則僅匯出純文字而不含憑證）。保留定期的個人獨立備份仍屬你自身的責任。',
+            '刪除單個零散空間、創意畫布、創意預覽、個人範本或重置範例資料會移除或替換應用程式 IndexedDB 儲存區中的該等紀錄；而 Local Storage 中的瀏覽器層級偏好設定或 Service Worker Cache API 中的離線外殼檔案，則會保留至你透過瀏覽器控制項目清除網站資料為止。',
           ],
         },
         {
@@ -664,9 +670,10 @@ const NOTICES_ZH_CN: LegalNoticeBundle = {
             '请勿将单一设备上的浏览器存储视为永久归档。请定期导出备份：',
           ],
           bullets: [
-            '完整或分类 ZIP 备份：前往“设置 → 数据管理 → 导出”选择 ZIP，可同时保存文本记录与储存在本地的图片、附件、版本快照、参考资料与日志（为安全起见，导出文件会略过已保存的 AI API 密钥）。',
-            '跨浏览器、设备或来源迁移：在当前浏览器导出 ZIP 备份后，在另一款浏览器、设备或来源通过“导入”（合并或替换）恢复。',
-            '浏览器持久存储权限：在支持的浏览器中，可在“数据管理”点击“申请浏览器持久存储权限”以降低浏览器自动清理数据的风险，但仍无法替代备份。',
+            '完整或分類 ZIP 備份：前往「設定 → 資料管理 → 匯出」選擇 ZIP，可同時保存零散空間、創意畫布、創意預覽、私人個人範本，以及儲存在本機的圖片、附件、版本快照、參考資料與日誌（為安全起見，匯出檔會略過已儲存的 AI API 金鑰）。',
+            '乾淨範本分享：若要在不含個人筆記或來源關聯的情況下重用或分享畫布／預覽結構，可從個人範本面板直接匯出乾淨的 JSON 範本檔。',
+            '跨瀏覽器、裝置或來源搬遷：在目前瀏覽器匯出 ZIP 備份後，於另一款瀏覽器、裝置或來源透過「匯入」（合併或覆蓋）恢復。',
+            '瀏覽器持久儲存權限：在支援的瀏覽器中，於「資料管理」點擊「申請瀏覽器持久儲存權限」可降低瀏覽器自動回收空間的風險，但仍無法取代備份。',
           ],
         },
       ],
@@ -684,7 +691,7 @@ const NOTICES_JA: LegalNoticeBundle = {
   aboutProjectTitle: 'このプロジェクトについて',
   aboutProjectItems: [
     { label: '開発・運営', value: '個人クリエイター（独立プロジェクト）' },
-    { label: '最終更新日', value: '2026-12-07' },
+    { label: '最終更新日', value: '2026-12-10' },
   ],
   welcome: {
     badge: 'ローカルファースト創作スペース · クイック概要',
@@ -739,25 +746,26 @@ const NOTICES_JA: LegalNoticeBundle = {
         {
           heading: '1. アプリが取り扱う情報',
           paragraphs: [
-            'Messy Inspiration は、ユーザーがワークスペース内で作成・貼り付け・インポートした創作データと設定（散らばったメモや添付ファイル、クリエイティブキャンバス、プレビュー構想、バージョン履歴、出典・権利トラッカー記録（ローカル保存の画像や権利メモを含む）、手動創作プロセス日誌、および AI モード時のバディ会話・外部 AI アーカイブ）のみを取り扱います。',
+            'Messy Inspiration は、ユーザーがそれぞれ独立したワークスペース内で作成・貼り付け・インポートした創作データと設定（複数の散らばったスペースのメモや添付ファイル、クリエイティブキャンバス、組み込み要素プリセットおよびローカル専用の個人テンプレート、複数のクリエイティブプレビュー（本編および独立した IF／AU／分岐案）、バージョン履歴、出典・権利トラッカー記録、手動創作プロセス日誌、および AI モード時のバディ会話・外部 AI アーカイブ）のみを取り扱います。',
             '設定画面で任意の AI API キーやリモート同期トークンを入力した場合、実行時にブラウザから送信できるようブラウザ内のローカルデータベースに保存されます。ユーザーアカウント、広告トラッカー、組み込みの解析ツールはありません。',
           ],
         },
         {
-          heading: '2. ローカル保存とセキュリティ上の境界',
+          heading: '2. ローカル保存・ワークスペース分離・セキュリティ上の境界',
           paragraphs: [
             '制作データは原則ローカルに保存されます。ワークスペースのコンテンツとアプリ記録はブラウザの IndexedDB（messy-inspiration-db）に、軽量な設定（言語・テーマ・モードなど）は Local Storage に、オフライン用アプリシェルは Service Worker Cache API に保存されます。',
+            '「散らばったスペース」「クリエイティブキャンバス」「クリエイティブプレビュー」は設計上それぞれ独立したワークスペースです。クリエイティブプレビュー内の複数のタイムラインや分岐（本編 Canon と IF タイムライン／AU／パロディ等）は既定で分離されており、項目を明示的に共有設定しない限り IF／AU の編集が本編を変更することはありません。組み込みプリセットはアプリに同梱されており、ユーザーが保存した個人テンプレートは書き出しを選ばない限り端末内のみに非公開で保存されます。',
             'ブラウザのストレージはアプリ側で暗号化されておらず、恒久的なバックアップでもありません。同一ブラウザコンテキストで悪意あるスクリプトが実行された場合や端末への不正アクセスがあった場合、ローカルに保存されたデータが読み取られる可能性があります。',
           ],
         },
         {
           heading: '3. ネットワーク通信・データ送信が発生する場合',
           paragraphs: [
-            '初期設定では、制作データを開発者のサーバーへアップロードすることはありません。通常のオンライン閲覧時には外部ウェブサイトリソースの読み込みが発生することがありますが、ワークスペースの内容が端末外へ送信されるのは、以下の任意機能をユーザーが設定して明示的に使用した場合のみです：',
+            '初期設定では、制作データを開発者のサーバーや外部データベースへアップロードすることはありません。通常のオンライン閲覧時には外部ウェブサイトリソースの読み込みが発生することがありますが、ワークスペースの内容が端末外へ送信されるのは、以下の任意機能をユーザーが設定して明示的に使用した場合のみです：',
           ],
           bullets: [
-            '任意の外部 AI 接続（AI モードのみ）：エンドポイントを設定して AI 機能を明示的に実行した場合にのみ、外部 AI プロバイダへ情報が送信されます。実行内容に応じて、接続テストの疎通確認、バディ会話のシステムプロンプト・直近の会話履歴・明示的に許可された外部アーカイブ抜粋（バイナリファイル添付を除く）、または AI 要約用に選択した許可済みソーステキスト抜粋が送信されます。シミュレーション応答および Anti-AI モードでは AI API リクエストを一切行いません。',
-            '任意のリモート同期（初期設定は無効）：「設定 → データ管理」でカスタム同期サーバー URL を入力し有効にした場合のみ動作します。有効時は対応するワークスペースのテキスト記録とメタデータが送信され、保存済みの AI API キーおよびバイナリメディア（画像やファイル添付）は除外されリモート同期には含まれません。',
+            '任意の外部 AI 接続（AI モードのみ）：エンドポイントを設定して AI 機能を明示的に実行した場合にのみ、外部 AI プロバイダへ情報が送信され、選択・送信したプロンプトや許可済みテキスト抜粋のみが送信されます（バイナリ添付を除く）。シミュレーション応答および Anti-AI モードでは AI API リクエストを一切行いません。',
+            '任意のリモート同期（初期設定は無効）：「設定 → データ管理」でカスタム同期サーバー URL を入力し有効にした場合のみ動作します。有効時は対応するワークスペースのテキスト記録とメタデータ（スペース、キャンバス項目、キャンバス、プレビュー、バディ会話、外部 AI アーカイブ、AI 要約）が送信され、プライベート個人テンプレート、保存済み AI API キー、およびバイナリメディア（画像やファイル添付）は除外されローカルのみに留まります。',
             '出典 URL の確認：出典・権利トラッカーで出典 URL の確認を手動クリックした際、ブラウザからその外部ウェブサイトへリクエストを送信する場合があります。',
             'Google Fonts：オンライン利用時に外部ホストされたフォントを読み込む際、スタイルシートやフォントファイルのリクエストが Google Fonts へ送信される場合があります。',
           ],
@@ -772,8 +780,8 @@ const NOTICES_JA: LegalNoticeBundle = {
         {
           heading: '5. データの管理・エクスポート・削除',
           paragraphs: [
-            '「設定 → データ管理」からいつでも全体または選択したバックアップ（ZIP、JSON、TXT）を書き出せます。ZIP および JSON エクスポートからは保存済みの AI API キーが除外されます（TXT 形式は認証情報を含まないテキストのみを書き出します）。',
-            '個別記録の削除やサンプルデータのリセットを行うとアプリの IndexedDB ストア内の記録が削除または置き換えられますが、Local Storage のブラウザ設定や Service Worker Cache API のオフラインシェルファイルは、ブラウザのサイトデータ消去操作を行うまで残ります。',
+            '「設定 → データ管理」からいつでも全体または選択したバックアップ（ZIP、JSON、TXT）を書き出せるほか、元データへのリンクやバイナリを除いたクリーンな JSON テンプレートを書き出せます。ZIP および JSON エクスポートからは保存済みの AI API キーが除外されます（TXT 形式は認証情報を含まないテキストのみを書き出します）。独立したバックアップの保管はユーザー自身の責任となります。',
+            '個別のスペース・キャンバス・プレビュー・個人テンプレートの削除やサンプルデータのリセットを行うとアプリの IndexedDB ストア内の記録が削除または置き換えられますが、Local Storage のブラウザ設定や Service Worker Cache API のオフラインシェルファイルは、ブラウザのサイトデータ消去操作を行うまで残ります。',
           ],
         },
         {
@@ -860,7 +868,8 @@ const NOTICES_JA: LegalNoticeBundle = {
             '単一端末のブラウザ保存領域を恒久的なアーカイブとみなさず、定期的にバックアップを書き出してください：',
           ],
           bullets: [
-            '全体または選択 ZIP バックアップ：「設定 → データ管理 → エクスポート」から ZIP を選ぶと、テキスト記録に加えローカル保存の画像、添付ファイル、バージョン履歴、出典、日誌をまとめて保存できます（安全のため保存済み AI API キーは除外されます）。',
+            '全体または選択 ZIP バックアップ：「設定 → データ管理 → エクスポート」から ZIP を選ぶと、スペース、キャンバス、プレビュー、プライベート個人テンプレートに加え、ローカル保存の画像、添付ファイル、バージョン履歴、出典、日誌をまとめて保存できます（安全のため保存済み AI API キーは除外されます）。',
+            'クリーンなテンプレート共有：個人メモやリンクを含めずに構造だけを再利用・共有したい場合は、個人テンプレートパネルからクリーンな JSON テンプレートを書き出せます。',
             'ブラウザ・端末・オリジン間の移行：現在のブラウザで ZIP を書き出し、別のブラウザ・端末・オリジンで「インポート」（統合または置換）を実行します。',
             'ブラウザの永続ストレージ：対応環境ではデータ管理の「永続ストレージをリクエスト」をクリックすると自動削除リスクを下げられる場合がありますが、バックアップの代わりにはなりません。',
           ],
@@ -880,7 +889,7 @@ const NOTICES_KO: LegalNoticeBundle = {
   aboutProjectTitle: '프로젝트 정보',
   aboutProjectItems: [
     { label: '운영 및 관리', value: '독립 창작자' },
-    { label: '최종 업데이트', value: '2026-12-07' },
+    { label: '최종 업데이트', value: '2026-12-10' },
   ],
   welcome: {
     badge: '로컬 우선 창작 공간 · 빠른 개요',
@@ -935,25 +944,26 @@ const NOTICES_KO: LegalNoticeBundle = {
         {
           heading: '1. 애플리케이션이 다루는 정보',
           paragraphs: [
-            'Messy Inspiration은 사용자가 작업 공간에 직접 작성, 붙여넣기 또는 가져온 창작 자료와 설정(자유 메모와 첨부 파일, 크리에이티브 캔버스, 프리뷰 초안, 버전 스냅샷, 출처 및 권리 추적 기록(로컬 저장 이미지 및 권리 메모 포함), 수동 창작 과정 저널, AI 모드의 버디 대화 및 외부 AI 아카이브)만 다룹니다.',
+            'Messy Inspiration은 사용자가 분리된 각 작업 공간에서 직접 작성, 붙여넣기 또는 가져온 창작 자료와 설정(여러 자유 공간의 메모와 첨부 파일, 크리에이티브 캔버스, 기본 제공 요소 프리셋 및 로컬 전용 개인 템플릿, 여러 프리뷰 프로젝트(본편 및 분리된 IF/AU/분기 초안 포함), 버전 스냅샷, 출처 및 권리 추적 기록, 수동 창작 과정 저널, AI 모드의 버디 대화 및 외부 AI 아카이브)만 다룹니다.',
             '설정에서 AI API 키나 원격 동기화 토큰을 직접 입력한 경우, 실행 시 브라우저가 요청을 보낼 수 있도록 브라우저 로컬 데이터베이스에 저장됩니다. 사용자 계정, 광고 추적기 또는 내장 분석 도구는 없습니다.',
           ],
         },
         {
-          heading: '2. 로컬 저장소 및 보안 경계',
+          heading: '2. 로컬 저장소, 작업 공간 분리 및 보안 경계',
           paragraphs: [
             '창작 자료는 기본적으로 로컬에 저장됩니다. 작업 공간 콘텐츠와 앱 기록은 브라우저의 IndexedDB(messy-inspiration-db)에, 가벼운 환경 설정(언어, 테마, 모드 등)은 Local Storage에, 오프라인 앱 셸은 Service Worker Cache API에 저장됩니다.',
+            '자유 공간, 크리에이티브 캔버스, 크리에이티브 프리뷰는 설계상 서로 분리된 독립 작업 공간입니다. 크리에이티브 프리뷰 내 여러 프로젝트와 타임라인(예: 본편 Canon과 IF 타임라인/AU/패러디/분기 초안)은 기본적으로 격리되어 있어, 항목을 명시적으로 공유 상태로 지정하지 않는 한 IF/AU 편집이 본편을 변경하지 않습니다. 기본 제공 프리셋은 앱에 내장되어 있으며, 사용자가 저장한 개인 템플릿은 직접 내보내기를 선택하지 않는 한 기기 내부에만 비공개로 보관됩니다.',
             '브라우저 저장소는 앱에서 암호화하지 않으며 영구 백업이 아닙니다. 동일 브라우저 컨텍스트에서 악성 스크립트가 실행되거나 기기에 무단 접근이 발생하면 로컬에 저장된 데이터가 읽힐 수 있습니다.',
           ],
         },
         {
           heading: '3. 네트워크 요청 또는 데이터 전송이 발생하는 경우',
           paragraphs: [
-            '기본적으로 Messy Inspiration은 창작 자료를 개발자 서버로 업로드하지 않습니다. 일반적인 온라인 접속 시 외부 웹사이트 리소스를 불러올 수는 있으나, 작업 공간 콘텐츠가 기기 밖으로 전송되는 경우는 사용자가 선택 연결 기능을 설정하고 직접 실행할 때뿐입니다:',
+            '기본적으로 Messy Inspiration은 창작 자료를 개발자 서버나 외부 데이터베이스로 업로드하지 않습니다. 일반적인 온라인 접속 시 외부 웹사이트 리소스를 불러올 수는 있으나, 작업 공간 콘텐츠가 기기 밖으로 전송되는 경우는 사용자가 선택 연결 기능을 설정하고 직접 실행할 때뿐입니다:',
           ],
           bullets: [
-            '선택적 외부 AI 연결(AI 모드 전용): 엔드포인트를 설정하고 AI 기능을 직접 실행할 때만 외부 AI 제공업체로 정보가 전송됩니다. 실행하는 기능에 따라 연결 테스트 확인, 버디 대화 시스템 프롬프트·최근 대화 메시지 및 명시적으로 허용된 외부 아카이브 발췌문(바이너리 파일 첨부 제외), 또는 AI 요약을 위해 선택한 허용 출처 텍스트 발췌문이 전송됩니다. 시뮬레이션 응답과 Anti-AI 모드는 어떠한 AI API 요청도 보내지 않습니다.',
-            '선택적 원격 동기화(기본 비활성화): 설정 → 데이터 관리에서 사용자 지정 동기화 서버 URL을 입력하고 활성화한 경우에만 작동합니다. 활성화 시 지원되는 작업 공간 텍스트 기록과 메타데이터가 전송되며, 저장된 AI API 키와 바이너리 미디어(이미지 및 파일 첨부)는 제외되어 원격 동기화에 포함되지 않습니다.',
+            '선택적 외부 AI 연결(AI 모드 전용): 엔드포인트를 설정하고 AI 기능을 직접 실행할 때만 외부 AI 제공업체로 정보가 전송되며, 사용자가 직접 선택해 실행한 프롬프트·맥락·허용된 텍스트 발췌문만 전송됩니다(바이너리 첨부 제외). 시뮬레이션 응답과 Anti-AI 모드는 어떠한 AI API 요청도 보내지 않습니다.',
+            '선택적 원격 동기화(기본 비활성화): 설정 → 데이터 관리에서 사용자 지정 동기화 서버 URL을 입력하고 활성화한 경우에만 작동합니다. 활성화 시 지원되는 작업 공간 텍스트 기록과 메타데이터(공간, 캔버스 항목, 캔버스, 프리뷰, 버디 대화, 외부 AI 아카이브, AI 요약)가 전송되며, 비공개 개인 템플릿, 저장된 AI API 키 및 바이너리 미디어(이미지 및 파일 첨부)는 제외되어 로컬에만 유지됩니다.',
             '출처 URL 확인: 출처 및 참고 자료 추적기에서 출처 URL 확인을 직접 클릭하면 브라우저가 해당 외부 웹사이트로 요청을 보낼 수 있습니다.',
             'Google Fonts: 온라인 상태에서 외부 호스팅 폰트를 불러올 때 스타일시트 및 폰트 파일 요청이 Google Fonts로 전송될 수 있습니다.',
           ],
@@ -968,8 +978,8 @@ const NOTICES_KO: LegalNoticeBundle = {
         {
           heading: '5. 데이터 관리, 내보내기 및 삭제',
           paragraphs: [
-            '설정 → 데이터 관리에서 언제든 전체 또는 선택 백업(ZIP, JSON, TXT)을 내보낼 수 있습니다. ZIP과 JSON 내보내기에는 저장된 AI API 키가 제외됩니다(TXT는 자격 증명 없이 일반 텍스트만 내보냅니다).',
-            '개별 기록 삭제나 샘플 데이터 초기화는 앱의 IndexedDB 저장소 내 기록을 제거하거나 교체하며, Local Storage의 브라우저 환경 설정이나 Service Worker Cache API의 오프라인 셸 파일은 브라우저의 사이트 데이터 삭제 기능을 사용할 때까지 유지됩니다.',
+            '설정 → 데이터 관리에서 언제든 전체 또는 선택 백업(ZIP, JSON, TXT)을 내보낼 수 있으며, 개인 출처 링크와 바이너리를 제외한 클린 JSON 템플릿 파일도 내보낼 수 있습니다. ZIP과 JSON 내보내기에는 저장된 AI API 키가 제외됩니다(TXT는 자격 증명 없이 일반 텍스트만 내보냅니다). 독립적인 백업을 유지하는 것은 사용자의 책임입니다.',
+            '개별 공간·캔버스·프리뷰·개인 템플릿 삭제나 샘플 데이터 초기화는 앱의 IndexedDB 저장소 내 기록을 제거하거나 교체하며, Local Storage의 브라우저 환경 설정이나 Service Worker Cache API의 오프라인 셸 파일은 브라우저의 사이트 데이터 삭제 기능을 사용할 때까지 유지됩니다.',
           ],
         },
         {
@@ -1056,7 +1066,8 @@ const NOTICES_KO: LegalNoticeBundle = {
             '단일 기기의 브라우저 저장소를 영구 보관함으로 간주하지 말고 정기적으로 백업을 내보내세요:',
           ],
           bullets: [
-            '전체 또는 선택 ZIP 백업: 설정 → 데이터 관리 → 내보내기에서 ZIP을 선택하면 텍스트 기록과 함께 로컬에 저장된 이미지, 첨부 파일, 버전 스냅샷, 출처, 저널 항목을 보존할 수 있습니다(보안을 위해 저장된 AI API 키는 내보내기 파일에서 제외됩니다).',
+            '전체 또는 선택 ZIP 백업: 설정 → 데이터 관리 → 내보내기에서 ZIP을 선택하면 공간, 캔버스, 프리뷰, 비공개 개인 템플릿과 함께 로컬에 저장된 이미지, 첨부 파일, 버전 스냅샷, 출처, 저널 항목을 보존할 수 있습니다(보안을 위해 저장된 AI API 키는 내보내기 파일에서 제외됩니다).',
+            '클린 템플릿 공유: 개인 메모나 연결 정보 없이 구조만 재사용하거나 공유하려면 개인 템플릿 패널에서 클린 JSON 템플릿을 내보내세요.',
             '브라우저, 기기 또는 출처 간 이동: 현재 브라우저에서 ZIP 백업을 내보낸 뒤 다른 브라우저, 기기 또는 출처에서 가져오기(병합 또는 대체)를 사용하세요.',
             '브라우저 영구 저장: 지원되는 환경에서는 데이터 관리에서 "영구 저장 권한 요청"을 누르면 자동 삭제 위험을 줄일 수 있으나 백업을 대신할 수는 없습니다.',
           ],

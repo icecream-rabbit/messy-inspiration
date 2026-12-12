@@ -4,6 +4,7 @@ import {
   ChatThread,
   CreativeCanvasDoc,
   CreativePreviewData,
+  MessySpaceDoc,
   SyncConflictItem,
   SyncEntityType,
   SyncQueueEntry,
@@ -21,6 +22,7 @@ import {
   saveChatThread,
   saveCreativeCanvas,
   saveCreativePreview,
+  saveMessySpace,
   saveSyncConflicts,
   saveSyncServiceConfig,
   updateSyncQueueEntry,
@@ -178,6 +180,8 @@ export async function runSyncCycle(): Promise<SyncCycleResult> {
         entityId: string
       ): unknown => {
         switch (entityType) {
+          case 'messy_space':
+            return workspace.messySpaces.find((s) => s.id === entityId);
           case 'canvas_item':
             return workspace.canvasItems.find((i) => i.id === entityId);
           case 'creative_canvas':
@@ -187,9 +191,7 @@ export async function runSyncCycle(): Promise<SyncCycleResult> {
           case 'archive_record':
             return workspace.archiveRecords.find((a) => a.id === entityId);
           case 'creative_preview':
-            return workspace.creativePreview.id === entityId
-              ? workspace.creativePreview
-              : undefined;
+            return workspace.creativePreviews.find((p) => p.id === entityId);
           case 'ai_summary':
             return workspace.aiSummaries.find((s) => s.id === entityId);
         }
@@ -347,6 +349,10 @@ async function applyRemoteRecordSafely(
 ): Promise<void> {
   if (!remoteData || typeof remoteData !== 'object') return;
   switch (entityType) {
+    case 'messy_space': {
+      await saveMessySpace(remoteData as MessySpaceDoc, { skipQueue: true });
+      break;
+    }
     case 'canvas_item': {
       const prev = localRecord as CanvasItem | undefined;
       const incoming = remoteData as CanvasItem;

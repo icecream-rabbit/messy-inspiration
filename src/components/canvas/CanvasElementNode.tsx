@@ -10,7 +10,10 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { CanvasItem, CreativeCanvasElement } from '../../types/models';
+import { isDarkColor } from '../../utils/canvasColors';
+import { isOpenStrokeShape } from '../../utils/canvasShapes';
 import { formatFileSize } from '../../utils/formatters';
+import { ShapeElementSvg } from './ShapeSvg';
 
 interface CanvasElementNodeProps {
   element: CreativeCanvasElement;
@@ -74,7 +77,9 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
     }
   }, [element.locked, editing]);
 
-  const handleSizeClass = 'w-2.5 h-2.5 bg-white border-2 border-[#2F5E4E] rounded-xs';
+  const handleSizeClass = isDarkCanvas
+    ? 'w-2.5 h-2.5 bg-[#1E201E] border-2 border-[#78C4A8] rounded-xs shadow-xs'
+    : 'w-2.5 h-2.5 bg-white border-2 border-[#2F5E4E] rounded-xs shadow-xs';
   const resizeHandles: Array<{
     key: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
     pos: string;
@@ -122,7 +127,12 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
               (isDarkCanvas ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.48)'),
           }}
         >
-          <div className="px-3 py-1.5 border-b border-black/8 dark:border-white/10">
+          <div
+            className="px-3 py-1.5 border-b"
+            style={{
+              borderColor: isDarkCanvas ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
+            }}
+          >
             {editing ? (
               <input
                 type="text"
@@ -139,10 +149,14 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') setEditing(false);
                 }}
-                className="w-full bg-transparent text-xs font-semibold focus:outline-none text-[#1E1F1C] dark:text-[#ECEAE4]"
+                style={{ color: isDarkCanvas ? '#ECEAE4' : '#1E1F1C' }}
+                className="w-full bg-transparent text-xs font-semibold focus:outline-none"
               />
             ) : (
-              <div className="text-xs font-semibold text-[#4F4D47] dark:text-[#C2BEB5] truncate">
+              <div
+                style={{ color: isDarkCanvas ? '#C2BEB5' : '#4F4D47' }}
+                className="text-xs font-semibold truncate"
+              >
                 {element.title || c.frameTitlePlaceholder}
               </div>
             )}
@@ -152,13 +166,18 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
     }
 
     if (element.kind === 'sticky_note') {
+      const stickyBg = element.backgroundColor ?? '#FAF0CA';
+      const stickyTextColor =
+        element.textColor ?? (isDarkColor(stickyBg) ? '#F4F3EE' : '#1E1F1C');
       return (
         <div
           className="w-full h-full rounded-lg shadow-sm border p-3 flex flex-col overflow-hidden"
           style={{
-            backgroundColor: element.backgroundColor ?? '#FAF0CA',
-            borderColor: element.borderColor ?? 'rgba(30,31,28,0.16)',
-            color: element.textColor ?? '#1E1F1C',
+            backgroundColor: stickyBg,
+            borderColor:
+              element.borderColor ??
+              (isDarkColor(stickyBg) ? 'rgba(255,255,255,0.18)' : 'rgba(30,31,28,0.16)'),
+            color: stickyTextColor,
           }}
         >
           {editing ? (
@@ -176,12 +195,12 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
                 setEditing(false);
                 commitText(element.text ?? '');
               }}
-              style={{ fontSize: `${fontSize}px`, color: element.textColor ?? '#1E1F1C' }}
+              style={{ fontSize: `${fontSize}px`, color: stickyTextColor }}
               className={`w-full h-full resize-none bg-transparent focus:outline-none leading-relaxed ${textAlignClass}`}
             />
           ) : (
             <div
-              style={{ fontSize: `${fontSize}px`, color: element.textColor ?? '#1E1F1C' }}
+              style={{ fontSize: `${fontSize}px`, color: stickyTextColor }}
               className={`w-full h-full overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed ${textAlignClass}`}
             >
               {element.text || (
@@ -232,48 +251,36 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
     }
 
     if (element.kind === 'shape') {
-      const stroke = element.borderColor ?? '#2F5E4E';
+      const shapeType = element.shapeType ?? 'rounded_rect';
+      const stroke = element.borderColor ?? (isDarkCanvas ? '#78C4A8' : '#2F5E4E');
       const fill =
         element.backgroundColor ?? (isDarkCanvas ? '#272926' : '#FFFFFF');
       const sw = element.strokeWidth ?? 2;
+      const fillOpacity = element.fillOpacity ?? 1;
+      const styleMode = element.shapeStyleMode ?? 'filled_outline';
+      const openOnly = isOpenStrokeShape(shapeType);
+      const shapeTextColor =
+        element.textColor ??
+        (openOnly || styleMode === 'outline' || fillOpacity < 0.45
+          ? isDarkCanvas
+            ? '#ECEAE4'
+            : '#1E1F1C'
+          : isDarkColor(fill)
+            ? '#F4F3EE'
+            : '#1E1F1C');
 
       return (
         <div className="w-full h-full relative flex items-center justify-center p-3">
-          <svg
-            className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-            viewBox={`0 0 ${Math.max(10, element.width)} ${Math.max(10, element.height)}`}
-            preserveAspectRatio="none"
-          >
-            {element.shapeType === 'ellipse' ? (
-              <ellipse
-                cx={element.width / 2}
-                cy={element.height / 2}
-                rx={Math.max(2, element.width / 2 - sw)}
-                ry={Math.max(2, element.height / 2 - sw)}
-                fill={fill}
-                stroke={stroke}
-                strokeWidth={sw}
-              />
-            ) : element.shapeType === 'diamond' ? (
-              <polygon
-                points={`${element.width / 2},${sw} ${element.width - sw},${element.height / 2} ${element.width / 2},${element.height - sw} ${sw},${element.height / 2}`}
-                fill={fill}
-                stroke={stroke}
-                strokeWidth={sw}
-              />
-            ) : (
-              <rect
-                x={sw / 2}
-                y={sw / 2}
-                width={Math.max(4, element.width - sw)}
-                height={Math.max(4, element.height - sw)}
-                rx={element.shapeType === 'rounded_rect' ? 14 : 3}
-                fill={fill}
-                stroke={stroke}
-                strokeWidth={sw}
-              />
-            )}
-          </svg>
+          <ShapeElementSvg
+            shapeType={shapeType}
+            width={element.width}
+            height={element.height}
+            fillHex={fill}
+            fillOpacity={fillOpacity}
+            strokeHex={stroke}
+            strokeWidth={sw}
+            styleMode={styleMode}
+          />
           <div className="relative z-10 w-full">
             {editing ? (
               <textarea
@@ -290,12 +297,12 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
                   setEditing(false);
                   commitText(element.text ?? '');
                 }}
-                style={{ fontSize: `${fontSize}px`, color: textColor }}
+                style={{ fontSize: `${fontSize}px`, color: shapeTextColor }}
                 className="w-full resize-none bg-transparent text-center focus:outline-none"
               />
             ) : (
               <div
-                style={{ fontSize: `${fontSize}px`, color: textColor }}
+                style={{ fontSize: `${fontSize}px`, color: shapeTextColor }}
                 className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${textAlignClass}`}
               >
                 {element.text ?? ''}
@@ -517,8 +524,12 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
       } ${
         isSelected
           ? isLocked
-            ? 'ring-2 ring-amber-600/80 dark:ring-amber-400/80 rounded-sm'
-            : 'ring-2 ring-[#2F5E4E] dark:ring-[#78C4A8] rounded-sm'
+            ? isDarkCanvas
+              ? 'ring-2 ring-amber-400/90 rounded-sm'
+              : 'ring-2 ring-amber-600/85 rounded-sm'
+            : isDarkCanvas
+              ? 'ring-2 ring-[#78C4A8] rounded-sm'
+              : 'ring-2 ring-[#2F5E4E] rounded-sm'
           : ''
       }`}
     >
@@ -564,7 +575,11 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
               onPointerDownRotate(e, element.id);
             }}
             style={{ transform: `translateX(-50%) scale(${inverseScale})` }}
-            className="absolute -top-7 left-1/2 w-5 h-5 rounded-full bg-white border border-[#2F5E4E] text-[#2F5E4E] flex items-center justify-center shadow-xs cursor-grab active:cursor-grabbing"
+            className={`absolute -top-7 left-1/2 w-5 h-5 rounded-full border flex items-center justify-center shadow-xs cursor-grab active:cursor-grabbing ${
+              isDarkCanvas
+                ? 'bg-[#1E201E] border-[#78C4A8] text-[#78C4A8]'
+                : 'bg-white border-[#2F5E4E] text-[#2F5E4E]'
+            }`}
             title="Rotate"
           >
             <RotateCw className="w-3 h-3" />

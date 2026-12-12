@@ -33,7 +33,8 @@ import { formatRelativeOrDate, getIntlLocale } from '../../utils/formatters';
 interface CreativeVersionHistoryViewProps {
   snapshots: CreativeVersionSnapshot[];
   config: VersionHistoryConfig;
-  creativePreview: CreativePreviewData | null;
+  creativePreviews: CreativePreviewData[];
+  activePreviewId?: string;
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
   highlightedSnapshotId?: string | null;
@@ -57,7 +58,8 @@ export const CreativeVersionHistoryView: React.FC<
 > = ({
   snapshots,
   config,
-  creativePreview,
+  creativePreviews,
+  activePreviewId,
   canvasItems,
   creativeCanvases,
   highlightedSnapshotId,
@@ -87,7 +89,7 @@ export const CreativeVersionHistoryView: React.FC<
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newKind, setNewKind] = useState<VersionTargetKind>('creative_preview');
   const [newTargetId, setNewTargetId] = useState<string>(
-    creativePreview?.id ?? 'preview-main'
+    activePreviewId || creativePreviews[0]?.id || ''
   );
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -120,7 +122,7 @@ export const CreativeVersionHistoryView: React.FC<
 
   useEffect(() => {
     if (newKind === 'creative_preview') {
-      setNewTargetId(creativePreview?.id ?? 'preview-main');
+      setNewTargetId(activePreviewId || creativePreviews[0]?.id || '');
     } else if (newKind === 'messy_space_note') {
       setNewTargetId(canvasItems[0]?.id ?? '');
     } else if (newKind === 'creative_canvas') {
@@ -128,7 +130,7 @@ export const CreativeVersionHistoryView: React.FC<
     } else {
       setNewTargetId(`custom_${Date.now()}`);
     }
-  }, [newKind, creativePreview, canvasItems, creativeCanvases]);
+  }, [newKind, activePreviewId, creativePreviews, canvasItems, creativeCanvases]);
 
   const showToast = (msg: string) => {
     setNoticeMessage(msg);
@@ -170,7 +172,7 @@ export const CreativeVersionHistoryView: React.FC<
       const live = resolveLiveTargetSnapshotData(
         baseSnapshot.targetKind,
         baseSnapshot.targetId,
-        creativePreview,
+        creativePreviews,
         canvasItems,
         creativeCanvases
       );
@@ -191,7 +193,7 @@ export const CreativeVersionHistoryView: React.FC<
   }, [
     compareTargetId,
     baseSnapshot,
-    creativePreview,
+    creativePreviews,
     canvasItems,
     creativeCanvases,
     snapshots,
@@ -211,20 +213,22 @@ export const CreativeVersionHistoryView: React.FC<
     const live = resolveLiveTargetSnapshotData(
       selectedSnapshot.targetKind,
       selectedSnapshot.targetId,
-      creativePreview,
+      creativePreviews,
       canvasItems,
       creativeCanvases
     );
     return Boolean(
       live && live.exists && live.plainText === selectedSnapshot.plainTextSnapshot
     );
-  }, [selectedSnapshot, creativePreview, canvasItems, creativeCanvases]);
+  }, [selectedSnapshot, creativePreviews, canvasItems, creativeCanvases]);
 
   const handleSubmitCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newKind === 'custom_text' && !newCustomText.trim()) return;
     if (
-      (newKind === 'messy_space_note' || newKind === 'creative_canvas') &&
+      (newKind === 'creative_preview' ||
+        newKind === 'messy_space_note' ||
+        newKind === 'creative_canvas') &&
       !newTargetId
     ) {
       return;
@@ -506,7 +510,9 @@ export const CreativeVersionHistoryView: React.FC<
                 </select>
               </div>
 
-              {(newKind === 'messy_space_note' || newKind === 'creative_canvas') && (
+              {(newKind === 'creative_preview' ||
+                newKind === 'messy_space_note' ||
+                newKind === 'creative_canvas') && (
                 <div>
                   <label className="block text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mb-1">
                     {v.targetItemLabel}
@@ -516,17 +522,23 @@ export const CreativeVersionHistoryView: React.FC<
                     onChange={(e) => setNewTargetId(e.target.value)}
                     className="w-full px-2.5 py-1.5 rounded bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4]"
                   >
-                    {newKind === 'messy_space_note'
-                      ? canvasItems.map((it) => (
-                          <option key={it.id} value={it.id}>
-                            {it.title || it.fileName || it.id}
+                    {newKind === 'creative_preview'
+                      ? creativePreviews.map((pv) => (
+                          <option key={pv.id} value={pv.id}>
+                            {pv.conceptTitle || pv.id}
                           </option>
                         ))
-                      : creativeCanvases.map((cc) => (
-                          <option key={cc.id} value={cc.id}>
-                            {cc.title}
-                          </option>
-                        ))}
+                      : newKind === 'messy_space_note'
+                        ? canvasItems.map((it) => (
+                            <option key={it.id} value={it.id}>
+                              {it.title || it.fileName || it.id}
+                            </option>
+                          ))
+                        : creativeCanvases.map((cc) => (
+                            <option key={cc.id} value={cc.id}>
+                              {cc.title}
+                            </option>
+                          ))}
                   </select>
                 </div>
               )}
@@ -587,7 +599,9 @@ export const CreativeVersionHistoryView: React.FC<
                 disabled={
                   createBusy ||
                   (newKind === 'custom_text' && !newCustomText.trim()) ||
-                  ((newKind === 'messy_space_note' || newKind === 'creative_canvas') &&
+                  ((newKind === 'creative_preview' ||
+                    newKind === 'messy_space_note' ||
+                    newKind === 'creative_canvas') &&
                     !newTargetId)
                 }
                 className="px-4 py-1.5 rounded bg-[#2F5E4E] hover:bg-[#264D40] text-white font-medium disabled:opacity-45 cursor-pointer"

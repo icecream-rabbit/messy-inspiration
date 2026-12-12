@@ -1,16 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { Copy, Link2, Search, X } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
-import { CanvasItem } from '../../types/models';
+import { CanvasItem, MessySpaceDoc } from '../../types/models';
 
 interface MessySpaceImportModalProps {
   messyItems: CanvasItem[];
+  messySpaces?: MessySpaceDoc[];
   onInsert: (items: CanvasItem[], mode: 'linked' | 'copy') => void;
   onClose: () => void;
 }
 
 export const MessySpaceImportModal: React.FC<MessySpaceImportModalProps> = ({
   messyItems,
+  messySpaces = [],
   onInsert,
   onClose,
 }) => {
@@ -21,15 +23,24 @@ export const MessySpaceImportModal: React.FC<MessySpaceImportModalProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [mode, setMode] = useState<'linked' | 'copy'>('linked');
 
+  const spaceNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const sp of messySpaces) {
+      map.set(sp.id, sp.title || t.space.spaceUntitledFallback);
+    }
+    return map;
+  }, [messySpaces, t.space.spaceUntitledFallback]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return messyItems;
-    return messyItems.filter((it) =>
-      `${it.title} ${it.content} ${it.textPreview ?? ''} ${it.fileName ?? ''}`
+    return messyItems.filter((it) => {
+      const spaceLabel = it.spaceId ? (spaceNameMap.get(it.spaceId) ?? '') : '';
+      return `${it.title} ${it.content} ${it.textPreview ?? ''} ${it.fileName ?? ''} ${spaceLabel}`
         .toLowerCase()
-        .includes(q)
-    );
-  }, [messyItems, query]);
+        .includes(q);
+    });
+  }, [messyItems, query, spaceNameMap]);
 
   const toggleId = (id: string) => {
     setSelectedIds((prev) =>
@@ -134,6 +145,7 @@ export const MessySpaceImportModal: React.FC<MessySpaceImportModalProps> = ({
           ) : (
             filtered.map((item) => {
               const checked = selectedIds.includes(item.id);
+              const spaceName = item.spaceId ? spaceNameMap.get(item.spaceId) : undefined;
               return (
                 <label
                   key={item.id}
@@ -155,6 +167,7 @@ export const MessySpaceImportModal: React.FC<MessySpaceImportModalProps> = ({
                         {item.title || item.fileName || t.app.unnamedItem}
                       </span>
                       <span className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93] shrink-0">
+                        {spaceName ? `${spaceName} · ` : ''}
                         {t.space.cardTypes[item.type]}
                       </span>
                     </div>

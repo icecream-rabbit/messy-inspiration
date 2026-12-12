@@ -1,7 +1,6 @@
 import {
   AppLanguage,
   CanvasItem,
-  CreativeCanvasBackground,
   CreativeCanvasConnection,
   CreativeCanvasDoc,
   CreativeCanvasElement,
@@ -12,6 +11,12 @@ import {
   SerializedCreativeCanvasDoc,
 } from '../types/models';
 import { getTranslations } from '../i18n/I18nContext';
+import { isDarkColor, resolveCanvasBackgroundInfo } from '../utils/canvasColors';
+import {
+  buildShapePrimitives,
+  isOpenStrokeShape,
+  resolveShapePaint,
+} from '../utils/canvasShapes';
 
 export interface ExportBounds {
   x: number;
@@ -404,14 +409,17 @@ export async function parseCreativeCanvasImport(
   };
 }
 
-function getBackgroundBaseFill(
-  bg: CreativeCanvasBackground,
-  transparentBg: boolean
-): string | null {
-  if (transparentBg || bg === 'transparent') return null;
-  if (bg === 'dark') return '#181917';
-  if (bg === 'warm_paper') return '#FAF7F0';
-  return '#FFFFFF';
+function svgAttrName(key: string): string {
+  if (key === 'strokeLinecap') return 'stroke-linecap';
+  if (key === 'strokeLinejoin') return 'stroke-linejoin';
+  if (key === 'strokeDasharray') return 'stroke-dasharray';
+  return key;
+}
+
+function serializeAttrs(attrs: Record<string, string | number>): string {
+  return Object.entries(attrs)
+    .map(([k, v]) => `${svgAttrName(k)}="${escapeXml(String(v))}"`)
+    .join(' ');
 }
 
 function buildStrokeSvgPath(stroke: CreativeCanvasStroke): string {
@@ -439,8 +447,9 @@ export async function buildCreativeCanvasSvg(params: {
   language?: AppLanguage;
 }): Promise<string> {
   const { doc, bounds, transparentBackground, messyItems, language = 'zh-TW' } = params;
-  const isDarkBg = doc.background === 'dark' && !transparentBackground;
-  const baseFill = getBackgroundBaseFill(doc.background, transparentBackground);
+  const bgInfo = resolveCanvasBackgroundInfo(doc);
+  const isDarkBg = bgInfo.isDark && !transparentBackground;
+  const baseFill = transparentBackground ? null : bgInfo.baseColor;
   const messyById = new Map(messyItems.map((it) => [it.id, it]));
 
   const dataUrlMap = new Map<string, string>();
@@ -462,17 +471,17 @@ export async function buildCreativeCanvasSvg(params: {
   if (!transparentBackground) {
     if (doc.background === 'dotted') {
       patternDefs.push(
-        `<pattern id="bg-pat" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1.2" fill="rgba(30,31,28,0.16)"/></pattern>`
+        `<pattern id="bg-pat" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1.2" fill="${bgInfo.dotRgba}"/></pattern>`
       );
       patternOverlay = `<rect x="${bounds.x}" y="${bounds.y}" width="${bounds.width}" height="${bounds.height}" fill="url(#bg-pat)"/>`;
     } else if (doc.background === 'grid') {
       patternDefs.push(
-        `<pattern id="bg-pat" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(30,31,28,0.09)" stroke-width="1"/></pattern>`
+        `<pattern id="bg-pat" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M 32 0 L 0 0 0 32" fill="none" stroke="${bgInfo.gridRgba}" stroke-width="1"/></pattern>`
       );
       patternOverlay = `<rect x="${bounds.x}" y="${bounds.y}" width="${bounds.width}" height="${bounds.height}" fill="url(#bg-pat)"/>`;
     } else if (doc.background === 'lined') {
       patternDefs.push(
-        `<pattern id="bg-pat" width="32" height="32" patternUnits="userSpaceOnUse"><line x1="0" y1="31.5" x2="32" y2="31.5" stroke="rgba(59,102,140,0.16)" stroke-width="1"/></pattern>`
+        `<pattern id="bg-pat" width="32" height="32" patternUnits="userSpaceOnUse"><line x1="0" y1="31.5" x2="32" y2="31.5" stroke="${bgInfo.lineRgba}" stroke-width="1"/></pattern>`
       );
       patternOverlay = `<rect x="${bounds.x}" y="${bounds.y}" width="${bounds.width}" height="${bounds.height}" fill="url(#bg-pat)"/>`;
     }
@@ -526,31 +535,57 @@ export async function buildCreativeCanvasSvg(params: {
     }
 
     if (el.kind === 'shape') {
+      const shapeType = el.shapeType ?? 'rounded_rect';
       const fill = el.backgroundColor ?? (isDarkBg ? '#272926' : '#FFFFFF');
-      const stroke = el.borderColor ?? '#2F5E4E';
+      const stroke = el.borderColor ?? (isDarkBg ? '#78C4A8' : '#2F5E4E');
       const sw = el.strokeWidth ?? 2;
-      let shapeNode = '';
-      if (el.shapeType === 'ellipse') {
-        shapeNode = `<ellipse cx="${cx}" cy="${cy}" rx="${el.width / 2}" ry="${el.height / 2}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
-      } else if (el.shapeType === 'diamond') {
-        const pts = `${cx},${el.y} ${el.x + el.width},${cy} ${cx},${el.y + el.height} ${el.x},${cy}`;
-        shapeNode = `<polygon points="${pts}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
-      } else {
-        const rx = el.shapeType === 'rounded_rect' ? 14 : 3;
-        shapeNode = `<rect x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" rx="${rx}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${sw}"/>`;
-      }
+      const fillOpacity = el.fillOpacity ?? 1;
+      const styleMode = el.shapeStyleMode ?? 'filled_outline';
+      const paint = resolveShapePaint({
+        shapeType,
+        styleMode,
+        fillHex: fill,
+        fillOpacity,
+        strokeHex: stroke,
+        strokeWidth: sw,
+      });
+      const primitives = buildShapePrimitives(shapeType, el.width, el.height, sw);
+      const shapeNodes = primitives
+        .map((prim) => {
+          const attrStr = serializeAttrs(prim.attrs);
+          if (prim.role === 'arrowhead') {
+            return `<${prim.tag} ${attrStr} fill="${escapeXml(paint.arrowheadFill)}" stroke="none"/>`;
+          }
+          if (prim.role === 'stroke_only') {
+            return `<${prim.tag} ${attrStr} fill="none" stroke="${escapeXml(stroke)}" stroke-width="${Math.max(1.5, sw)}"/>`;
+          }
+          return `<${prim.tag} ${attrStr} fill="${escapeXml(paint.fill)}" fill-opacity="${paint.fillOpacity}" stroke="${escapeXml(paint.stroke)}" stroke-width="${paint.strokeWidth}" stroke-linejoin="round"/>`;
+        })
+        .join('');
+
+      const shapeTextColor =
+        el.textColor ??
+        (isOpenStrokeShape(shapeType) || styleMode === 'outline' || fillOpacity < 0.45
+          ? isDarkBg
+            ? '#ECEAE4'
+            : '#1E1F1C'
+          : isDarkColor(fill)
+            ? '#F4F3EE'
+            : '#1E1F1C');
+
       const txt = el.text
-        ? renderWrappedText(el.text, 14, el.y + el.height / 2 - fontSize / 2 + 8, el.width, textColor, fontSize)
+        ? renderWrappedText(el.text, 14, el.y + el.height / 2 - fontSize / 2 + 8, el.width, shapeTextColor, fontSize)
         : '';
-      return `<g${rotAttr}${opAttr}>${shapeNode}${txt}</g>`;
+      return `<g${rotAttr}${opAttr}><g transform="translate(${el.x} ${el.y})">${shapeNodes}</g>${txt}</g>`;
     }
 
     if (el.kind === 'sticky_note') {
       const bg = el.backgroundColor ?? '#FAF0CA';
-      const border = el.borderColor ?? 'rgba(30,31,28,0.16)';
+      const border = el.borderColor ?? (isDarkColor(bg) ? 'rgba(255,255,255,0.18)' : 'rgba(30,31,28,0.16)');
+      const stickyTxtColor = el.textColor ?? (isDarkColor(bg) ? '#F4F3EE' : '#1E1F1C');
       return `<g${rotAttr}${opAttr}>
         <rect x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" rx="8" fill="${escapeXml(bg)}" stroke="${escapeXml(border)}" stroke-width="1.2"/>
-        ${renderWrappedText(el.text ?? '', 14, el.y + 28, el.width, el.textColor ?? '#1E1F1C', fontSize)}
+        ${renderWrappedText(el.text ?? '', 14, el.y + 28, el.width, stickyTxtColor, fontSize)}
       </g>`;
     }
 
@@ -859,12 +894,7 @@ export async function exportCreativeCanvasFile(params: {
   const safeScale = Math.max(0.25, Math.min(8, scale || 1));
   const widthPx = Math.round(bounds.width * safeScale);
   const heightPx = Math.round(bounds.height * safeScale);
-  const opaqueFallback =
-    doc.background === 'dark'
-      ? '#181917'
-      : doc.background === 'warm_paper'
-        ? '#FAF7F0'
-        : '#FFFFFF';
+  const opaqueFallback = resolveCanvasBackgroundInfo(doc).baseColor ?? '#FFFFFF';
 
   if (format === 'png') {
     const blob = await renderSvgToRasterBlob(

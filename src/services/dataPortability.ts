@@ -21,6 +21,8 @@ import {
   ExportFormat,
   ExportScope,
   ImportConflictStrategy,
+  MessySpaceDoc,
+  PersonalTemplateDoc,
   SerializedBlobPayload,
   SerializedCreativeCanvasDoc,
   SourceReferenceRecord,
@@ -45,6 +47,8 @@ import {
   saveCreativePreview,
   saveCreativeVersionSnapshot,
   saveJournalEntry,
+  saveMessySpace,
+  savePersonalTemplate,
   saveSourceReference,
   saveWorkspaceModePreference,
 } from './db';
@@ -76,8 +80,11 @@ export interface ExportOptions {
   scope: ExportScope;
   categories: ExportCategory[];
   format: ExportFormat;
+  selectedSpaceIds?: string[];
   selectedCanvasIds?: string[];
   selectedCreativeCanvasIds?: string[];
+  selectedPreviewIds?: string[];
+  selectedPersonalTemplateIds?: string[];
   selectedThreadIds?: string[];
   selectedArchiveIds?: string[];
   selectedVersionIds?: string[];
@@ -97,6 +104,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
   const includeChat = options.categories.includes('chat');
   const includeArchive = options.categories.includes('archive');
   const includePreview = options.categories.includes('preview');
+  const includePersonalTemplates = options.categories.includes('personal_templates');
   const includeVersions = options.categories.includes('versions');
   const includeReferences = options.categories.includes('references');
   const includeJournal = options.categories.includes('journal');
@@ -117,6 +125,34 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     : isSelective
       ? data.canvasItems.filter((c) => options.selectedCanvasIds?.includes(c.id))
       : data.canvasItems;
+
+  const filteredSpaces = !includeCanvas
+    ? []
+    : isSelective
+      ? options.selectedSpaceIds && options.selectedSpaceIds.length > 0
+        ? data.messySpaces.filter((sp) => options.selectedSpaceIds!.includes(sp.id))
+        : data.messySpaces.filter((sp) =>
+            filteredCanvas.some((item) => item.spaceId === sp.id)
+          )
+      : data.messySpaces;
+
+  const filteredPreviews = !includePreview
+    ? []
+    : isSelective && options.selectedPreviewIds && options.selectedPreviewIds.length > 0
+      ? data.creativePreviews.filter((pv) =>
+          options.selectedPreviewIds!.includes(pv.id)
+        )
+      : data.creativePreviews;
+
+  const filteredPersonalTemplates = !includePersonalTemplates
+    ? []
+    : isSelective &&
+        options.selectedPersonalTemplateIds &&
+        options.selectedPersonalTemplateIds.length > 0
+      ? data.personalTemplates.filter((tp) =>
+          options.selectedPersonalTemplateIds!.includes(tp.id)
+        )
+      : data.personalTemplates;
 
   const filteredThreads = !includeChat
     ? []
@@ -163,6 +199,13 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     };
     sections.push(exportHeaderByLang[lang] ?? exportHeaderByLang['zh-TW']);
     sections.push('====================================================');
+
+    if (filteredSpaces.length > 0) {
+      sections.push(`\n[${t.space.title}]`);
+      filteredSpaces.forEach((sp) => {
+        sections.push(`- ${sp.title} (${sp.id})`);
+      });
+    }
 
     if (filteredCanvas.length > 0) {
       sections.push(`\n[${t.settings.data.catCanvas}]`);
@@ -215,14 +258,25 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       });
     }
 
-    if (includePreview) {
+    if (includePreview && filteredPreviews.length > 0) {
       sections.push(`\n\n[${t.preview.title}]`);
-      sections.push(
-        `${t.preview.conceptTitleAria}: ${data.creativePreview.conceptTitle}`
-      );
-      sections.push(
-        `${t.preview.conceptSummaryAria}: ${data.creativePreview.conceptSummary}`
-      );
+      filteredPreviews.forEach((pv) => {
+        const kindLabel = pv.canonKind ? ` [${t.preview.canonKinds[pv.canonKind]}]` : '';
+        sections.push(`\n## ${pv.conceptTitle}${kindLabel}`);
+        if (pv.conceptSummary) {
+          sections.push(`${t.preview.conceptSummaryAria}: ${pv.conceptSummary}`);
+        }
+        pv.fragments.forEach((fr) => {
+          sections.push(`- ${fr.name}: ${fr.summary}`);
+        });
+      });
+    }
+
+    if (filteredPersonalTemplates.length > 0) {
+      sections.push(`\n\n[${t.settings.data.catPersonalTemplates}]`);
+      filteredPersonalTemplates.forEach((tp) => {
+        sections.push(`- [${tp.scope}] ${tp.title}${tp.description ? `: ${tp.description}` : ''}`);
+      });
     }
 
     if (filteredVersions.length > 0) {
@@ -347,11 +401,12 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     });
 
     const bundle: WorkspaceExportBundle = {
-      exportVersion: 4,
+      exportVersion: 5,
       exportedAt: new Date().toISOString(),
       appName: 'Messy Inspiration',
       scope: options.scope,
       categories: options.categories,
+      messySpaces: includeCanvas ? filteredSpaces : undefined,
       canvasItems: serializedCanvas,
       creativeCanvases: serializedCreativeCanvases,
       chatThreads: serializedThreads,
@@ -361,7 +416,9 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       archiveProjects: includeArchive ? data.archiveProjects : undefined,
       archiveFolders: includeArchive ? data.archiveFolders : undefined,
       archiveTags: includeArchive ? data.archiveTags : undefined,
-      creativePreview: includePreview ? data.creativePreview : undefined,
+      creativePreviews: includePreview ? filteredPreviews : undefined,
+      creativePreview: includePreview ? filteredPreviews[0] : undefined,
+      personalTemplates: includePersonalTemplates ? filteredPersonalTemplates : undefined,
       aiSummaries: includePreview && includeChat ? data.aiSummaries : undefined,
       creativeVersions: includeVersions ? filteredVersions : undefined,
       sourceReferences: includeReferences ? serializedReferences : undefined,
@@ -485,11 +542,12 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
   );
 
   const bundle: WorkspaceExportBundle = {
-    exportVersion: 4,
+    exportVersion: 5,
     exportedAt: new Date().toISOString(),
     appName: 'Messy Inspiration',
     scope: options.scope,
     categories: options.categories,
+    messySpaces: includeCanvas ? filteredSpaces : undefined,
     canvasItems: serializedCanvas,
     creativeCanvases: serializedCreativeCanvases,
     chatThreads: serializedThreads,
@@ -499,7 +557,9 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     archiveProjects: includeArchive ? data.archiveProjects : undefined,
     archiveFolders: includeArchive ? data.archiveFolders : undefined,
     archiveTags: includeArchive ? data.archiveTags : undefined,
-    creativePreview: includePreview ? data.creativePreview : undefined,
+    creativePreviews: includePreview ? filteredPreviews : undefined,
+    creativePreview: includePreview ? filteredPreviews[0] : undefined,
+    personalTemplates: includePersonalTemplates ? filteredPersonalTemplates : undefined,
     aiSummaries: includePreview && includeChat ? data.aiSummaries : undefined,
     creativeVersions: includeVersions ? filteredVersions : undefined,
     sourceReferences: includeReferences ? serializedReferences : undefined,
@@ -527,6 +587,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
 
 export interface ParsedBackupPackage {
   format: 'json' | 'txt' | 'zip';
+  messySpaces?: MessySpaceDoc[];
   canvasItems: CanvasItem[];
   creativeCanvases?: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
@@ -536,7 +597,9 @@ export interface ParsedBackupPackage {
   archiveProjects?: ArchiveProject[];
   archiveFolders?: ArchiveFolder[];
   archiveTags?: ArchiveTag[];
+  creativePreviews?: CreativePreviewData[];
   creativePreview?: CreativePreviewData;
+  personalTemplates?: PersonalTemplateDoc[];
   aiSummaries?: AiSummaryRecord[];
   creativeVersions?: CreativeVersionSnapshot[];
   sourceReferences?: SourceReferenceRecord[];
@@ -652,8 +715,16 @@ export async function parseBackupImportFile(
       })
     );
 
+    const creativePreviews: CreativePreviewData[] | undefined =
+      Array.isArray(parsed.creativePreviews) && parsed.creativePreviews.length > 0
+        ? parsed.creativePreviews
+        : parsed.creativePreview
+          ? [parsed.creativePreview]
+          : undefined;
+
     return {
       format: 'zip',
+      messySpaces: parsed.messySpaces,
       canvasItems,
       creativeCanvases,
       chatThreads,
@@ -663,7 +734,9 @@ export async function parseBackupImportFile(
       archiveProjects: parsed.archiveProjects,
       archiveFolders: parsed.archiveFolders,
       archiveTags: parsed.archiveTags,
-      creativePreview: parsed.creativePreview,
+      creativePreviews,
+      creativePreview: parsed.creativePreview ?? creativePreviews?.[0],
+      personalTemplates: parsed.personalTemplates,
       aiSummaries: parsed.aiSummaries,
       creativeVersions: parsed.creativeVersions,
       sourceReferences,
@@ -771,8 +844,16 @@ export async function parseBackupImportFile(
     return { ...rest, imageBlob };
   });
 
+  const creativePreviews: CreativePreviewData[] | undefined =
+    Array.isArray(parsed.creativePreviews) && parsed.creativePreviews.length > 0
+      ? parsed.creativePreviews
+      : parsed.creativePreview
+        ? [parsed.creativePreview]
+        : undefined;
+
   return {
     format: 'json',
+    messySpaces: parsed.messySpaces,
     canvasItems,
     creativeCanvases,
     chatThreads,
@@ -782,7 +863,9 @@ export async function parseBackupImportFile(
     archiveProjects: parsed.archiveProjects,
     archiveFolders: parsed.archiveFolders,
     archiveTags: parsed.archiveTags,
-    creativePreview: parsed.creativePreview,
+    creativePreviews,
+    creativePreview: parsed.creativePreview ?? creativePreviews?.[0],
+    personalTemplates: parsed.personalTemplates,
     aiSummaries: parsed.aiSummaries,
     creativeVersions: parsed.creativeVersions,
     sourceReferences,
@@ -795,9 +878,12 @@ export async function parseBackupImportFile(
 }
 
 export interface ApplyImportSelection {
+  selectedSpaceIds?: string[];
   selectedCanvasIds: string[];
   selectedThreadIds: string[];
   selectedArchiveIds: string[];
+  selectedPreviewIds?: string[];
+  selectedPersonalTemplateIds?: string[];
   selectedVersionIds?: string[];
   selectedReferenceIds?: string[];
   selectedJournalIds?: string[];
@@ -819,9 +905,35 @@ export async function applyBackupImportPackage(
   const existing = await initializeWorkspaceStorage();
   const report: ImportSummaryReport = { added: 0, updated: 0, skipped: 0 };
 
+  const existingSpaceMap = new Map(existing.messySpaces.map((s) => [s.id, s]));
   const existingCanvasMap = new Map(existing.canvasItems.map((i) => [i.id, i]));
   const existingThreadMap = new Map(existing.chatThreads.map((t) => [t.id, t]));
   const existingArchiveMap = new Map(existing.archiveRecords.map((a) => [a.id, a]));
+
+  // 0. Messy Spaces
+  if (pkg.messySpaces?.length) {
+    const allowedSpaceIds = selection.selectedSpaceIds
+      ? new Set(selection.selectedSpaceIds)
+      : null;
+    for (const sp of pkg.messySpaces) {
+      if (allowedSpaceIds && !allowedSpaceIds.has(sp.id)) continue;
+      const prev = existingSpaceMap.get(sp.id);
+      if (!prev) {
+        await saveMessySpace(sp);
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace') {
+        await saveMessySpace(sp);
+        report.updated++;
+      } else if (sp.updatedAt > prev.updatedAt) {
+        await saveMessySpace({ ...prev, ...sp });
+        report.updated++;
+      } else {
+        report.skipped++;
+      }
+    }
+  }
 
   // 1. Canvas Items
   for (const item of pkg.canvasItems) {
@@ -974,26 +1086,49 @@ export async function applyBackupImportPackage(
     await saveArchiveTags(merged);
   }
 
-  // 4. Creative Preview & Mode 2 AI Summaries
-  if (selection.includePreview && pkg.creativePreview) {
-    if (selection.conflictStrategy === 'replace') {
-      await saveCreativePreview(pkg.creativePreview);
-      report.updated++;
-    } else if (selection.conflictStrategy === 'merge') {
-      const prev = existing.creativePreview;
-      await saveCreativePreview({
-        ...prev,
-        conceptTitle: prev.conceptTitle || pkg.creativePreview.conceptTitle,
-        conceptSummary: prev.conceptSummary || pkg.creativePreview.conceptSummary,
-        fragments:
-          prev.fragments.length >= pkg.creativePreview.fragments.length
-            ? prev.fragments
-            : pkg.creativePreview.fragments,
-        updatedAt: Date.now(),
-      });
-      report.updated++;
-    } else {
-      report.skipped++;
+  // 4. Creative Previews (multi-preview with v1-v4 fallback) & Mode 2 AI Summaries
+  const previewsToImport =
+    pkg.creativePreviews && pkg.creativePreviews.length > 0
+      ? pkg.creativePreviews
+      : pkg.creativePreview
+        ? [pkg.creativePreview]
+        : [];
+  if (selection.includePreview && previewsToImport.length > 0) {
+    const existingPreviewMap = new Map(
+      existing.creativePreviews.map((pv) => [pv.id, pv])
+    );
+    const allowedPreviewIds = selection.selectedPreviewIds
+      ? new Set(selection.selectedPreviewIds)
+      : null;
+
+    for (const incomingPreview of previewsToImport) {
+      if (allowedPreviewIds && !allowedPreviewIds.has(incomingPreview.id)) continue;
+      const prev = existingPreviewMap.get(incomingPreview.id);
+      if (!prev) {
+        await saveCreativePreview(incomingPreview);
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace') {
+        await saveCreativePreview(incomingPreview);
+        report.updated++;
+      } else {
+        await saveCreativePreview({
+          ...prev,
+          conceptTitle: prev.conceptTitle || incomingPreview.conceptTitle,
+          conceptSummary: prev.conceptSummary || incomingPreview.conceptSummary,
+          fragments:
+            prev.fragments.length >= incomingPreview.fragments.length
+              ? prev.fragments
+              : incomingPreview.fragments,
+          customSections:
+            (prev.customSections?.length ?? 0) >= (incomingPreview.customSections?.length ?? 0)
+              ? prev.customSections
+              : incomingPreview.customSections,
+          updatedAt: Math.max(prev.updatedAt, incomingPreview.updatedAt),
+        });
+        report.updated++;
+      }
     }
   }
 
@@ -1096,6 +1231,31 @@ export async function applyBackupImportPackage(
         report.updated++;
       } else if (entry.updatedAt > prev.updatedAt) {
         await saveJournalEntry(entry);
+        report.updated++;
+      } else {
+        report.skipped++;
+      }
+    }
+  }
+
+  // 4e. Private Personal Templates
+  if (pkg.personalTemplates?.length) {
+    const existingTplMap = new Map(
+      existing.personalTemplates.map((tp) => [tp.id, tp])
+    );
+    const allowedTplIds = selection.selectedPersonalTemplateIds
+      ? new Set(selection.selectedPersonalTemplateIds)
+      : null;
+    for (const tpl of pkg.personalTemplates) {
+      if (allowedTplIds && !allowedTplIds.has(tpl.id)) continue;
+      const prev = existingTplMap.get(tpl.id);
+      if (!prev) {
+        await savePersonalTemplate({ ...tpl, isPrivateLocal: true });
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace' || tpl.updatedAt > prev.updatedAt) {
+        await savePersonalTemplate({ ...tpl, isPrivateLocal: true });
         report.updated++;
       } else {
         report.skipped++;

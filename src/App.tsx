@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Menu, MessageSquare, PanelRightOpen, X } from 'lucide-react';
+import { AlertTriangle, Menu, MessageSquare, PanelRightOpen, WifiOff, X } from 'lucide-react';
 import {
   AiConnectionProfile,
   AiFeatureRouting,
@@ -18,12 +18,15 @@ import {
   ChatTag,
   ChatThread,
   CreativeCanvasDoc,
+  CreativeFragment,
   CreativeJournalEntry,
   CreativePreviewData,
   CreativeVersionSnapshot,
   LegalNoticeDocId,
   LegalNoticeState,
+  MessySpaceDoc,
   NavigationView,
+  PersonalTemplateDoc,
   PreviewMediaDisplayMode,
   RecentActivityItem,
   SearchHit,
@@ -41,8 +44,11 @@ import {
   deleteCanvasItem,
   deleteChatThread,
   deleteCreativeCanvas,
+  deleteCreativePreview,
   deleteCreativeVersionSnapshot,
   deleteJournalEntry,
+  deleteMessySpace,
+  deletePersonalTemplate,
   deleteSourceReference,
   estimateLocalStorageHealth,
   getSyncServiceConfig,
@@ -67,11 +73,14 @@ import {
   saveCreativeVersionSnapshot,
   saveJournalEntry,
   saveLegalNoticeState,
+  saveMessySpace,
+  savePersonalTemplate,
   savePreviewMediaMode,
   saveSourceReference,
   saveVersionHistoryConfig,
   saveWorkspaceModePreference,
   syncDemoRecordsForLanguage,
+  writeLocalActiveId,
 } from './services/db';
 import {
   CURRENT_NOTICE_VERSION,
@@ -189,6 +198,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   );
 
   const isOnline = useOnlineStatus();
+  const [messySpaces, setMessySpaces] = useState<MessySpaceDoc[]>([]);
+  const [activeSpaceId, setActiveSpaceId] = useState<string>('');
   const [canvasItems, setCanvasItems] = useState<CanvasItem[]>([]);
   const [creativeCanvases, setCreativeCanvases] = useState<CreativeCanvasDoc[]>([]);
   const [activeCreativeCanvasId, setActiveCreativeCanvasId] = useState<string>('');
@@ -201,7 +212,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [archiveFolders, setArchiveFolders] = useState<ArchiveFolder[]>([]);
   const [archiveTags, setArchiveTags] = useState<ArchiveTag[]>([]);
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
-  const [creativePreview, setCreativePreview] = useState<CreativePreviewData | null>(null);
+  const [creativePreviews, setCreativePreviews] = useState<CreativePreviewData[]>([]);
+  const [activePreviewId, setActivePreviewId] = useState<string>('');
+  const [personalTemplates, setPersonalTemplates] = useState<PersonalTemplateDoc[]>([]);
   const [previewMediaMode, setPreviewMediaMode] = useState<PreviewMediaDisplayMode>(
     readInitialCachedPreviewMediaMode
   );
@@ -252,23 +265,39 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const quickDocInputRef = useRef<HTMLInputElement>(null);
   const syncedLangRef = useRef<AppLanguage | null>(null);
   const latestWorkspaceRef = useRef({
+    messySpaces,
     canvasItems,
     creativeCanvases,
     chatThreads,
     archiveRecords,
-    creativePreview,
+    creativePreviews,
     aiConnections,
     aiFeatureRouting,
   });
   latestWorkspaceRef.current = {
+    messySpaces,
     canvasItems,
     creativeCanvases,
     chatThreads,
     archiveRecords,
-    creativePreview,
+    creativePreviews,
     aiConnections,
     aiFeatureRouting,
   };
+
+  const activeCreativePreview = useMemo(
+    () =>
+      creativePreviews.find((p) => p.id === activePreviewId) ??
+      creativePreviews[0] ??
+      null,
+    [creativePreviews, activePreviewId]
+  );
+
+  const activeSpaceCanvasItems = useMemo(() => {
+    if (!activeSpaceId) return [];
+    const fallbackId = messySpaces[0]?.id ?? '';
+    return canvasItems.filter((it) => (it.spaceId ?? fallbackId) === activeSpaceId);
+  }, [canvasItems, activeSpaceId, messySpaces]);
 
   // Apply Appearance Mode (Light / Dark / System Default) to document root
   useEffect(() => {
@@ -305,11 +334,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setSyncResult(result);
     if (result.state === 'synced') {
       const fresh = await initializeWorkspaceStorage(readInitialCachedLanguage());
+      setMessySpaces(fresh.messySpaces);
       setCanvasItems(fresh.canvasItems);
       setCreativeCanvases(fresh.creativeCanvases);
       setChatThreads(fresh.chatThreads);
       setArchiveRecords(fresh.archiveRecords);
-      setCreativePreview(fresh.creativePreview);
+      setCreativePreviews(fresh.creativePreviews);
     }
   }, []);
 
@@ -321,11 +351,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       const remaining = await resolveSyncConflict(conflictId, resolution);
       setSyncResult((prev) => ({ ...prev, conflicts: remaining }));
       const fresh = await initializeWorkspaceStorage(readInitialCachedLanguage());
+      setMessySpaces(fresh.messySpaces);
       setCanvasItems(fresh.canvasItems);
       setCreativeCanvases(fresh.creativeCanvases);
       setChatThreads(fresh.chatThreads);
       setArchiveRecords(fresh.archiveRecords);
-      setCreativePreview(fresh.creativePreview);
+      setCreativePreviews(fresh.creativePreviews);
     },
     []
   );
@@ -339,12 +370,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setIsLoading(true);
     try {
       const data = await initializeWorkspaceStorage(readInitialCachedLanguage());
+      setMessySpaces(data.messySpaces);
+      setActiveSpaceId((prev) =>
+        data.messySpaces.some((sp) => sp.id === prev) ? prev : data.activeSpaceId
+      );
       setCanvasItems(data.canvasItems);
       setCreativeCanvases(data.creativeCanvases);
       setActiveCreativeCanvasId((prev) =>
         data.creativeCanvases.some((cc) => cc.id === prev)
           ? prev
-          : data.creativeCanvases[0]?.id ?? ''
+          : data.activeCreativeCanvasId
       );
       setChatThreads(data.chatThreads);
       setChatFolders(data.chatFolders);
@@ -363,7 +398,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           ? prev
           : data.archiveRecords[0]?.id ?? null
       );
-      setCreativePreview(data.creativePreview);
+      setCreativePreviews(data.creativePreviews);
+      setActivePreviewId((prev) =>
+        data.creativePreviews.some((pv) => pv.id === prev) ? prev : data.activePreviewId
+      );
+      setPersonalTemplates(data.personalTemplates);
       setPreviewMediaMode(data.previewMediaMode);
       setAiSummaries(data.aiSummaries);
       setAiConnections(data.aiConnections);
@@ -437,16 +476,26 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
     void syncDemoRecordsForLanguage({
       language: targetLanguage,
+      messySpaces: snapshot.messySpaces,
       canvasItems: snapshot.canvasItems,
       creativeCanvases: snapshot.creativeCanvases,
       chatThreads: snapshot.chatThreads,
       archiveRecords: snapshot.archiveRecords,
-      creativePreview: snapshot.creativePreview,
+      creativePreviews: snapshot.creativePreviews,
       aiConnections: snapshot.aiConnections,
       aiFeatureRouting: snapshot.aiFeatureRouting,
     }).then((synced) => {
       if (cancelled) return;
       syncedLangRef.current = targetLanguage;
+
+      const spacesById = new Map(synced.messySpaces.map((sp) => [sp.id, sp]));
+      setMessySpaces((prev) =>
+        prev.map((existing) =>
+          existing.origin === 'user' || existing.origin === 'imported'
+            ? existing
+            : (spacesById.get(existing.id) ?? existing)
+        )
+      );
 
       const canvasById = new Map(synced.canvasItems.map((it) => [it.id, it]));
       setCanvasItems((prev) =>
@@ -492,11 +541,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           .sort((a, b) => b.createdAt - a.createdAt)
       );
 
-      if (synced.creativePreview) {
-        setCreativePreview((prev) =>
-          prev === snapshot.creativePreview ? synced.creativePreview : prev
-        );
-      }
+      const previewById = new Map(synced.creativePreviews.map((pv) => [pv.id, pv]));
+      setCreativePreviews((prev) =>
+        prev.map((existing) =>
+          existing.origin === 'user' || existing.origin === 'imported'
+            ? existing
+            : (previewById.get(existing.id) ?? existing)
+        )
+      );
 
       const connById = new Map(synced.aiConnections.map((c) => [c.id, c]));
       setAiConnections((prev) =>
@@ -540,11 +592,87 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     });
   }, [handleUpdateLegalNoticeState]);
 
-  // Canvas Item Handlers
-  const handleCreateCanvasItem = useCallback((item: CanvasItem) => {
-    setCanvasItems((prev) => [...prev, item]);
-    void saveCanvasItem(item);
+  // Messy Space Multi-Space Handlers
+  const handleSelectSpace = useCallback((spaceId: string) => {
+    setActiveSpaceId(spaceId);
+    writeLocalActiveId('messy_space', spaceId);
   }, []);
+
+  const handleCreateSpace = useCallback(
+    (title: string): string => {
+      const now = Date.now();
+      const space: MessySpaceDoc = {
+        id: `space_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        title: title.trim() || t.space.spaceUntitledFallback,
+        createdAt: now,
+        updatedAt: now,
+        origin: 'user',
+      };
+      setMessySpaces((prev) => [...prev, space]);
+      setActiveSpaceId(space.id);
+      writeLocalActiveId('messy_space', space.id);
+      void saveMessySpace(space);
+      return space.id;
+    },
+    [t.space.spaceUntitledFallback]
+  );
+
+  const handleRenameSpace = useCallback((spaceId: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    setMessySpaces((prev) =>
+      prev.map((sp) => {
+        if (sp.id !== spaceId) return sp;
+        const updated: MessySpaceDoc = {
+          ...sp,
+          title: trimmed,
+          origin: sp.origin === 'demo' ? 'user' : sp.origin,
+          updatedAt: now,
+        };
+        void saveMessySpace(updated);
+        return updated;
+      })
+    );
+  }, []);
+
+  const handleDeleteSpace = useCallback(
+    (spaceId: string) => {
+      const remainingSpaces = messySpaces.filter((sp) => sp.id !== spaceId);
+      setMessySpaces(remainingSpaces);
+      if (activeSpaceId === spaceId) {
+        const nextId = remainingSpaces[0]?.id ?? '';
+        setActiveSpaceId(nextId);
+        writeLocalActiveId('messy_space', nextId);
+      }
+      void deleteMessySpace(spaceId);
+
+      // Delete only items belonging to the deleted Messy Space
+      const removedItemIds = canvasItems
+        .filter((it) => it.spaceId === spaceId)
+        .map((it) => it.id);
+      if (removedItemIds.length > 0) {
+        const removeSet = new Set(removedItemIds);
+        setCanvasItems((prev) => prev.filter((it) => !removeSet.has(it.id)));
+        removedItemIds.forEach((id) => {
+          void deleteCanvasItem(id);
+        });
+      }
+    },
+    [messySpaces, activeSpaceId, canvasItems]
+  );
+
+  // Canvas Item Handlers
+  const handleCreateCanvasItem = useCallback(
+    (item: CanvasItem) => {
+      const assignedItem: CanvasItem = item.spaceId
+        ? item
+        : { ...item, spaceId: activeSpaceId || messySpaces[0]?.id || undefined };
+      setCanvasItems((prev) => [...prev, assignedItem]);
+      void saveCanvasItem(assignedItem);
+    },
+    [activeSpaceId, messySpaces]
+  );
 
   const handleUpdateCanvasItem = useCallback((updated: CanvasItem) => {
     setCanvasItems((prev) =>
@@ -561,9 +689,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   }, []);
 
   // Creative Canvas Handlers
+  const handleSelectCreativeCanvas = useCallback((id: string) => {
+    setActiveCreativeCanvasId(id);
+    writeLocalActiveId('creative_canvas', id);
+  }, []);
+
   const handleCreateCreativeCanvas = useCallback((canvas: CreativeCanvasDoc) => {
     setCreativeCanvases((prev) => [canvas, ...prev]);
     setActiveCreativeCanvasId(canvas.id);
+    writeLocalActiveId('creative_canvas', canvas.id);
     void saveCreativeCanvas(canvas);
   }, []);
 
@@ -576,19 +710,45 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const handleDeleteCreativeCanvas = useCallback(
     (id: string) => {
-      setCreativeCanvases((prev) => {
-        const next = prev.filter((cv) => cv.id !== id);
-        if (activeCreativeCanvasId === id && next.length > 0) {
-          setActiveCreativeCanvasId(next[0].id);
-        }
-        return next;
-      });
+      const remaining = creativeCanvases.filter((cv) => cv.id !== id);
+      setCreativeCanvases(remaining);
+      if (activeCreativeCanvasId === id) {
+        const nextId = remaining[0]?.id ?? '';
+        setActiveCreativeCanvasId(nextId);
+        writeLocalActiveId('creative_canvas', nextId);
+      }
       void deleteCreativeCanvas(id);
     },
-    [activeCreativeCanvasId]
+    [creativeCanvases, activeCreativeCanvasId]
   );
 
+  // Private Local Personal Templates Handlers
+  const handleSavePersonalTemplate = useCallback((tpl: PersonalTemplateDoc) => {
+    const safeTpl: PersonalTemplateDoc = { ...tpl, isPrivateLocal: true };
+    setPersonalTemplates((prev) => {
+      const exists = prev.some((x) => x.id === safeTpl.id);
+      const next = exists
+        ? prev.map((x) => (x.id === safeTpl.id ? safeTpl : x))
+        : [safeTpl, ...prev];
+      return next.sort((a, b) => b.updatedAt - a.updatedAt);
+    });
+    void savePersonalTemplate(safeTpl);
+  }, []);
+
+  const handleDeletePersonalTemplate = useCallback((id: string) => {
+    setPersonalTemplates((prev) => prev.filter((x) => x.id !== id));
+    void deletePersonalTemplate(id);
+  }, []);
+
   // Quick Add from Left Sidebar
+  const ensureTargetSpaceId = useCallback((): string => {
+    if (activeSpaceId && messySpaces.some((s) => s.id === activeSpaceId)) {
+      return activeSpaceId;
+    }
+    if (messySpaces[0]) return messySpaces[0].id;
+    return handleCreateSpace(t.space.spaceUntitledFallback);
+  }, [activeSpaceId, messySpaces, handleCreateSpace, t.space.spaceUntitledFallback]);
+
   const handleQuickCreateInspiration = async (type: CanvasItemType) => {
     if (type === 'image') {
       quickImageInputRef.current?.click();
@@ -599,12 +759,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       return;
     }
 
+    const targetSpaceId = ensureTargetSpaceId();
     const now = Date.now();
     const maxZ = canvasItems.length > 0 ? Math.max(...canvasItems.map((i) => i.zIndex)) : 0;
     const offset = (canvasItems.length % 5) * 28;
 
     const newItem: CanvasItem = {
       id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      spaceId: targetSpaceId,
       origin: 'user',
       type,
       title:
@@ -636,6 +798,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     kind: 'image' | 'document'
   ) => {
     if (!files || files.length === 0) return;
+    const targetSpaceId = ensureTargetSpaceId();
     const maxZ = canvasItems.length > 0 ? Math.max(...canvasItems.map((i) => i.zIndex)) : 0;
 
     let latestId: string | null = null;
@@ -655,6 +818,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       const now = Date.now() + i;
       const newItem: CanvasItem = {
         id: `canvas_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        spaceId: targetSpaceId,
         origin: 'user',
         type: kind,
         title: file.name,
@@ -1328,11 +1492,116 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     );
   }, []);
 
-  // Creative Preview Handler
-  const handleUpdateCreativePreview = useCallback(
-    (updated: CreativePreviewData) => {
-      setCreativePreview(updated);
-      void saveCreativePreview(updated);
+  // Creative Preview Multi-Project & Timeline Isolation Handlers
+  const handleSelectPreview = useCallback((id: string) => {
+    setActivePreviewId(id);
+    writeLocalActiveId('preview', id);
+  }, []);
+
+  const handleCreatePreview = useCallback((created: CreativePreviewData) => {
+    setCreativePreviews((prev) => [created, ...prev]);
+    setActivePreviewId(created.id);
+    writeLocalActiveId('preview', created.id);
+    void saveCreativePreview(created);
+  }, []);
+
+  const handleUpdateCreativePreview = useCallback((updated: CreativePreviewData) => {
+    setCreativePreviews((prev) =>
+      prev.map((p) => (p.id === updated.id ? updated : p))
+    );
+    void saveCreativePreview(updated);
+  }, []);
+
+  const handleDeletePreview = useCallback(
+    (id: string) => {
+      const remaining = creativePreviews.filter((p) => p.id !== id);
+      setCreativePreviews(remaining);
+      if (activePreviewId === id) {
+        const nextId = remaining[0]?.id ?? '';
+        setActivePreviewId(nextId);
+        writeLocalActiveId('preview', nextId);
+      }
+      void deleteCreativePreview(id);
+    },
+    [creativePreviews, activePreviewId]
+  );
+
+  const handlePropagateSharedPreviewItem = useCallback(
+    (
+      sharedGroupId: string,
+      payload: {
+        kind: 'fragment' | 'established' | 'undecided' | 'open_question';
+        sourcePreviewId: string;
+        name?: string;
+        summary?: string;
+        fragmentKind?: CreativeFragment['kind'];
+        text?: string;
+      }
+    ) => {
+      if (!sharedGroupId) return;
+      const now = Date.now();
+      setCreativePreviews((prev) =>
+        prev.map((pv) => {
+          // Only update peer previews that explicitly contain matching shared items
+          if (pv.id === payload.sourcePreviewId) return pv;
+          let touched = false;
+          let nextFragments = pv.fragments;
+          let nextEstablished = pv.establishedItems;
+          let nextUndecided = pv.undecidedItems;
+          let nextQuestions = pv.openQuestions;
+
+          if (payload.kind === 'fragment') {
+            nextFragments = pv.fragments.map((f) => {
+              if (f.relationKind === 'shared' && f.sharedGroupId === sharedGroupId) {
+                touched = true;
+                return {
+                  ...f,
+                  name: payload.name ?? f.name,
+                  summary: payload.summary ?? f.summary,
+                  kind: payload.fragmentKind ?? f.kind,
+                };
+              }
+              return f;
+            });
+          } else if (payload.kind === 'established') {
+            nextEstablished = pv.establishedItems.map((it) => {
+              if (it.relationKind === 'shared' && it.sharedGroupId === sharedGroupId) {
+                touched = true;
+                return { ...it, text: payload.text ?? it.text };
+              }
+              return it;
+            });
+          } else if (payload.kind === 'undecided') {
+            nextUndecided = pv.undecidedItems.map((it) => {
+              if (it.relationKind === 'shared' && it.sharedGroupId === sharedGroupId) {
+                touched = true;
+                return { ...it, text: payload.text ?? it.text };
+              }
+              return it;
+            });
+          } else if (payload.kind === 'open_question') {
+            nextQuestions = pv.openQuestions.map((it) => {
+              if (it.relationKind === 'shared' && it.sharedGroupId === sharedGroupId) {
+                touched = true;
+                return { ...it, text: payload.text ?? it.text };
+              }
+              return it;
+            });
+          }
+
+          if (!touched) return pv;
+          const updated: CreativePreviewData = {
+            ...pv,
+            fragments: nextFragments,
+            establishedItems: nextEstablished,
+            undecidedItems: nextUndecided,
+            openQuestions: nextQuestions,
+            updatedAt: now,
+          };
+          void saveCreativePreview(updated);
+          return updated;
+        })
+      );
     },
     []
   );
@@ -1451,11 +1720,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       let structuredPayload: string | undefined;
       let targetTitle = params.title || t.versions.targetKinds.custom_text;
 
-      if (params.targetKind === 'creative_preview' && creativePreview) {
-        const ser = serializeCreativePreviewSnapshot(creativePreview);
-        plainTextSnapshot = ser.plainText;
-        structuredPayload = ser.structuredPayload;
-        targetTitle = ser.targetTitle;
+      if (params.targetKind === 'creative_preview') {
+        const targetPreview =
+          creativePreviews.find((p) => p.id === params.targetId) ??
+          activeCreativePreview;
+        if (targetPreview) {
+          const ser = serializeCreativePreviewSnapshot(targetPreview);
+          plainTextSnapshot = ser.plainText;
+          structuredPayload = ser.structuredPayload;
+          targetTitle = ser.targetTitle;
+        }
       } else if (params.targetKind === 'messy_space_note') {
         const item = canvasItems.find((c) => c.id === params.targetId);
         if (item) {
@@ -1496,7 +1770,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setCreativeVersions((prev) => [snapshot, ...prev]);
       return snapshot;
     },
-    [creativePreview, canvasItems, creativeCanvases, language, t.versions.targetKinds.custom_text]
+    [
+      creativePreviews,
+      activeCreativePreview,
+      canvasItems,
+      creativeCanvases,
+      language,
+      t.versions.targetKinds.custom_text,
+    ]
   );
 
   const handleSaveVersionHistoryConfig = useCallback(
@@ -1539,15 +1820,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     async (snap: CreativeVersionSnapshot) => {
       const now = Date.now();
 
-      if (snap.targetKind === 'creative_preview' && creativePreview) {
+      if (snap.targetKind === 'creative_preview') {
+        const targetPreview =
+          creativePreviews.find((p) => p.id === snap.targetId) ??
+          activeCreativePreview;
+        if (!targetPreview) return;
+
         // Safety rule: backup current live state BEFORE overwriting
-        const liveSer = serializeCreativePreviewSnapshot(creativePreview);
+        const liveSer = serializeCreativePreviewSnapshot(targetPreview);
         const backup: CreativeVersionSnapshot = {
           id: `ver_backup_${now}_${Math.random().toString(36).slice(2, 6)}`,
           title: t.versions.preRestoreBackupTitle(liveSer.targetTitle),
           changeDescription: t.versions.preRestoreBackupDesc(snap.title),
           targetKind: 'creative_preview',
-          targetId: creativePreview.id,
+          targetId: targetPreview.id,
           targetTitle: liveSer.targetTitle,
           snapshotType: 'pre_restore_backup',
           plainTextSnapshot: liveSer.plainText,
@@ -1557,24 +1843,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         await saveCreativeVersionSnapshot(backup);
         setCreativeVersions((prev) => [backup, ...prev]);
 
-        if (snap.structuredPayload) {
-          const parsed = JSON.parse(snap.structuredPayload) as CreativePreviewData;
-          const restored: CreativePreviewData = {
-            ...parsed,
-            id: creativePreview.id,
-            updatedAt: now + 1,
-          };
-          setCreativePreview(restored);
-          await saveCreativePreview(restored);
-        } else {
-          const restored: CreativePreviewData = {
-            ...creativePreview,
-            conceptSummary: snap.plainTextSnapshot,
-            updatedAt: now + 1,
-          };
-          setCreativePreview(restored);
-          await saveCreativePreview(restored);
-        }
+        const restored: CreativePreviewData = snap.structuredPayload
+          ? {
+              ...(JSON.parse(snap.structuredPayload) as CreativePreviewData),
+              id: targetPreview.id,
+              updatedAt: now + 1,
+            }
+          : {
+              ...targetPreview,
+              conceptSummary: snap.plainTextSnapshot,
+              updatedAt: now + 1,
+            };
+        setCreativePreviews((prev) =>
+          prev.map((p) => (p.id === restored.id ? restored : p))
+        );
+        setActivePreviewId(restored.id);
+        writeLocalActiveId('preview', restored.id);
+        await saveCreativePreview(restored);
         return;
       }
 
@@ -1661,7 +1946,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       }
     },
     [
-      creativePreview,
+      creativePreviews,
+      activeCreativePreview,
       canvasItems,
       creativeCanvases,
       t.versions,
@@ -1671,8 +1957,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   // Optional Configurable Auto-Snapshot Runner (Anti-AI Mode only, local & zero-AI)
   const latestVersionsRef = useRef(creativeVersions);
   latestVersionsRef.current = creativeVersions;
-  const latestPreviewRef = useRef(creativePreview);
-  latestPreviewRef.current = creativePreview;
+  const latestPreviewRef = useRef(activeCreativePreview);
+  latestPreviewRef.current = activeCreativePreview;
 
   const captureAutoPreviewSnapshot = useCallback(async () => {
     const previewDoc = latestPreviewRef.current;
@@ -1718,7 +2004,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       return;
     }
     if (versionHistoryConfig.triggerMode === 'on_significant_edit') {
-      if (!creativePreview) return;
+      if (!activeCreativePreview) return;
       const timer = window.setTimeout(() => {
         void captureAutoPreviewSnapshot();
       }, 15000);
@@ -1735,7 +2021,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     versionHistoryConfig.autoSnapshotEnabled,
     versionHistoryConfig.triggerMode,
     versionHistoryConfig.intervalMinutes,
-    creativePreview?.updatedAt,
+    activeCreativePreview?.updatedAt,
     captureAutoPreviewSnapshot,
   ]);
 
@@ -1922,26 +2208,31 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       });
     }
 
-    if (creativePreview) {
+    creativePreviews.forEach((pv) => {
       const inPreview =
-        creativePreview.conceptTitle.toLowerCase().includes(q) ||
-        creativePreview.conceptSummary.toLowerCase().includes(q) ||
-        creativePreview.fragments.some(
+        pv.conceptTitle.toLowerCase().includes(q) ||
+        pv.conceptSummary.toLowerCase().includes(q) ||
+        pv.fragments.some(
           (f) =>
             f.name.toLowerCase().includes(q) ||
             f.summary.toLowerCase().includes(q)
+        ) ||
+        (pv.customSections ?? []).some(
+          (sec) =>
+            sec.title.toLowerCase().includes(q) ||
+            sec.content.toLowerCase().includes(q)
         );
       if (inPreview) {
         hits.push({
-          id: 'hit_preview',
-          title: creativePreview.conceptTitle || t.nav.creativePreview,
-          snippet: creativePreview.conceptSummary,
+          id: `hit_preview_${pv.id}`,
+          title: pv.conceptTitle || t.nav.creativePreview,
+          snippet: pv.conceptSummary,
           view: 'preview',
           viewLabel: t.nav.viewLabels.preview,
-          targetId: creativePreview.id,
+          targetId: pv.id,
         });
       }
-    }
+    });
 
     return hits.slice(0, 12);
   }, [
@@ -1954,7 +2245,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     creativeVersions,
     sourceReferences,
     journalEntries,
-    creativePreview,
+    creativePreviews,
+    language,
     t.app.unnamedItem,
     t.nav.creativePreview,
     t.nav.viewLabels,
@@ -2032,16 +2324,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       );
     }
 
-    if (creativePreview) {
+    creativePreviews.forEach((pv) => {
       all.push({
-        id: creativePreview.id,
-        title: creativePreview.conceptTitle || t.nav.creativePreview,
+        id: pv.id,
+        title: pv.conceptTitle || t.nav.creativePreview,
         view: 'preview',
         subtitle: t.nav.viewLabels.preview,
-        updatedAt: creativePreview.updatedAt,
-        targetId: creativePreview.id,
+        updatedAt: pv.updatedAt,
+        targetId: pv.id,
       });
-    }
+    });
 
     return all.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 7);
   }, [
@@ -2053,7 +2345,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     creativeVersions,
     sourceReferences,
     journalEntries,
-    creativePreview,
+    creativePreviews,
+    language,
     t.app.unnamedItem,
     t.nav.creativePreview,
     t.nav.viewLabels,
@@ -2063,10 +2356,21 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const jumpToTarget = (view: NavigationView, targetId: string) => {
     setActiveView(view);
     if (view === 'messy_space') {
+      const targetItem = canvasItems.find((it) => it.id === targetId);
+      if (targetItem?.spaceId && targetItem.spaceId !== activeSpaceId) {
+        setActiveSpaceId(targetItem.spaceId);
+        writeLocalActiveId('messy_space', targetItem.spaceId);
+      }
       setHighlightedCanvasId(targetId);
       window.setTimeout(() => setHighlightedCanvasId(null), 2400);
     } else if (view === 'creative_canvas') {
       setActiveCreativeCanvasId(targetId);
+      writeLocalActiveId('creative_canvas', targetId);
+    } else if (view === 'preview') {
+      if (creativePreviews.some((p) => p.id === targetId)) {
+        setActivePreviewId(targetId);
+        writeLocalActiveId('preview', targetId);
+      }
     } else if (view === 'chat') {
       setActiveThreadId(targetId);
     } else if (view === 'archive') {
@@ -2250,11 +2554,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           </div>
         )}
 
+        {/* Non-intrusive Offline-First Privacy Indicator */}
+        {!isOnline && (
+          <div className="px-4 py-1.5 bg-[#EFECE5] dark:bg-[#222420] border-b border-[#1E1F1C]/10 dark:border-white/10 text-xs text-[#3C3B36] dark:text-[#D5D1C8] flex items-center gap-2 shrink-0">
+            <WifiOff className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
+            <span className="font-medium shrink-0">{t.sync.offlineBannerTitle}</span>
+            <span className="text-[#5D5B55] dark:text-[#A8A49B] truncate">
+              {t.sync.offlineBannerDesc}
+            </span>
+          </div>
+        )}
+
         {/* Active View Area */}
         <div className="flex-1 min-h-0 relative flex flex-col overflow-hidden">
           {activeView === 'messy_space' && (
             <MessySpace
-              items={canvasItems}
+              spaces={messySpaces}
+              activeSpaceId={activeSpaceId}
+              onSelectSpace={handleSelectSpace}
+              onCreateSpace={handleCreateSpace}
+              onRenameSpace={handleRenameSpace}
+              onDeleteSpace={handleDeleteSpace}
+              items={activeSpaceCanvasItems}
               highlightedItemId={highlightedCanvasId}
               onCreateItem={handleCreateCanvasItem}
               onUpdateItem={handleUpdateCanvasItem}
@@ -2270,7 +2591,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               canvases={creativeCanvases}
               activeCanvasId={activeCreativeCanvasId}
               messyItems={canvasItems}
-              onSelectCanvas={setActiveCreativeCanvasId}
+              messySpaces={messySpaces}
+              personalTemplates={personalTemplates}
+              onSavePersonalTemplate={handleSavePersonalTemplate}
+              onDeletePersonalTemplate={handleDeletePersonalTemplate}
+              onSelectCanvas={handleSelectCreativeCanvas}
               onCreateCanvas={handleCreateCreativeCanvas}
               onSaveCanvas={handleSaveCreativeCanvas}
               onDeleteCanvas={handleDeleteCreativeCanvas}
@@ -2343,19 +2668,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             />
           )}
 
-          {activeView === 'preview' && creativePreview && (
+          {activeView === 'preview' && (
             <CreativePreviewView
               workspaceMode={workspaceMode}
-              preview={creativePreview}
+              previews={creativePreviews}
+              activePreviewId={activePreviewId}
               canvasItems={canvasItems}
+              messySpaces={messySpaces}
               chatThreads={chatThreads}
               archiveRecords={archiveRecords}
               aiConnections={aiConnections}
               aiFeatureRouting={aiFeatureRouting}
               aiSummaries={aiSummaries}
+              personalTemplates={personalTemplates}
               mediaDisplayMode={previewMediaMode}
               onChangeMediaDisplayMode={handleChangePreviewMediaMode}
+              onSelectPreview={handleSelectPreview}
+              onCreatePreview={handleCreatePreview}
               onUpdatePreview={handleUpdateCreativePreview}
+              onDeletePreview={handleDeletePreview}
+              onPropagateSharedItem={handlePropagateSharedPreviewItem}
+              onSavePersonalTemplate={handleSavePersonalTemplate}
+              onDeletePersonalTemplate={handleDeletePersonalTemplate}
               onSaveSummary={handleSaveAiSummary}
               onDeleteSummary={handleDeleteAiSummary}
               onJumpToCanvasItem={(itemId) => jumpToTarget('messy_space', itemId)}
@@ -2372,7 +2706,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <CreativeVersionHistoryView
               snapshots={creativeVersions}
               config={versionHistoryConfig}
-              creativePreview={creativePreview}
+              creativePreviews={creativePreviews}
+              activePreviewId={activePreviewId}
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
               highlightedSnapshotId={highlightedVersionId}
@@ -2434,8 +2769,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               archiveRecords={archiveRecords}
               onUpdateArchiveRecord={handleUpdateArchiveRecord}
               onBulkUpdateArchiveRecords={handleBulkUpdateArchiveRecords}
+              messySpaces={messySpaces}
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
+              creativePreviews={creativePreviews}
+              aiSummariesCount={aiSummaries.length}
+              personalTemplates={personalTemplates}
               chatThreads={chatThreads}
               creativeVersions={creativeVersions}
               sourceReferences={sourceReferences}

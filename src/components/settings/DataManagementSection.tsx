@@ -8,6 +8,7 @@ import {
   HardDrive,
   RefreshCw,
   RotateCcw,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
@@ -17,12 +18,15 @@ import {
   ChatThread,
   CreativeCanvasDoc,
   CreativeJournalEntry,
+  CreativePreviewData,
   CreativeVersionSnapshot,
   ExportCategory,
   ExportFormat,
   ExportScope,
   ImportConflictStrategy,
   LegalNoticeState,
+  MessySpaceDoc,
+  PersonalTemplateDoc,
   SourceReferenceRecord,
   StorageHealthInfo,
   SyncServiceConfig,
@@ -35,7 +39,11 @@ import {
   parseBackupImportFile,
   ParsedBackupPackage,
 } from '../../services/dataPortability';
-import { getSyncServiceConfig, saveSyncServiceConfig } from '../../services/db';
+import {
+  ClearDataReport,
+  getSyncServiceConfig,
+  saveSyncServiceConfig,
+} from '../../services/db';
 import { isLocalEndpointUrl } from '../../services/aiBuddyService';
 import { getLegalNoticeBundle } from '../../services/legalNotices';
 import { SyncCycleResult } from '../../services/syncEngine';
@@ -45,11 +53,16 @@ import {
   formatRelativeOrDate,
 } from '../../utils/formatters';
 import { PWAInstallButton } from '../layout/PWAInstallButton';
+import { ClearDataModal } from './ClearDataModal';
 
 interface DataManagementSectionProps {
   workspaceMode: WorkspaceMode;
+  messySpaces: MessySpaceDoc[];
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
+  creativePreviews: CreativePreviewData[];
+  aiSummariesCount?: number;
+  personalTemplates: PersonalTemplateDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
   creativeVersions: CreativeVersionSnapshot[];
@@ -71,8 +84,12 @@ interface DataManagementSectionProps {
 
 export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   workspaceMode,
+  messySpaces,
   canvasItems,
   creativeCanvases,
+  creativePreviews,
+  aiSummariesCount = 0,
+  personalTemplates,
   chatThreads,
   archiveRecords,
   creativeVersions,
@@ -122,15 +139,33 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const [exportFormat, setExportFormat] = useState<ExportFormat>('zip');
   const [exportCategories, setExportCategories] = useState<ExportCategory[]>(() =>
     workspaceMode === 'anti_ai'
-      ? ['canvas', 'creative_canvas', 'preview', 'versions', 'references', 'journal', 'settings']
-      : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'settings']
+      ? [
+          'canvas',
+          'creative_canvas',
+          'preview',
+          'personal_templates',
+          'versions',
+          'references',
+          'journal',
+          'settings',
+        ]
+      : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'personal_templates', 'settings']
   );
 
   useEffect(() => {
     setExportCategories(
       workspaceMode === 'anti_ai'
-        ? ['canvas', 'creative_canvas', 'preview', 'versions', 'references', 'journal', 'settings']
-        : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'settings']
+        ? [
+            'canvas',
+            'creative_canvas',
+            'preview',
+            'personal_templates',
+            'versions',
+            'references',
+            'journal',
+            'settings',
+          ]
+        : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'personal_templates', 'settings']
     );
     setSelExportChat([]);
     setSelExportArchive([]);
@@ -139,8 +174,11 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     setSelExportJournal([]);
   }, [workspaceMode]);
 
+  const [selExportSpaces, setSelExportSpaces] = useState<string[]>([]);
   const [selExportCanvas, setSelExportCanvas] = useState<string[]>([]);
   const [selExportCreativeCanvas, setSelExportCreativeCanvas] = useState<string[]>([]);
+  const [selExportPreviews, setSelExportPreviews] = useState<string[]>([]);
+  const [selExportPersonalTemplates, setSelExportPersonalTemplates] = useState<string[]>([]);
   const [selExportChat, setSelExportChat] = useState<string[]>([]);
   const [selExportArchive, setSelExportArchive] = useState<string[]>([]);
   const [selExportVersions, setSelExportVersions] = useState<string[]>([]);
@@ -152,7 +190,10 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const importInputRef = useRef<HTMLInputElement>(null);
   const [parsedImport, setParsedImport] = useState<ParsedBackupPackage | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [selImportSpaces, setSelImportSpaces] = useState<string[]>([]);
   const [selImportCanvas, setSelImportCanvas] = useState<string[]>([]);
+  const [selImportPreviews, setSelImportPreviews] = useState<string[]>([]);
+  const [selImportPersonalTemplates, setSelImportPersonalTemplates] = useState<string[]>([]);
   const [selImportChat, setSelImportChat] = useState<string[]>([]);
   const [selImportArchive, setSelImportArchive] = useState<string[]>([]);
   const [selImportVersions, setSelImportVersions] = useState<string[]>([]);
@@ -166,8 +207,10 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const [importReport, setImportReport] = useState<ImportSummaryReport | null>(null);
   const [importBusy, setImportBusy] = useState(false);
 
-  // Reset state
+  // Reset & Clear Data state
   const [confirmReset, setConfirmReset] = useState(false);
+  const [clearModalOpen, setClearModalOpen] = useState(false);
+  const [clearFeedbackMsg, setClearFeedbackMsg] = useState<string | null>(null);
 
   const toggleCategory = (cat: ExportCategory) => {
     setExportCategories((prev) =>
@@ -189,8 +232,11 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   };
 
   const clearOtherExportSelections = (except: string) => {
+    if (except !== 'spaces') setSelExportSpaces([]);
     if (except !== 'canvas') setSelExportCanvas([]);
     if (except !== 'creative_canvas') setSelExportCreativeCanvas([]);
+    if (except !== 'previews') setSelExportPreviews([]);
+    if (except !== 'personal_templates') setSelExportPersonalTemplates([]);
     if (except !== 'chat') setSelExportChat([]);
     if (except !== 'archive') setSelExportArchive([]);
     if (except !== 'versions') setSelExportVersions([]);
@@ -236,13 +282,22 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     try {
       const fullCats: ExportCategory[] =
         workspaceMode === 'anti_ai'
-          ? ['canvas', 'creative_canvas', 'preview', 'versions', 'references', 'journal', 'settings']
-          : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'settings'];
+          ? [
+              'canvas',
+              'creative_canvas',
+              'preview',
+              'personal_templates',
+              'versions',
+              'references',
+              'journal',
+              'settings',
+            ]
+          : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'personal_templates', 'settings'];
 
       const selectiveCats: ExportCategory[] =
         workspaceMode === 'anti_ai'
-          ? ['canvas', 'creative_canvas', 'versions', 'references', 'journal']
-          : ['canvas', 'creative_canvas', 'chat', 'archive'];
+          ? ['canvas', 'creative_canvas', 'preview', 'personal_templates', 'versions', 'references', 'journal']
+          : ['canvas', 'creative_canvas', 'preview', 'personal_templates', 'chat', 'archive'];
 
       const activeCats: ExportCategory[] =
         exportScope === 'full'
@@ -257,8 +312,11 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         scope: exportScope,
         categories: activeCats,
         format: exportFormat,
+        selectedSpaceIds: selExportSpaces,
         selectedCanvasIds: selExportCanvas,
         selectedCreativeCanvasIds: selExportCreativeCanvas,
+        selectedPreviewIds: selExportPreviews,
+        selectedPersonalTemplateIds: selExportPersonalTemplates,
         selectedThreadIds: workspaceMode === 'ai' ? selExportChat : [],
         selectedArchiveIds: workspaceMode === 'ai' ? selExportArchive : [],
         selectedVersionIds: workspaceMode === 'anti_ai' ? selExportVersions : [],
@@ -289,7 +347,16 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     try {
       const pkg = await parseBackupImportFile(files[0], language);
       setParsedImport(pkg);
+      setSelImportSpaces((pkg.messySpaces ?? []).map((s) => s.id));
       setSelImportCanvas(pkg.canvasItems.map((i) => i.id));
+      const importPreviewList =
+        pkg.creativePreviews && pkg.creativePreviews.length > 0
+          ? pkg.creativePreviews
+          : pkg.creativePreview
+            ? [pkg.creativePreview]
+            : [];
+      setSelImportPreviews(importPreviewList.map((p) => p.id));
+      setSelImportPersonalTemplates((pkg.personalTemplates ?? []).map((tp) => tp.id));
       setSelImportChat(
         workspaceMode === 'ai' ? pkg.chatThreads.map((tItem) => tItem.id) : []
       );
@@ -299,7 +366,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
       setSelImportVersions((pkg.creativeVersions ?? []).map((v) => v.id));
       setSelImportReferences((pkg.sourceReferences ?? []).map((r) => r.id));
       setSelImportJournal((pkg.journalEntries ?? []).map((j) => j.id));
-      setImportIncludePreview(Boolean(pkg.creativePreview));
+      setImportIncludePreview(importPreviewList.length > 0);
       setImportIncludeSettings(
         Boolean(
           pkg.appearance ||
@@ -323,7 +390,10 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     setImportError(null);
     try {
       const summary = await applyBackupImportPackage(parsedImport, {
+        selectedSpaceIds: selImportSpaces,
         selectedCanvasIds: selImportCanvas,
+        selectedPreviewIds: selImportPreviews,
+        selectedPersonalTemplateIds: selImportPersonalTemplates,
         selectedThreadIds: workspaceMode === 'ai' ? selImportChat : [],
         selectedArchiveIds: workspaceMode === 'ai' ? selImportArchive : [],
         selectedVersionIds: selImportVersions,
@@ -346,8 +416,11 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   };
 
   const totalExportSelectedCount =
+    selExportSpaces.length +
     selExportCanvas.length +
     selExportCreativeCanvas.length +
+    selExportPreviews.length +
+    selExportPersonalTemplates.length +
     (workspaceMode === 'ai' ? selExportChat.length + selExportArchive.length : 0) +
     (workspaceMode === 'anti_ai'
       ? selExportVersions.length + selExportReferences.length + selExportJournal.length
@@ -361,6 +434,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
           ['canvas', d.catCanvas],
           ['creative_canvas', d.catCreativeCanvas],
           ['preview', d.catPreview],
+          ['personal_templates', d.catPersonalTemplates],
           ['versions', d.catVersions],
           ['references', d.catReferences],
           ['journal', d.catJournal],
@@ -372,6 +446,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
           ['chat', d.catChat],
           ['archive', d.catArchive],
           ['preview', d.catPreview],
+          ['personal_templates', d.catPersonalTemplates],
           ['settings', d.catSettings],
         ];
 
@@ -409,7 +484,15 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         </p>
 
         {workspaceMode === 'ai' ? (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statSpaces}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {messySpaces.length}
+              </div>
+            </div>
             <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
               <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statCanvas}
@@ -424,6 +507,22 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
               </div>
               <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {creativeCanvases.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statPreviews}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {creativePreviews.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statPersonalTemplates}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {personalTemplates.length}
               </div>
             </div>
             <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
@@ -444,7 +543,15 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statSpaces}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {messySpaces.length}
+              </div>
+            </div>
             <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
               <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statCanvas}
@@ -459,6 +566,22 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
               </div>
               <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {creativeCanvases.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statPreviews}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {creativePreviews.length}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.statPersonalTemplates}
+              </div>
+              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+                {personalTemplates.length}
               </div>
             </div>
             <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
@@ -970,6 +1093,9 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             </div>
 
             <div className="flex flex-wrap gap-4 text-xs font-tabular text-[#4F4D47] dark:text-[#C2BEB5]">
+              {parsedImport.messySpaces && parsedImport.messySpaces.length > 0 && (
+                <span>{d.importSpacesLabel(parsedImport.messySpaces.length)}</span>
+              )}
               {parsedImport.creativeCanvases && parsedImport.creativeCanvases.length > 0 && (
                 <span>
                   {d.importCreativeCanvasLabel(
@@ -977,6 +1103,16 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                     parsedImport.creativeCanvases.length
                   )}
                 </span>
+              )}
+              {(parsedImport.creativePreviews?.length || parsedImport.creativePreview) && (
+                <span>
+                  {d.importPreviewsLabel(
+                    parsedImport.creativePreviews?.length ?? (parsedImport.creativePreview ? 1 : 0)
+                  )}
+                </span>
+              )}
+              {parsedImport.personalTemplates && parsedImport.personalTemplates.length > 0 && (
+                <span>{d.importPersonalTemplatesLabel(parsedImport.personalTemplates.length)}</span>
               )}
               {workspaceMode === 'anti_ai' &&
                 parsedImport.journalEntries &&
@@ -986,7 +1122,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             </div>
 
             <div className="flex flex-wrap gap-4 text-xs">
-              {parsedImport.creativePreview && (
+              {(parsedImport.creativePreviews?.length || parsedImport.creativePreview) && (
                 <label className="flex items-center gap-1.5 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
                   <input
                     type="checkbox"
@@ -1178,6 +1314,33 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
               <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {d.statSpaces}
+              </div>
+              {messySpaces.map((sp) => (
+                <label key={sp.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportSpaces.includes(sp.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') clearOtherExportSelections('spaces');
+                      toggleIdInList(
+                        sp.id,
+                        selExportSpaces,
+                        setSelExportSpaces,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {sp.title}
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
                 {t.nav.messySpace}
               </div>
               {canvasItems.map((it) => (
@@ -1227,6 +1390,62 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                   />
                   <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
                     {cc.title}
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {t.nav.creativePreview}
+              </div>
+              {creativePreviews.map((pv) => (
+                <label key={pv.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportPreviews.includes(pv.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') clearOtherExportSelections('previews');
+                      toggleIdInList(
+                        pv.id,
+                        selExportPreviews,
+                        setSelExportPreviews,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {pv.conceptTitle || pv.id}
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {d.catPersonalTemplates}
+              </div>
+              {personalTemplates.map((tp) => (
+                <label key={tp.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportPersonalTemplates.includes(tp.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') {
+                        clearOtherExportSelections('personal_templates');
+                      }
+                      toggleIdInList(
+                        tp.id,
+                        selExportPersonalTemplates,
+                        setSelExportPersonalTemplates,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {tp.title}
                   </span>
                 </label>
               ))}
@@ -1392,41 +1611,88 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             <span>{exportBusy ? d.exportingBtn : d.exportBtn}</span>
           </button>
 
-          {!confirmReset ? (
-            <button
-              type="button"
-              onClick={() => setConfirmReset(true)}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>{d.resetBtn}</span>
-            </button>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-red-800 dark:text-red-300">
-                {d.resetConfirmPrompt}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  void onResetDemoData();
-                  setConfirmReset(false);
-                }}
-                className="px-2.5 py-1.5 rounded bg-red-700 text-white cursor-pointer"
-              >
-                {d.resetConfirmBtn}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="px-2.5 py-1.5 rounded bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 cursor-pointer"
-              >
-                {d.resetCancelBtn}
-              </button>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {!confirmReset ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearFeedbackMsg(null);
+                    setClearModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{d.clearDataBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(true)}
+                  className="flex items-center gap-1.5 px-3 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{d.resetBtn}</span>
+                </button>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-red-800 dark:text-red-300">
+                  {d.resetConfirmPrompt}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onResetDemoData();
+                    setConfirmReset(false);
+                  }}
+                  className="px-2.5 py-1.5 rounded bg-red-700 text-white cursor-pointer"
+                >
+                  {d.resetConfirmBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="px-2.5 py-1.5 rounded bg-white dark:bg-[#171816] border border-[#1E1F1C]/15 dark:border-white/15 cursor-pointer"
+                >
+                  {d.resetCancelBtn}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
+
+        {clearFeedbackMsg && (
+          <div className="rounded-lg bg-[#2F5E4E]/10 dark:bg-[#78C4A8]/15 border border-[#2F5E4E]/25 dark:border-[#78C4A8]/25 px-3.5 py-2.5 flex items-center gap-2 text-xs text-[#2F5E4E] dark:text-[#9FD8C2]">
+            <Check className="w-3.5 h-3.5 shrink-0" />
+            <span>{clearFeedbackMsg}</span>
+          </div>
+        )}
       </section>
+
+      <ClearDataModal
+        open={clearModalOpen}
+        workspaceMode={workspaceMode}
+        messySpaces={messySpaces}
+        canvasItems={canvasItems}
+        creativeCanvases={creativeCanvases}
+        creativePreviews={creativePreviews}
+        aiSummariesCount={aiSummariesCount}
+        personalTemplates={personalTemplates}
+        chatThreads={chatThreads}
+        archiveRecords={archiveRecords}
+        creativeVersions={creativeVersions}
+        sourceReferences={sourceReferences}
+        journalEntries={journalEntries}
+        onClose={() => setClearModalOpen(false)}
+        onCleared={async (report: ClearDataReport) => {
+          await onDataChanged();
+          setClearFeedbackMsg(
+            report.mode === 'all'
+              ? d.clearData.successAll(report.totalDeleted)
+              : d.clearData.successFeature(report.totalDeleted)
+          );
+        }}
+      />
     </div>
   );
 };

@@ -29,8 +29,18 @@ export type CanvasItemType = 'note' | 'long_note' | 'image' | 'document' | 'url'
 
 export type NoteTone = 'paper' | 'sand' | 'sage' | 'mist' | 'clay';
 
+export interface MessySpaceDoc {
+  id: string;
+  title: string;
+  description?: string;
+  createdAt: number;
+  updatedAt: number;
+  origin?: RecordOrigin;
+}
+
 export interface CanvasItem {
   id: string;
+  spaceId?: string;
   type: CanvasItemType;
   title: string;
   content: string;
@@ -197,18 +207,58 @@ export interface ArchiveRecord {
   userNotes?: string;
 }
 
+export type PreviewTemplateKind =
+  | 'custom'
+  | 'character_showcase'
+  | 'worldbuilding_showcase'
+  | 'story_showcase'
+  | 'timeline_showcase'
+  | 'if_timeline'
+  | 'au_paro'
+  | 'branching_story'
+  | 'collab_oc'
+  | 'standalone_story';
+
+export type PreviewCanonKind =
+  | 'main_canon'
+  | 'if_timeline'
+  | 'au'
+  | 'paro'
+  | 'branching_story'
+  | 'collab_oc'
+  | 'standalone'
+  | 'custom';
+
+export type ContentRelationKind = 'independent' | 'inherited' | 'shared';
+
+export interface PreviewCustomSection {
+  id: string;
+  title: string;
+  content: string;
+}
+
 export interface CreativeFragment {
   id: string;
   kind: 'character' | 'world' | 'other';
   name: string;
   summary: string;
   origin?: RecordOrigin;
+  relationKind?: ContentRelationKind;
+  sourcePreviewId?: string;
+  sourcePreviewTitle?: string;
+  sourceItemId?: string;
+  sharedGroupId?: string;
 }
 
 export interface PreviewTextItem {
   id: string;
   text: string;
   origin?: RecordOrigin;
+  relationKind?: ContentRelationKind;
+  sourcePreviewId?: string;
+  sourcePreviewTitle?: string;
+  sourceItemId?: string;
+  sharedGroupId?: string;
 }
 
 export interface CreativePreviewData {
@@ -221,8 +271,31 @@ export interface CreativePreviewData {
   openQuestions: PreviewTextItem[];
   linkedCanvasItemIds: string[];
   updatedAt: number;
+  createdAt?: number;
   origin?: RecordOrigin;
   userEditedFields?: Array<'conceptTitle' | 'conceptSummary'>;
+  templateKind?: PreviewTemplateKind;
+  canonKind?: PreviewCanonKind;
+  sourcePreviewId?: string;
+  sourcePreviewTitle?: string;
+  customSections?: PreviewCustomSection[];
+}
+
+export type PersonalTemplateScope =
+  | 'creative_canvas'
+  | 'creative_canvas_element'
+  | 'creative_preview';
+
+export interface PersonalTemplateDoc {
+  id: string;
+  scope: PersonalTemplateScope;
+  title: string;
+  description?: string;
+  /** Always true: user templates are local & private unless explicitly exported */
+  isPrivateLocal: true;
+  payloadJson: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface AiConnectionProfile {
@@ -294,6 +367,7 @@ export type ExportCategory =
   | 'versions'
   | 'references'
   | 'journal'
+  | 'personal_templates'
   | 'settings';
 export type ExportFormat = 'json' | 'txt' | 'zip';
 export type ImportConflictStrategy = 'merge' | 'skip' | 'replace';
@@ -310,6 +384,7 @@ export type SyncState =
   | 'offline';
 
 export type SyncEntityType =
+  | 'messy_space'
   | 'canvas_item'
   | 'creative_canvas'
   | 'chat_thread'
@@ -414,6 +489,15 @@ export interface CreativeCanvasStroke {
   locked?: boolean;
 }
 
+export type CanvasElementPresetKind =
+  | 'character_dialogue_memo'
+  | 'scenario_memo'
+  | 'character_interaction_notes'
+  | 'character_card'
+  | 'story_branch'
+  | 'reference_card'
+  | 'general_note';
+
 export type CreativeCanvasElementKind =
   | 'sticky_note'
   | 'text_box'
@@ -426,8 +510,38 @@ export type CreativeCanvasElementKind =
 export type CreativeCanvasShapeType =
   | 'rectangle'
   | 'rounded_rect'
+  | 'square'
+  | 'circle'
   | 'ellipse'
-  | 'diamond';
+  | 'triangle'
+  | 'right_triangle'
+  | 'diamond'
+  | 'pentagon'
+  | 'hexagon'
+  | 'octagon'
+  | 'line_straight'
+  | 'line_dashed'
+  | 'line_dotted'
+  | 'arrow_single'
+  | 'arrow_double'
+  | 'arrow_curved'
+  | 'star_5'
+  | 'star_6'
+  | 'star_8'
+  | 'heart'
+  | 'speech_bubble'
+  | 'cloud'
+  | 'lightning'
+  | 'cross_plus'
+  | 'bracket_left'
+  | 'bracket_right'
+  | 'trapezoid'
+  | 'parallelogram'
+  | 'cylinder'
+  | 'arch'
+  | 'crescent';
+
+export type CreativeCanvasShapeStyleMode = 'filled_outline' | 'filled' | 'outline';
 
 export type CreativeCanvasTextAlign = 'left' | 'center' | 'right';
 
@@ -453,6 +567,8 @@ export interface CreativeCanvasElement {
   groupId?: string;
   locked?: boolean;
   opacity?: number;
+  fillOpacity?: number;
+  shapeStyleMode?: CreativeCanvasShapeStyleMode;
   flipX?: boolean;
   flipY?: boolean;
   crop?: CreativeCanvasImageCrop;
@@ -499,6 +615,7 @@ export interface CreativeCanvasDoc {
   id: string;
   title: string;
   background: CreativeCanvasBackground;
+  backgroundColor?: string;
   viewport: CreativeCanvasViewport;
   elements: CreativeCanvasElement[];
   strokes: CreativeCanvasStroke[];
@@ -609,6 +726,7 @@ export interface WorkspaceExportBundle {
   appName: 'Messy Inspiration';
   scope: ExportScope;
   categories: ExportCategory[];
+  messySpaces?: MessySpaceDoc[];
   canvasItems: Array<Omit<CanvasItem, 'blob'> & { hasBinaryBlob: boolean; blobAssetKey?: string }>;
   chatThreads: Array<{
     id: string;
@@ -635,7 +753,9 @@ export interface WorkspaceExportBundle {
   archiveFolders?: ArchiveFolder[];
   archiveTags?: ArchiveTag[];
   creativeCanvases?: SerializedCreativeCanvasDoc[];
+  creativePreviews?: CreativePreviewData[];
   creativePreview?: CreativePreviewData;
+  personalTemplates?: PersonalTemplateDoc[];
   aiSummaries?: AiSummaryRecord[];
   creativeVersions?: CreativeVersionSnapshot[];
   sourceReferences?: Array<

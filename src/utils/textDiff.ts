@@ -184,6 +184,15 @@ export function serializeCreativePreviewSnapshot(
 } {
   const parts: string[] = [];
   parts.push(`# ${preview.conceptTitle || 'Creative Preview'}`);
+  if (preview.canonKind || preview.templateKind) {
+    const meta = [
+      preview.canonKind ? `Canon/Timeline: ${preview.canonKind}` : '',
+      preview.templateKind ? `Template: ${preview.templateKind}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    if (meta) parts.push(meta);
+  }
   if (preview.conceptSummary.trim()) {
     parts.push('', preview.conceptSummary.trim());
   }
@@ -213,6 +222,15 @@ export function serializeCreativePreviewSnapshot(
     parts.push('', '## Open Questions');
     preview.openQuestions.forEach((it) => {
       if (it.text.trim()) parts.push(`- ${it.text.trim()}`);
+    });
+  }
+
+  if (preview.customSections && preview.customSections.length > 0) {
+    preview.customSections.forEach((sec) => {
+      parts.push('', `## ${sec.title || 'Custom Section'}`);
+      if (sec.content.trim()) {
+        parts.push(sec.content.trim());
+      }
     });
   }
 
@@ -301,12 +319,17 @@ export function serializeCreativeCanvasSnapshot(doc: CreativeCanvasDoc): {
 export function resolveLiveTargetSnapshotData(
   kind: VersionTargetKind,
   targetId: string,
-  creativePreview: CreativePreviewData | null,
+  creativePreview: CreativePreviewData | CreativePreviewData[] | null,
   canvasItems: CanvasItem[],
   creativeCanvases: CreativeCanvasDoc[]
 ): { exists: boolean; targetTitle: string; plainText: string } | null {
-  if (kind === 'creative_preview' && creativePreview) {
-    const ser = serializeCreativePreviewSnapshot(creativePreview);
+  if (kind === 'creative_preview') {
+    const matched = Array.isArray(creativePreview)
+      ? creativePreview.find((p) => p.id === targetId) ??
+        (targetId === 'preview-main' ? creativePreview[0] : undefined)
+      : creativePreview;
+    if (!matched) return { exists: false, targetTitle: targetId, plainText: '' };
+    const ser = serializeCreativePreviewSnapshot(matched);
     return { exists: true, targetTitle: ser.targetTitle, plainText: ser.plainText };
   }
   if (kind === 'messy_space_note') {

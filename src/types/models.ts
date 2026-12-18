@@ -38,6 +38,68 @@ export interface MessySpaceDoc {
   origin?: RecordOrigin;
 }
 
+export type ContentStatus =
+  | 'current'
+  | 'outdated'
+  | 'incorrect'
+  | 'needs_review'
+  | 'unverified';
+
+export interface ResourceBuddyAccess {
+  /** Explicit opt-in grant for Buddies unless explicitly set to false in buddyPermissions */
+  allowAllBuddies: boolean;
+  /** Optional per-Buddy grants/denies keyed by buddyId ('default_buddy' or AiConnectionProfile.id) */
+  buddyPermissions?: Record<string, boolean>;
+}
+
+export type BuddyContextSourceType =
+  | 'messy_space_item'
+  | 'creative_canvas'
+  | 'archive_record'
+  | 'external_import'
+  | 'chat_thread';
+
+export interface BuddyContextSourceRef {
+  id: string;
+  sourceType: BuddyContextSourceType;
+  sourceId: string;
+  title: string;
+  subtitle?: string;
+  contentStatus: ContentStatus;
+  matchedAnnotationCount: number;
+  hiddenPrivateAnnotationCount?: number;
+  hasOutdatedOrIncorrectWarning?: boolean;
+  excerptPreview?: string;
+  updatedAt: number;
+}
+
+export type AnnotationCategory =
+  | 'outdated'
+  | 'incorrect'
+  | 'important'
+  | 'needs_review'
+  | 'additional_context'
+  | 'personal_note';
+
+export type AnnotationTargetKind = 'archive_message' | 'chat_message';
+export type AnnotationVisibilityMode = 'inherit' | 'private' | 'custom';
+
+export interface MessageAnnotation {
+  id: string;
+  targetKind: AnnotationTargetKind;
+  containerId: string;
+  messageId: string;
+  category: AnnotationCategory;
+  content: string;
+  contentStatus?: ContentStatus;
+  /** 'inherit' follows parent message permission; 'private' hides from all Buddies; 'custom' uses buddyAccess */
+  visibilityMode: AnnotationVisibilityMode;
+  buddyAccess?: ResourceBuddyAccess;
+  authorLabel?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface CanvasItem {
   id: string;
   spaceId?: string;
@@ -59,6 +121,9 @@ export interface CanvasItem {
   createdAt: number;
   updatedAt: number;
   origin?: RecordOrigin;
+  buddyAccess?: ResourceBuddyAccess;
+  contentStatus?: ContentStatus;
+  contentStatusUpdatedAt?: number;
 }
 
 export interface ChatAttachment {
@@ -82,6 +147,7 @@ export interface ChatMessage {
   modelLabel?: string;
   deliveryStatus?: 'sent' | 'queued_offline' | 'failed_offline';
   origin?: RecordOrigin;
+  retrievedSources?: BuddyContextSourceRef[];
 }
 
 export interface ChatFolder {
@@ -112,6 +178,8 @@ export interface ChatThread {
   archivedAt?: number;
   origin?: RecordOrigin;
   isTitleEdited?: boolean;
+  buddyAccess?: ResourceBuddyAccess;
+  contentStatus?: ContentStatus;
 }
 
 export type AiProviderCategory =
@@ -141,8 +209,23 @@ export interface ArchiveProject {
   id: string;
   name: string;
   description?: string;
+  sourcePlatform?: ExternalAiPlatform;
+  sourceProjectId?: string;
+  sourceProjectName?: string;
+  isSourceNameUnidentified?: boolean;
+  isManuallyRenamed?: boolean;
+  origin?: RecordOrigin;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface ArchiveSourceProjectMeta {
+  platform: ExternalAiPlatform;
+  sourceProjectId?: string;
+  sourceProjectName?: string;
+  isNameUnidentified?: boolean;
+  gizmoType?: string;
+  detectedFrom?: string;
 }
 
 export interface ArchiveFolder {
@@ -179,6 +262,19 @@ export interface ArchiveRecord {
   projectId?: string | null;
   folderId?: string | null;
   tagIds?: string[];
+  sourceConversationId?: string;
+  /**
+   * Preserved original source-project metadata (kept intact even if the user later moves the conversation manually).
+   */
+  sourceProject?: ArchiveSourceProjectMeta;
+  /**
+   * Indicates whether the current projectId came from import, migration, or explicit manual assignment.
+   */
+  projectAssignmentOrigin?: 'imported' | 'migrated' | 'manual';
+  /**
+   * Preserved original JSON metadata from external exports (`raw_json`) for audit and safe recovery.
+   */
+  raw_json?: Record<string, unknown>;
   providerMeta: {
     category: AiProviderCategory;
     providerName: string;
@@ -203,7 +299,11 @@ export interface ArchiveRecord {
   buddyAccess?: {
     allowWholeConversation: boolean;
     messagePermissions: Record<string, boolean>;
+    buddyWholePermissions?: Record<string, boolean>;
+    buddyMessagePermissions?: Record<string, Record<string, boolean>>;
   };
+  contentStatus?: ContentStatus;
+  contentStatusUpdatedAt?: number;
   userNotes?: string;
 }
 
@@ -393,7 +493,8 @@ export type SyncEntityType =
   | 'ai_summary'
   | 'creative_version'
   | 'source_reference'
-  | 'journal_entry';
+  | 'journal_entry'
+  | 'message_annotation';
 
 export interface SyncQueueEntry {
   id: string;
@@ -625,6 +726,9 @@ export interface CreativeCanvasDoc {
   isArchived?: boolean;
   archivedAt?: number;
   origin?: RecordOrigin;
+  buddyAccess?: ResourceBuddyAccess;
+  contentStatus?: ContentStatus;
+  contentStatusUpdatedAt?: number;
 }
 
 export type SerializedCreativeCanvasElement = Omit<CreativeCanvasElement, 'blob'> & {
@@ -656,6 +760,7 @@ export type SummarySourceKind =
   | 'canvas_note'
   | 'canvas_document'
   | 'canvas_image'
+  | 'creative_canvas'
   | 'buddy_chat'
   | 'external_archive';
 
@@ -765,6 +870,7 @@ export interface WorkspaceExportBundle {
     }
   >;
   journalEntries?: CreativeJournalEntry[];
+  messageAnnotations?: MessageAnnotation[];
   aiConnections?: Array<Omit<AiConnectionProfile, 'apiKeySecret'>>;
   aiFeatureRouting?: AiFeatureRouting[];
   appearance?: AppearanceMode;

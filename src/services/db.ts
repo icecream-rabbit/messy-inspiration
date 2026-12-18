@@ -17,6 +17,7 @@ import {
   CreativePreviewData,
   CreativeVersionSnapshot,
   LegalNoticeState,
+  MessageAnnotation,
   MessySpaceDoc,
   PersonalTemplateDoc,
   PreviewMediaDisplayMode,
@@ -59,6 +60,7 @@ import {
   readCachedLegalNoticeState,
   writeCachedLegalNoticeState,
 } from './legalNotices';
+import { resolveAndAssignArchiveProjects } from './archiveProjectResolver';
 
 export const DB_NAME = 'messy-inspiration-db';
 /**
@@ -66,8 +68,9 @@ export const DB_NAME = 'messy-inspiration-db';
  * v4 adds creativeCanvases and syncQueue stores.
  * v5 adds creativeVersions, sourceReferences, and journalEntries stores without altering existing data.
  * v6 adds messySpaces and personalTemplates stores non-destructively.
+ * v7 adds messageAnnotations store non-destructively without altering existing records.
  */
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 
 export const STORES = {
   SPACES: 'messySpaces',
@@ -83,6 +86,7 @@ export const STORES = {
   CREATIVE_VERSIONS: 'creativeVersions',
   SOURCE_REFERENCES: 'sourceReferences',
   JOURNAL_ENTRIES: 'journalEntries',
+  MESSAGE_ANNOTATIONS: 'messageAnnotations',
   META: 'appMeta',
 } as const;
 
@@ -142,6 +146,9 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.JOURNAL_ENTRIES)) {
         db.createObjectStore(STORES.JOURNAL_ENTRIES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.MESSAGE_ANNOTATIONS)) {
+        db.createObjectStore(STORES.MESSAGE_ANNOTATIONS, { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains(STORES.META)) {
         db.createObjectStore(STORES.META, { keyPath: 'key' });
@@ -250,6 +257,9 @@ function normalizeArchiveRecord(record: ArchiveRecord): ArchiveRecord {
     allowWholeConversation: Object.values(record.readPermissions ?? {}).some(Boolean),
     messagePermissions: {},
   };
+  const legacyRawJson = (
+    record as ArchiveRecord & { rawJson?: Record<string, unknown> }
+  ).rawJson;
 
   return {
     ...record,
@@ -260,6 +270,7 @@ function normalizeArchiveRecord(record: ArchiveRecord): ArchiveRecord {
     importedAt: record.importedAt ?? record.createdAt,
     tagIds: Array.isArray(record.tagIds) ? record.tagIds : [],
     buddyAccess: existingBuddyAccess,
+    raw_json: record.raw_json ?? legacyRawJson,
   };
 }
 
@@ -351,6 +362,7 @@ export interface InitialWorkspaceData {
   versionHistoryConfig: VersionHistoryConfig;
   sourceReferences: SourceReferenceRecord[];
   journalEntries: CreativeJournalEntry[];
+  messageAnnotations: MessageAnnotation[];
   appearance: AppearanceMode;
   appLanguage: AppLanguage;
   workspaceMode: WorkspaceMode;
@@ -467,6 +479,7 @@ export async function initializeWorkspaceStorage(
     creativeVersions,
     sourceReferences,
     journalEntries,
+    messageAnnotations,
     routingMeta,
     appearanceMeta,
     workspaceModeMeta,
@@ -491,6 +504,7 @@ export async function initializeWorkspaceStorage(
     getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
     getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
     getAllFromStore<CreativeJournalEntry>(STORES.JOURNAL_ENTRIES),
+    getAllFromStore<MessageAnnotation>(STORES.MESSAGE_ANNOTATIONS),
     getByKey<{ key: string; value: AiFeatureRouting[] }>(
       STORES.META,
       'ai_feature_routing'
@@ -593,6 +607,34 @@ export async function initializeWorkspaceStorage(
     ? savedPreviewId
     : sortedPreviews[0]?.id ?? '';
 
+  const normalizedArchiveRecords = archiveRecords.map(normalizeArchiveRecord);
+  const existingArchiveProjects = Array.isArray(projectsMeta?.value)
+    ? projectsMeta.value
+    : [];
+  const projectRecovery = resolveAndAssignArchiveProjects({
+    records: normalizedArchiveRecords,
+    existingProjects: existingArchiveProjects,
+    language: activeLanguage,
+    assignmentMode: 'migrated',
+  });
+  if (
+    projectRecovery.changedRecords.length > 0 ||
+    projectRecovery.projectsChanged
+  ) {
+    const recoveryWrites: Promise<void>[] = projectRecovery.changedRecords.map(
+      (rec) => putInStore(STORES.ARCHIVE, rec)
+    );
+    if (projectRecovery.projectsChanged) {
+      recoveryWrites.push(
+        putInStore(STORES.META, {
+          key: 'archive_projects',
+          value: projectRecovery.projects,
+        })
+      );
+    }
+    await Promise.all(recoveryWrites);
+  }
+
   return {
     messySpaces,
     activeSpaceId,
@@ -606,10 +648,10 @@ export async function initializeWorkspaceStorage(
     chatFolders: Array.isArray(chatFoldersMeta?.value) ? chatFoldersMeta.value : [],
     chatTags: Array.isArray(chatTagsMeta?.value) ? chatTagsMeta.value : [],
     archiveRecords: localizeDemoArchiveRecords(
-      archiveRecords.map(normalizeArchiveRecord),
+      projectRecovery.records,
       activeLanguage
     ).sort((a, b) => b.createdAt - a.createdAt),
-    archiveProjects: Array.isArray(projectsMeta?.value) ? projectsMeta.value : [],
+    archiveProjects: projectRecovery.projects,
     archiveFolders: Array.isArray(foldersMeta?.value) ? foldersMeta.value : [],
     archiveTags: Array.isArray(tagsMeta?.value) ? tagsMeta.value : [],
     creativePreviews: sortedPreviews,
@@ -627,6 +669,7 @@ export async function initializeWorkspaceStorage(
     journalEntries: journalEntries.sort(
       (a, b) => Number(b.isPinned) - Number(a.isPinned) || b.entryTimestamp - a.entryTimestamp
     ),
+    messageAnnotations: messageAnnotations.sort((a, b) => b.updatedAt - a.updatedAt),
     appearance: appearanceMeta?.value ?? 'system',
     appLanguage: activeLanguage,
     workspaceMode: resolvedMode.mode,
@@ -792,6 +835,7 @@ export async function resetToDemoDataExplicit(
     clearStore(STORES.CREATIVE_VERSIONS),
     clearStore(STORES.SOURCE_REFERENCES),
     clearStore(STORES.JOURNAL_ENTRIES),
+    clearStore(STORES.MESSAGE_ANNOTATIONS),
     putInStore(STORES.META, { key: 'archive_projects', value: [] }),
     putInStore(STORES.META, { key: 'archive_folders', value: [] }),
     putInStore(STORES.META, { key: 'archive_tags', value: [] }),
@@ -1018,27 +1062,51 @@ export async function clearFeatureDataExplicit(
     }
 
     case 'chat': {
-      const threads = await getAllFromStore<ChatThread>(STORES.THREADS);
+      const [threads, annotations] = await Promise.all([
+        getAllFromStore<ChatThread>(STORES.THREADS),
+        getAllFromStore<MessageAnnotation>(STORES.MESSAGE_ANNOTATIONS),
+      ]);
+      const chatAnnotations = annotations.filter((a) => a.targetKind === 'chat_message');
       await Promise.all([
         clearStore(STORES.THREADS),
+        ...chatAnnotations.map((a) => deleteFromStore(STORES.MESSAGE_ANNOTATIONS, a.id)),
         putInStore(STORES.META, { key: 'chat_folders', value: [] }),
         putInStore(STORES.META, { key: 'chat_tags', value: [] }),
       ]);
       deletedCounts.chatThreads = threads.length;
-      await pruneSyncQueueByPredicate((e) => e.entityType === 'chat_thread');
+      deletedCounts.messageAnnotations = chatAnnotations.length;
+      const chatAnnIds = new Set(chatAnnotations.map((a) => a.id));
+      await pruneSyncQueueByPredicate(
+        (e) =>
+          e.entityType === 'chat_thread' ||
+          (e.entityType === 'message_annotation' && chatAnnIds.has(e.entityId))
+      );
       break;
     }
 
     case 'archive': {
-      const records = await getAllFromStore<ArchiveRecord>(STORES.ARCHIVE);
+      const [records, annotations] = await Promise.all([
+        getAllFromStore<ArchiveRecord>(STORES.ARCHIVE),
+        getAllFromStore<MessageAnnotation>(STORES.MESSAGE_ANNOTATIONS),
+      ]);
+      const archiveAnnotations = annotations.filter(
+        (a) => a.targetKind === 'archive_message'
+      );
       await Promise.all([
         clearStore(STORES.ARCHIVE),
+        ...archiveAnnotations.map((a) => deleteFromStore(STORES.MESSAGE_ANNOTATIONS, a.id)),
         putInStore(STORES.META, { key: 'archive_projects', value: [] }),
         putInStore(STORES.META, { key: 'archive_folders', value: [] }),
         putInStore(STORES.META, { key: 'archive_tags', value: [] }),
       ]);
       deletedCounts.archiveRecords = records.length;
-      await pruneSyncQueueByPredicate((e) => e.entityType === 'archive_record');
+      deletedCounts.messageAnnotations = archiveAnnotations.length;
+      const archiveAnnIds = new Set(archiveAnnotations.map((a) => a.id));
+      await pruneSyncQueueByPredicate(
+        (e) =>
+          e.entityType === 'archive_record' ||
+          (e.entityType === 'message_annotation' && archiveAnnIds.has(e.entityId))
+      );
       break;
     }
   }
@@ -1075,6 +1143,7 @@ export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
     creativeVersions,
     sourceReferences,
     journalEntries,
+    messageAnnotations,
   ] = await Promise.all([
     getAllFromStore<MessySpaceDoc>(STORES.SPACES),
     getAllFromStore<CanvasItem>(STORES.CANVAS),
@@ -1087,6 +1156,7 @@ export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
     getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
     getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
     getAllFromStore<CreativeJournalEntry>(STORES.JOURNAL_ENTRIES),
+    getAllFromStore<MessageAnnotation>(STORES.MESSAGE_ANNOTATIONS),
   ]);
 
   await Promise.all([
@@ -1101,6 +1171,7 @@ export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
     clearStore(STORES.CREATIVE_VERSIONS),
     clearStore(STORES.SOURCE_REFERENCES),
     clearStore(STORES.JOURNAL_ENTRIES),
+    clearStore(STORES.MESSAGE_ANNOTATIONS),
     clearStore(STORES.SYNC_QUEUE),
     putInStore(STORES.META, { key: 'archive_projects', value: [] }),
     putInStore(STORES.META, { key: 'archive_folders', value: [] }),
@@ -1132,6 +1203,7 @@ export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
     creativeVersions: creativeVersions.length,
     sourceReferences: sourceReferences.length,
     journalEntries: journalEntries.length,
+    messageAnnotations: messageAnnotations.length,
   };
 
   const totalDeleted = Object.values(deletedCounts).reduce(
@@ -1587,4 +1659,30 @@ export async function deleteJournalEntry(
 export async function saveLegalNoticeState(state: LegalNoticeState): Promise<void> {
   writeCachedLegalNoticeState(state);
   await putInStore(STORES.META, { key: 'legal_notice_state', value: state });
+}
+
+// Message Annotations CRUD (stored separately, never mutates raw imported dialogues)
+export async function saveMessageAnnotation(
+  annotation: MessageAnnotation,
+  options?: SaveOptions
+): Promise<void> {
+  await putInStore(STORES.MESSAGE_ANNOTATIONS, annotation);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation(
+      'message_annotation',
+      annotation.id,
+      'upsert',
+      annotation.updatedAt
+    );
+  }
+}
+
+export async function deleteMessageAnnotation(
+  id: string,
+  options?: SaveOptions
+): Promise<void> {
+  await deleteFromStore(STORES.MESSAGE_ANNOTATIONS, id);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('message_annotation', id, 'delete');
+  }
 }

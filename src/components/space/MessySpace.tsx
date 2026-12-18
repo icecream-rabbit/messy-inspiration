@@ -16,11 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
-import { CanvasItem, CanvasItemType, MessySpaceDoc } from '../../types/models';
+import { CanvasItem, CanvasItemType, MessySpaceDoc, WorkspaceMode } from '../../types/models';
 import { normalizeUrl } from '../../utils/formatters';
 import { CanvasItemCard } from './CanvasItemCard';
 
 interface MessySpaceProps {
+  workspaceMode?: WorkspaceMode;
   spaces: MessySpaceDoc[];
   activeSpaceId: string;
   onSelectSpace: (spaceId: string) => void;
@@ -43,6 +44,7 @@ interface MarqueeBox {
 }
 
 export const MessySpace: React.FC<MessySpaceProps> = ({
+  workspaceMode = 'anti_ai',
   spaces,
   activeSpaceId,
   onSelectSpace,
@@ -717,7 +719,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
             {s.selectedCountBanner(selectedItems.length)}
           </span>
           <div className="flex flex-wrap items-center gap-2">
-            {onSendItemsToChat && (
+            {workspaceMode === 'ai' && onSendItemsToChat && (
               <button
                 type="button"
                 onClick={() => onSendItemsToChat(selectedItems)}
@@ -833,6 +835,7 @@ export const MessySpace: React.FC<MessySpaceProps> = ({
                   key={item.id}
                   item={item}
                   zoom={zoom}
+                  workspaceMode={workspaceMode}
                   isSelected={selectedIds.includes(item.id)}
                   isHighlighted={highlightedItemId === item.id}
                   onSelect={handleSelectItem}

@@ -24,6 +24,7 @@ import {
   CreativeVersionSnapshot,
   LegalNoticeDocId,
   LegalNoticeState,
+  MessageAnnotation,
   MessySpaceDoc,
   NavigationView,
   PersonalTemplateDoc,
@@ -47,6 +48,7 @@ import {
   deleteCreativePreview,
   deleteCreativeVersionSnapshot,
   deleteJournalEntry,
+  deleteMessageAnnotation,
   deleteMessySpace,
   deletePersonalTemplate,
   deleteSourceReference,
@@ -73,6 +75,7 @@ import {
   saveCreativeVersionSnapshot,
   saveJournalEntry,
   saveLegalNoticeState,
+  saveMessageAnnotation,
   saveMessySpace,
   savePersonalTemplate,
   savePreviewMediaMode,
@@ -86,6 +89,7 @@ import {
   CURRENT_NOTICE_VERSION,
   readCachedLegalNoticeState,
 } from './services/legalNotices';
+import { resolveAndAssignArchiveProjects } from './services/archiveProjectResolver';
 import {
   getHtmlLangTag,
   getIntlLocale,
@@ -106,6 +110,7 @@ import {
   generateBuddyResponse,
   getBuddyPermissionSummary,
 } from './services/aiBuddyService';
+import { DEFAULT_BUDDY_ID } from './services/buddyContextService';
 import {
   getEffectiveSyncStatus,
   resolveSyncConflict,
@@ -209,6 +214,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const [archiveRecords, setArchiveRecords] = useState<ArchiveRecord[]>([]);
   const [archiveProjects, setArchiveProjects] = useState<ArchiveProject[]>([]);
+  const archiveProjectsRef = useRef<ArchiveProject[]>(archiveProjects);
+  archiveProjectsRef.current = archiveProjects;
   const [archiveFolders, setArchiveFolders] = useState<ArchiveFolder[]>([]);
   const [archiveTags, setArchiveTags] = useState<ArchiveTag[]>([]);
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
@@ -221,6 +228,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [aiSummaries, setAiSummaries] = useState<AiSummaryRecord[]>([]);
   const [aiConnections, setAiConnections] = useState<AiConnectionProfile[]>([]);
   const [aiFeatureRouting, setAiFeatureRouting] = useState<AiFeatureRouting[]>([]);
+  const [messageAnnotations, setMessageAnnotations] = useState<MessageAnnotation[]>([]);
   const [creativeVersions, setCreativeVersions] = useState<CreativeVersionSnapshot[]>([]);
   const [versionHistoryConfig, setVersionHistoryConfig] = useState<VersionHistoryConfig>({
     autoSnapshotEnabled: false,
@@ -340,6 +348,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setChatThreads(fresh.chatThreads);
       setArchiveRecords(fresh.archiveRecords);
       setCreativePreviews(fresh.creativePreviews);
+      setMessageAnnotations(fresh.messageAnnotations);
     }
   }, []);
 
@@ -357,6 +366,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setChatThreads(fresh.chatThreads);
       setArchiveRecords(fresh.archiveRecords);
       setCreativePreviews(fresh.creativePreviews);
+      setMessageAnnotations(fresh.messageAnnotations);
     },
     []
   );
@@ -407,6 +417,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setAiSummaries(data.aiSummaries);
       setAiConnections(data.aiConnections);
       setAiFeatureRouting(data.aiFeatureRouting);
+      setMessageAnnotations(data.messageAnnotations);
       setCreativeVersions(data.creativeVersions);
       setVersionHistoryConfig(data.versionHistoryConfig);
       setSourceReferences(data.sourceReferences);
@@ -1098,6 +1109,40 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [activeThreadId]
   );
 
+  const handleSaveMessageAnnotation = useCallback((ann: MessageAnnotation) => {
+    setMessageAnnotations((prev) => {
+      const exists = prev.some((x) => x.id === ann.id);
+      return exists ? prev.map((x) => (x.id === ann.id ? ann : x)) : [...prev, ann];
+    });
+    void saveMessageAnnotation(ann);
+  }, []);
+
+  const handleDeleteMessageAnnotation = useCallback((id: string) => {
+    setMessageAnnotations((prev) => prev.filter((x) => x.id !== id));
+    void deleteMessageAnnotation(id);
+  }, []);
+
+  const handleToggleThreadBuddyAccess = useCallback(
+    (threadId: string, allow: boolean) => {
+      setChatThreads((prev) =>
+        prev.map((th) => {
+          if (th.id !== threadId) return th;
+          const updated: ChatThread = {
+            ...th,
+            buddyAccess: {
+              allowAllBuddies: allow,
+              buddyPermissions: {},
+            },
+            updatedAt: Date.now(),
+          };
+          void saveChatThread(updated);
+          return updated;
+        })
+      );
+    },
+    []
+  );
+
   const handleSendMessage = useCallback(
     (threadId: string, text: string, attachments: ChatAttachment[]) => {
       const now = Date.now();
@@ -1139,6 +1184,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           attachments,
           history: historySnapshot,
           archiveRecords,
+          messySpaces,
+          canvasItems,
+          creativeCanvases,
+          chatThreads,
+          messageAnnotations,
+          activeThreadId: threadId,
           routing: aiFeatureRouting,
           profiles: aiConnections,
           language,
@@ -1167,6 +1218,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               isSimulated: result.responseMode === 'mock',
               responseMode: result.responseMode,
               modelLabel: result.modelLabel,
+              retrievedSources:
+                result.retrievedSources.length > 0
+                  ? result.retrievedSources
+                  : undefined,
             };
             const updatedThread: ChatThread = {
               ...thread,
@@ -1179,7 +1234,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         );
       })();
     },
-    [chatThreads, archiveRecords, aiFeatureRouting, aiConnections, language]
+    [
+      chatThreads,
+      archiveRecords,
+      messySpaces,
+      canvasItems,
+      creativeCanvases,
+      messageAnnotations,
+      aiFeatureRouting,
+      aiConnections,
+      language,
+    ]
   );
 
   const handleRetryOfflineMessage = useCallback(
@@ -1196,6 +1261,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           attachments: targetMsg.attachments ?? [],
           history: historySnapshot,
           archiveRecords,
+          messySpaces,
+          canvasItems,
+          creativeCanvases,
+          chatThreads,
+          messageAnnotations,
+          activeThreadId: threadId,
           routing: aiFeatureRouting,
           profiles: aiConnections,
           language,
@@ -1224,6 +1295,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               isSimulated: result.responseMode === 'mock',
               responseMode: result.responseMode,
               modelLabel: result.modelLabel,
+              retrievedSources:
+                result.retrievedSources.length > 0
+                  ? result.retrievedSources
+                  : undefined,
             };
             const updatedThread: ChatThread = {
               ...thread,
@@ -1236,7 +1311,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         );
       })();
     },
-    [chatThreads, archiveRecords, aiFeatureRouting, aiConnections, language]
+    [
+      chatThreads,
+      archiveRecords,
+      messySpaces,
+      canvasItems,
+      creativeCanvases,
+      messageAnnotations,
+      aiFeatureRouting,
+      aiConnections,
+      language,
+    ]
   );
 
   const handleClearThreadMessages = useCallback((threadId: string) => {
@@ -1256,6 +1341,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const handleSendItemsToChat = useCallback(
     (selected: CanvasItem[]) => {
+      if (workspaceMode !== 'ai') return;
       const summaryLines = selected.map((it) => {
         const body = it.content || it.textPreview || it.url || it.fileName || '';
         const trimmed = body.length > 140 ? `${body.slice(0, 140)}⋯` : body;
@@ -1266,18 +1352,29 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       );
       setRightChatOpen(true);
     },
-    [t.app.canvasToChatPrefillHeader, t.app.unnamedItem]
+    [t.app.canvasToChatPrefillHeader, t.app.unnamedItem, workspaceMode]
   );
 
   // External Archive Handlers
   const handleImportExternalArchiveRecords = useCallback(
     (newRecords: ArchiveRecord[]) => {
-      setArchiveRecords((prev) => [...newRecords, ...prev]);
-      newRecords.forEach((rec) => {
+      const resolution = resolveAndAssignArchiveProjects({
+        records: newRecords,
+        existingProjects: archiveProjectsRef.current,
+        language,
+        assignmentMode: 'imported',
+      });
+      if (resolution.projectsChanged) {
+        archiveProjectsRef.current = resolution.projects;
+        setArchiveProjects(resolution.projects);
+        void saveArchiveProjects(resolution.projects);
+      }
+      setArchiveRecords((prev) => [...resolution.records, ...prev]);
+      resolution.records.forEach((rec) => {
         void saveArchiveRecord(rec);
       });
     },
-    []
+    [language]
   );
 
   const handleUpdateArchiveRecord = useCallback((updated: ArchiveRecord) => {
@@ -1321,11 +1418,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     const project: ArchiveProject = {
       id: `proj_${now}_${Math.random().toString(36).slice(2, 6)}`,
       name: trimmed,
+      origin: 'user',
       createdAt: now,
       updatedAt: now,
     };
     setArchiveProjects((prev) => {
       const next = [...prev, project];
+      archiveProjectsRef.current = next;
       void saveArchiveProjects(next);
       return next;
     });
@@ -1337,8 +1436,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     const now = Date.now();
     setArchiveProjects((prev) => {
       const next = prev.map((p) =>
-        p.id === id ? { ...p, name: trimmed, updatedAt: now } : p
+        p.id === id
+          ? {
+              ...p,
+              name: trimmed,
+              isSourceNameUnidentified: false,
+              isManuallyRenamed: true,
+              updatedAt: now,
+            }
+          : p
       );
+      archiveProjectsRef.current = next;
       void saveArchiveProjects(next);
       return next;
     });
@@ -1349,6 +1457,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       const targetProjectId = moveToProjectId && moveToProjectId !== id ? moveToProjectId : null;
       setArchiveProjects((prev) => {
         const next = prev.filter((p) => p.id !== id);
+        archiveProjectsRef.current = next;
         void saveArchiveProjects(next);
         return next;
       });
@@ -1363,6 +1472,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         return next;
       });
       // Never delete conversations when deleting a project — reassign or make ungrouped
+      // Mark projectAssignmentOrigin as 'manual' so startup recovery does not resurrect the deleted Project.
       setArchiveRecords((prev) =>
         prev.map((rec) => {
           if (rec.projectId !== id) return rec;
@@ -1370,6 +1480,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             ...rec,
             projectId: targetProjectId,
             folderId: targetProjectId ? rec.folderId : null,
+            projectAssignmentOrigin: 'manual',
             updatedAt: Date.now(),
           };
           void saveArchiveRecord(updated);
@@ -2071,8 +2182,22 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   );
 
   const authorisedArchiveSummary = useMemo(
-    () => getBuddyPermissionSummary(archiveRecords),
-    [archiveRecords]
+    () =>
+      getBuddyPermissionSummary(archiveRecords, {
+        buddyId: buddyConnectionStatus.profile?.id ?? DEFAULT_BUDDY_ID,
+        canvasItems,
+        creativeCanvases,
+        chatThreads,
+        messageAnnotations,
+      }),
+    [
+      archiveRecords,
+      buddyConnectionStatus.profile?.id,
+      canvasItems,
+      creativeCanvases,
+      chatThreads,
+      messageAnnotations,
+    ]
   );
 
   // Search Results across Workspace (strictly mode-aware)
@@ -2569,6 +2694,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         <div className="flex-1 min-h-0 relative flex flex-col overflow-hidden">
           {activeView === 'messy_space' && (
             <MessySpace
+              workspaceMode={workspaceMode}
               spaces={messySpaces}
               activeSpaceId={activeSpaceId}
               onSelectSpace={handleSelectSpace}
@@ -2588,6 +2714,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
           {activeView === 'creative_canvas' && (
             <CreativeCanvasView
+              workspaceMode={workspaceMode}
               canvases={creativeCanvases}
               activeCanvasId={activeCreativeCanvasId}
               messyItems={canvasItems}
@@ -2636,6 +2763,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   isOnline={isOnline}
                   isLocalBuddyModel={buddyConnectionStatus.isLocalModel}
                   authorisedArchiveSummary={authorisedArchiveSummary}
+                  canvasItems={canvasItems}
+                  creativeCanvases={creativeCanvases}
+                  archiveRecords={archiveRecords}
+                  messageAnnotations={messageAnnotations}
+                  aiConnections={aiConnections}
+                  activeBuddyId={buddyConnectionStatus.profile?.id ?? DEFAULT_BUDDY_ID}
+                  onSaveAnnotation={handleSaveMessageAnnotation}
+                  onDeleteAnnotation={handleDeleteMessageAnnotation}
+                  onToggleThreadBuddyAccess={handleToggleThreadBuddyAccess}
                   prefillPrompt={chatPrefill}
                   onConsumePrefill={() => setChatPrefill('')}
                   isSidebarMode={false}
@@ -2650,6 +2786,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               projects={archiveProjects}
               folders={archiveFolders}
               tags={archiveTags}
+              messageAnnotations={messageAnnotations}
+              aiConnections={aiConnections}
               selectedRecordId={selectedArchiveId}
               onSelectRecord={setSelectedArchiveId}
               onImportRecords={handleImportExternalArchiveRecords}
@@ -2664,6 +2802,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onCreateTag={handleCreateArchiveTag}
               onRenameTag={handleRenameArchiveTag}
               onDeleteTag={handleDeleteArchiveTag}
+              onSaveAnnotation={handleSaveMessageAnnotation}
+              onDeleteAnnotation={handleDeleteMessageAnnotation}
               mobileOpenDetailSignal={archiveJumpNonce}
             />
           )}
@@ -2674,9 +2814,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               previews={creativePreviews}
               activePreviewId={activePreviewId}
               canvasItems={canvasItems}
+              creativeCanvases={creativeCanvases}
               messySpaces={messySpaces}
               chatThreads={chatThreads}
               archiveRecords={archiveRecords}
+              messageAnnotations={messageAnnotations}
               aiConnections={aiConnections}
               aiFeatureRouting={aiFeatureRouting}
               aiSummaries={aiSummaries}
@@ -2773,6 +2915,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
               creativePreviews={creativePreviews}
+              messageAnnotations={messageAnnotations}
+              onUpdateCanvasItem={handleUpdateCanvasItem}
+              onUpdateCreativeCanvas={handleSaveCreativeCanvas}
+              onSaveAnnotation={handleSaveMessageAnnotation}
+              onDeleteAnnotation={handleDeleteMessageAnnotation}
               aiSummariesCount={aiSummaries.length}
               personalTemplates={personalTemplates}
               chatThreads={chatThreads}
@@ -2850,6 +2997,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               isOnline={isOnline}
               isLocalBuddyModel={buddyConnectionStatus.isLocalModel}
               authorisedArchiveSummary={authorisedArchiveSummary}
+              canvasItems={canvasItems}
+              creativeCanvases={creativeCanvases}
+              archiveRecords={archiveRecords}
+              messageAnnotations={messageAnnotations}
+              aiConnections={aiConnections}
+              activeBuddyId={buddyConnectionStatus.profile?.id ?? DEFAULT_BUDDY_ID}
+              onSaveAnnotation={handleSaveMessageAnnotation}
+              onDeleteAnnotation={handleDeleteMessageAnnotation}
+              onToggleThreadBuddyAccess={handleToggleThreadBuddyAccess}
               prefillPrompt={chatPrefill}
               onConsumePrefill={() => setChatPrefill('')}
               isSidebarMode={true}

@@ -21,6 +21,7 @@ import {
   ExportFormat,
   ExportScope,
   ImportConflictStrategy,
+  MessageAnnotation,
   MessySpaceDoc,
   PersonalTemplateDoc,
   SerializedBlobPayload,
@@ -47,6 +48,7 @@ import {
   saveCreativePreview,
   saveCreativeVersionSnapshot,
   saveJournalEntry,
+  saveMessageAnnotation,
   saveMessySpace,
   savePersonalTemplate,
   saveSourceReference,
@@ -54,6 +56,7 @@ import {
 } from './db';
 import { getTranslations } from '../i18n/I18nContext';
 import { getIntlLocale } from '../utils/formatters';
+import { resolveAndAssignArchiveProjects } from './archiveProjectResolver';
 
 async function blobToBase64(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
@@ -183,6 +186,14 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     : isSelective
       ? data.journalEntries.filter((j) => options.selectedJournalIds?.includes(j.id))
       : data.journalEntries;
+
+  const filteredThreadIdSet = new Set(filteredThreads.map((th) => th.id));
+  const filteredArchiveIdSet = new Set(filteredArchive.map((ar) => ar.id));
+  const filteredAnnotations = data.messageAnnotations.filter(
+    (ann) =>
+      (ann.targetKind === 'chat_message' && filteredThreadIdSet.has(ann.containerId)) ||
+      (ann.targetKind === 'archive_message' && filteredArchiveIdSet.has(ann.containerId))
+  );
 
   const dateStamp = new Date().toISOString().slice(0, 10);
 
@@ -423,6 +434,8 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       creativeVersions: includeVersions ? filteredVersions : undefined,
       sourceReferences: includeReferences ? serializedReferences : undefined,
       journalEntries: includeJournal ? filteredJournal : undefined,
+      messageAnnotations:
+        includeChat || includeArchive ? filteredAnnotations : undefined,
       aiConnections:
         includeSettings && (includeChat || includeArchive)
           ? data.aiConnections.map(({ apiKeySecret: _secret, ...safe }) => safe)
@@ -564,6 +577,8 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     creativeVersions: includeVersions ? filteredVersions : undefined,
     sourceReferences: includeReferences ? serializedReferences : undefined,
     journalEntries: includeJournal ? filteredJournal : undefined,
+    messageAnnotations:
+      includeChat || includeArchive ? filteredAnnotations : undefined,
     aiConnections:
       includeSettings && (includeChat || includeArchive)
         ? data.aiConnections.map(({ apiKeySecret: _secret, ...safe }) => safe)
@@ -604,6 +619,7 @@ export interface ParsedBackupPackage {
   creativeVersions?: CreativeVersionSnapshot[];
   sourceReferences?: SourceReferenceRecord[];
   journalEntries?: CreativeJournalEntry[];
+  messageAnnotations?: MessageAnnotation[];
   aiConnections?: AiConnectionProfile[];
   aiFeatureRouting?: AiFeatureRouting[];
   appearance?: AppearanceMode;
@@ -741,6 +757,7 @@ export async function parseBackupImportFile(
       creativeVersions: parsed.creativeVersions,
       sourceReferences,
       journalEntries: parsed.journalEntries,
+      messageAnnotations: parsed.messageAnnotations,
       aiConnections: parsed.aiConnections as AiConnectionProfile[] | undefined,
       aiFeatureRouting: parsed.aiFeatureRouting,
       appearance: parsed.appearance,
@@ -870,6 +887,7 @@ export async function parseBackupImportFile(
     creativeVersions: parsed.creativeVersions,
     sourceReferences,
     journalEntries: parsed.journalEntries,
+    messageAnnotations: parsed.messageAnnotations,
     aiConnections: parsed.aiConnections as AiConnectionProfile[] | undefined,
     aiFeatureRouting: parsed.aiFeatureRouting,
     appearance: parsed.appearance,
@@ -1036,9 +1054,51 @@ export async function applyBackupImportPackage(
     await saveChatTags(merged);
   }
 
-  // 3. External AI Archive Records
-  for (const rec of pkg.archiveRecords) {
-    if (!selection.selectedArchiveIds.includes(rec.id)) continue;
+  // 3a. Merge Archive Projects first (deduplicating by id OR matching sourcePlatform + sourceProjectId)
+  const mergedArchiveProjects = [...existing.archiveProjects];
+  const remappedProjectIds = new Map<string, string>();
+  if (selection.selectedArchiveIds.length > 0 && pkg.archiveProjects?.length) {
+    const existingIds = new Set(mergedArchiveProjects.map((p) => p.id));
+    for (const incomingProj of pkg.archiveProjects) {
+      if (existingIds.has(incomingProj.id)) continue;
+      const bySource = incomingProj.sourceProjectId
+        ? mergedArchiveProjects.find(
+            (p) =>
+              p.sourceProjectId === incomingProj.sourceProjectId &&
+              (!p.sourcePlatform ||
+                !incomingProj.sourcePlatform ||
+                p.sourcePlatform === incomingProj.sourcePlatform)
+          )
+        : undefined;
+      if (bySource) {
+        remappedProjectIds.set(incomingProj.id, bySource.id);
+        continue;
+      }
+      mergedArchiveProjects.push(incomingProj);
+      existingIds.add(incomingProj.id);
+    }
+    await saveArchiveProjects(mergedArchiveProjects);
+  }
+
+  // 3b. External AI Archive Records (resolving project assignments idempotently)
+  const selectedIncomingArchive = pkg.archiveRecords
+    .filter((rec) => selection.selectedArchiveIds.includes(rec.id))
+    .map((rec) =>
+      rec.projectId && remappedProjectIds.has(rec.projectId)
+        ? { ...rec, projectId: remappedProjectIds.get(rec.projectId)! }
+        : rec
+    );
+  const archiveResolution = resolveAndAssignArchiveProjects({
+    records: selectedIncomingArchive,
+    existingProjects: mergedArchiveProjects,
+    language: existing.appLanguage,
+    assignmentMode: 'migrated',
+  });
+  if (archiveResolution.projectsChanged) {
+    await saveArchiveProjects(archiveResolution.projects);
+  }
+
+  for (const rec of archiveResolution.records) {
     const prev = existingArchiveMap.get(rec.id);
     if (!prev) {
       await saveArchiveRecord(rec);
@@ -1060,20 +1120,17 @@ export async function applyBackupImportPackage(
     }
   }
 
-  // 3b. Archive Projects, Folders, Tags
-  if (selection.selectedArchiveIds.length > 0 && pkg.archiveProjects?.length) {
-    const existingIds = new Set(existing.archiveProjects.map((p) => p.id));
-    const merged = [
-      ...existing.archiveProjects,
-      ...pkg.archiveProjects.filter((p) => !existingIds.has(p.id)),
-    ];
-    await saveArchiveProjects(merged);
-  }
   if (selection.selectedArchiveIds.length > 0 && pkg.archiveFolders?.length) {
     const existingIds = new Set(existing.archiveFolders.map((f) => f.id));
     const merged = [
       ...existing.archiveFolders,
-      ...pkg.archiveFolders.filter((f) => !existingIds.has(f.id)),
+      ...pkg.archiveFolders
+        .filter((f) => !existingIds.has(f.id))
+        .map((f) =>
+          f.projectId && remappedProjectIds.has(f.projectId)
+            ? { ...f, projectId: remappedProjectIds.get(f.projectId)! }
+            : f
+        ),
     ];
     await saveArchiveFolders(merged);
   }
@@ -1256,6 +1313,33 @@ export async function applyBackupImportPackage(
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace' || tpl.updatedAt > prev.updatedAt) {
         await savePersonalTemplate({ ...tpl, isPrivateLocal: true });
+        report.updated++;
+      } else {
+        report.skipped++;
+      }
+    }
+  }
+
+  // 4f. Message Annotations
+  if (pkg.messageAnnotations?.length) {
+    const existingAnnMap = new Map(
+      existing.messageAnnotations.map((a) => [a.id, a])
+    );
+    const allowedThreadIds = new Set(selection.selectedThreadIds);
+    const allowedArchiveIds = new Set(selection.selectedArchiveIds);
+    for (const ann of pkg.messageAnnotations) {
+      const containerAllowed =
+        (ann.targetKind === 'chat_message' && allowedThreadIds.has(ann.containerId)) ||
+        (ann.targetKind === 'archive_message' && allowedArchiveIds.has(ann.containerId));
+      if (!containerAllowed) continue;
+      const prev = existingAnnMap.get(ann.id);
+      if (!prev) {
+        await saveMessageAnnotation(ann);
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace' || ann.updatedAt > prev.updatedAt) {
+        await saveMessageAnnotation(ann);
         report.updated++;
       } else {
         report.skipped++;

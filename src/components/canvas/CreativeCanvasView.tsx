@@ -45,6 +45,8 @@ import {
   Pencil,
   Plus,
   Redo2,
+  Shield,
+  ShieldOff,
   SlidersHorizontal,
   Sparkles,
   Spline,
@@ -62,6 +64,7 @@ import { useI18n } from '../../i18n/I18nContext';
 import {
   CanvasElementPresetKind,
   CanvasItem,
+  ContentStatus,
   CreativeCanvasBackground,
   CreativeCanvasConnection,
   CreativeCanvasDoc,
@@ -75,7 +78,12 @@ import {
   CreativeCanvasViewport,
   MessySpaceDoc,
   PersonalTemplateDoc,
+  WorkspaceMode,
 } from '../../types/models';
+import {
+  DEFAULT_BUDDY_ID,
+  isResourceAuthorisedForBuddy,
+} from '../../services/buddyContextService';
 import {
   computeBoundingBox,
   parseCreativeCanvasImport,
@@ -138,6 +146,7 @@ type ToolMode =
   | 'frame';
 
 interface CreativeCanvasViewProps {
+  workspaceMode?: WorkspaceMode;
   canvases: CreativeCanvasDoc[];
   activeCanvasId: string;
   messyItems: CanvasItem[];
@@ -223,6 +232,7 @@ function getStrokeBounds(stroke: CreativeCanvasStroke) {
 }
 
 export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
+  workspaceMode = 'anti_ai',
   canvases,
   activeCanvasId,
   messyItems,
@@ -3097,6 +3107,88 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
               <Pencil className="w-3 h-3" />
             </button>
           )}
+
+          {workspaceMode === 'ai' && (() => {
+            const isBuddyAllowed = isResourceAuthorisedForBuddy(
+              doc.buddyAccess,
+              DEFAULT_BUDDY_ID
+            );
+            const currentStatus: ContentStatus = doc.contentStatus ?? 'current';
+            return (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    commitDocUpdate((prev) => ({
+                      ...prev,
+                      buddyAccess: {
+                        allowAllBuddies: !isBuddyAllowed,
+                        buddyPermissions: {},
+                      },
+                    }))
+                  }
+                  title={
+                    isBuddyAllowed
+                      ? t.buddyContext.permissions.buddyReadOn
+                      : t.buddyContext.permissions.buddyReadOff
+                  }
+                  aria-label={
+                    isBuddyAllowed
+                      ? t.buddyContext.permissions.buddyReadOn
+                      : t.buddyContext.permissions.buddyReadOff
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] transition-colors cursor-pointer ${
+                    isBuddyAllowed
+                      ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E]/35 text-[#2F5E4E] dark:text-[#78C4A8] font-medium'
+                      : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] hover:bg-[#EFECE5] dark:hover:bg-white/10'
+                  }`}
+                >
+                  {isBuddyAllowed ? (
+                    <Shield className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <ShieldOff className="w-3 h-3 shrink-0" />
+                  )}
+                  <span className="hidden xl:inline">
+                    {isBuddyAllowed
+                      ? t.buddyContext.permissions.buddyReadOn
+                      : t.buddyContext.permissions.buddyReadOff}
+                  </span>
+                </button>
+
+                <select
+                  value={currentStatus}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as ContentStatus;
+                    commitDocUpdate((prev) => ({
+                      ...prev,
+                      contentStatus: nextStatus,
+                      contentStatusUpdatedAt: Date.now(),
+                    }));
+                  }}
+                  aria-label={t.buddyContext.contentStatusLabel}
+                  className={`hidden md:inline-block px-2 py-1 text-[11px] rounded-md border bg-white dark:bg-[#232421] cursor-pointer focus:outline-none ${
+                    currentStatus === 'outdated' || currentStatus === 'incorrect'
+                      ? 'border-amber-400/70 text-amber-800 dark:text-amber-300'
+                      : 'border-[#1E1F1C]/12 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5]'
+                  }`}
+                >
+                  {(
+                    [
+                      'current',
+                      'outdated',
+                      'incorrect',
+                      'needs_review',
+                      'unverified',
+                    ] as ContentStatus[]
+                  ).map((st) => (
+                    <option key={st} value={st}>
+                      {t.buddyContext.contentStatuses[st]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            );
+          })()}
 
           {/* Instant Blank Canvas + Optional Template Chooser */}
           <div className="relative flex items-center">

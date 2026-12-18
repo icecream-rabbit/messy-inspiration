@@ -18,11 +18,13 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import {
+  AiConnectionProfile,
   ArchiveFolder,
   ArchiveProject,
   ArchiveRecord,
   ArchiveTag,
   ExternalAiPlatform,
+  MessageAnnotation,
 } from '../../types/models';
 import {
   getExternalPlatformLabels,
@@ -34,6 +36,7 @@ import { formatFullDateTime } from '../../utils/formatters';
 import { ArchiveDetailPage } from './ArchiveDetailPage';
 import { ArchiveEditPage } from './ArchiveEditPage';
 import { ArchiveOrgModal } from './ArchiveOrgModal';
+import { buildArchiveSidebarGroups } from './archiveGrouping';
 
 const LIST_PAGE_SIZE = 40;
 
@@ -42,6 +45,8 @@ interface AiArchiveViewProps {
   projects: ArchiveProject[];
   folders: ArchiveFolder[];
   tags: ArchiveTag[];
+  messageAnnotations?: MessageAnnotation[];
+  aiConnections?: AiConnectionProfile[];
   selectedRecordId: string | null;
   onSelectRecord: (id: string) => void;
   onImportRecords: (newRecords: ArchiveRecord[]) => void;
@@ -56,6 +61,8 @@ interface AiArchiveViewProps {
   onCreateTag: (name: string) => ArchiveTag | null;
   onRenameTag: (id: string, name: string) => void;
   onDeleteTag: (id: string) => void;
+  onSaveAnnotation?: (ann: MessageAnnotation) => void;
+  onDeleteAnnotation?: (id: string) => void;
   mobileOpenDetailSignal?: number;
 }
 
@@ -64,6 +71,8 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
   projects,
   folders,
   tags,
+  messageAnnotations = [],
+  aiConnections = [],
   selectedRecordId,
   onSelectRecord,
   onImportRecords,
@@ -78,6 +87,8 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
   onCreateTag,
   onRenameTag,
   onDeleteTag,
+  onSaveAnnotation,
+  onDeleteAnnotation,
   mobileOpenDetailSignal = 0,
 }) => {
   const { language, t } = useI18n();
@@ -117,6 +128,24 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
 
   const [isEditingMode, setIsEditingMode] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [collapsedProjectKeys, setCollapsedProjectKeys] = useState<
+    Record<string, boolean>
+  >({});
+  const [collapsedFolderKeys, setCollapsedFolderKeys] = useState<
+    Record<string, boolean>
+  >({});
+
+  const toggleProjectCollapse = (key: string) => {
+    setCollapsedProjectKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleFolderCollapse = (projKey: string, folderId: string) => {
+    const composite = `${projKey}::${folderId}`;
+    setCollapsedFolderKeys((prev) => ({
+      ...prev,
+      [composite]: !prev[composite],
+    }));
+  };
 
   // Two-stage mobile navigation (< md): Stage 1 = conversation list, Stage 2 = conversation reading view
   const [mobileStage, setMobileStage] = useState<'list' | 'detail'>(() =>
@@ -231,6 +260,16 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
   const visibleRecords = useMemo(
     () => filteredRecords.slice(0, visibleCount),
     [filteredRecords, visibleCount]
+  );
+
+  const sidebarGroups = useMemo(
+    () =>
+      buildArchiveSidebarGroups({
+        records: visibleRecords,
+        projects,
+        folders,
+      }),
+    [visibleRecords, projects, folders]
   );
 
   const hasMoreRecords = visibleCount < filteredRecords.length;
@@ -761,101 +800,190 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
               </div>
             ) : (
               <>
-                {visibleRecords.map((rec) => {
-                  const isSelected = activeRecord?.id === rec.id;
-                  const displayName = rec.editedTitle ?? rec.title;
-                  const msgCount = (rec.editedMessages ?? rec.rawMessages)
-                    .length;
-                  const recProj = rec.projectId
-                    ? projectsById.get(rec.projectId)
-                    : undefined;
-                  const recFolder = rec.folderId
-                    ? foldersById.get(rec.folderId)
-                    : undefined;
-                  const recTags = (rec.tagIds ?? [])
-                    .map((tid) => tagsById.get(tid))
-                    .filter((tg): tg is ArchiveTag => Boolean(tg));
+                {sidebarGroups.map((group) => {
+                  const isProjCollapsed = Boolean(collapsedProjectKeys[group.key]);
+                  const projectTitle = group.project
+                    ? group.project.name
+                    : org.ungroupedProject;
+
+                  const renderRecordRow = (
+                    rec: ArchiveRecord,
+                    nestedInFolder: boolean
+                  ) => {
+                    const isSelected = activeRecord?.id === rec.id;
+                    const displayName = rec.editedTitle ?? rec.title;
+                    const msgCount = (rec.editedMessages ?? rec.rawMessages)
+                      .length;
+                    const recTags = (rec.tagIds ?? [])
+                      .map((tid) => tagsById.get(tid))
+                      .filter((tg): tg is ArchiveTag => Boolean(tg));
+
+                    return (
+                      <div
+                        key={rec.id}
+                        className={`flex items-start gap-2 pr-4 py-3 md:py-2.5 transition-colors border-t border-[#1E1F1C]/6 dark:border-white/6 ${
+                          nestedInFolder ? 'pl-8' : 'pl-5'
+                        } ${
+                          isSelected
+                            ? 'bg-[#EBF2EF]/80 dark:bg-[#22352E]'
+                            : 'hover:bg-white/70 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectRecord(rec.id)}
+                          className="flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div className="text-[13.5px] md:text-[13px] font-medium text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere leading-snug">
+                            {displayName}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mt-1 font-tabular">
+                            <span>
+                              {platformLabels[rec.sourcePlatform ?? 'other']}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{a.detail.totalMessagesCount(msgCount)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {formatFullDateTime(rec.createdAt, language)}
+                            </span>
+                          </div>
+                          {recTags.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                              {recTags.slice(0, 3).map((tg) => (
+                                <span
+                                  key={tg.id}
+                                  className="px-1.5 py-0.5 rounded bg-[#EBF2EF] dark:bg-[#22352E] text-[10.5px] text-[#2F5E4E] dark:text-[#88C7B0] wrap-anywhere"
+                                >
+                                  #{tg.name}
+                                </span>
+                              ))}
+                              {recTags.length > 3 && (
+                                <span className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
+                                  +{recTags.length - 3}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateRecord({
+                              ...rec,
+                              isStarred: !rec.isStarred,
+                              updatedAt: Date.now(),
+                            })
+                          }
+                          title={rec.isStarred ? a.starRemove : a.starAdd}
+                          aria-label={rec.isStarred ? a.starRemove : a.starAdd}
+                          className={`p-2 -mr-1 rounded transition-colors cursor-pointer shrink-0 ${
+                            rec.isStarred
+                              ? 'text-[#B68A45]'
+                              : 'text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white'
+                          }`}
+                        >
+                          <Star
+                            className={`w-4 h-4 ${
+                              rec.isStarred ? 'fill-[#B68A45]' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  };
 
                   return (
-                    <div
-                      key={rec.id}
-                      className={`flex items-start gap-2 px-4 py-3.5 md:py-3 transition-colors ${
-                        isSelected
-                          ? 'bg-[#EBF2EF]/75 dark:bg-[#22352E]'
-                          : 'hover:bg-white/70 dark:hover:bg-white/5'
-                      }`}
+                    <section
+                      key={group.key}
+                      aria-label={projectTitle}
+                      className="bg-[#FAF9F5] dark:bg-[#1C1D1B]"
                     >
                       <button
                         type="button"
-                        onClick={() => handleSelectRecord(rec.id)}
-                        className="flex-1 min-w-0 text-left cursor-pointer"
+                        onClick={() => toggleProjectCollapse(group.key)}
+                        aria-expanded={!isProjCollapsed}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 bg-[#F3F1EA]/90 dark:bg-[#222421] hover:bg-[#EAE7DC] dark:hover:bg-[#292B28] transition-colors cursor-pointer text-left"
                       >
-                        <div className="text-[13.5px] md:text-[13px] font-medium text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere leading-snug">
-                          {displayName}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mt-1 font-tabular">
-                          <span>
-                            {platformLabels[rec.sourcePlatform ?? 'other']}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{a.detail.totalMessagesCount(msgCount)}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{formatFullDateTime(rec.createdAt, language)}</span>
-                        </div>
-                        {(recProj || recFolder || recTags.length > 0) && (
-                          <div className="flex flex-wrap items-center gap-1 mt-1.5">
-                            {recProj && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#EFECE5] dark:bg-[#2A2C29] text-[10.5px] text-[#4F4D47] dark:text-[#C2BEB5] max-w-full wrap-anywhere">
-                                <FolderKanban className="w-2.5 h-2.5 shrink-0 text-[#2F5E4E] dark:text-[#78C4A8]" />
-                                <span>{recProj.name}</span>
-                              </span>
-                            )}
-                            {recFolder && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#EFECE5] dark:bg-[#2A2C29] text-[10.5px] text-[#4F4D47] dark:text-[#C2BEB5] max-w-full wrap-anywhere">
-                                <Folder className="w-2.5 h-2.5 shrink-0 text-[#4C6473] dark:text-[#7DA4B8]" />
-                                <span>{recFolder.name}</span>
-                              </span>
-                            )}
-                            {recTags.slice(0, 3).map((tg) => (
-                              <span
-                                key={tg.id}
-                                className="px-1.5 py-0.5 rounded bg-[#EBF2EF] dark:bg-[#22352E] text-[10.5px] text-[#2F5E4E] dark:text-[#88C7B0] wrap-anywhere"
-                              >
-                                #{tg.name}
-                              </span>
-                            ))}
-                            {recTags.length > 3 && (
-                              <span className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
-                                +{recTags.length - 3}
-                              </span>
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {isProjCollapsed ? (
+                            <ChevronRight className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] shrink-0" />
+                          )}
+                          <FolderKanban
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              group.project
+                                ? 'text-[#2F5E4E] dark:text-[#78C4A8]'
+                                : 'text-[#7A7770] dark:text-[#9D9A93]'
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere leading-snug">
+                              {projectTitle}
+                            </div>
+                            {group.project?.isSourceNameUnidentified && (
+                              <div className="text-[10.5px] text-[#7A7770] dark:text-[#9D9A93] wrap-anywhere leading-tight mt-0.5">
+                                {org.unidentifiedProjectHint}
+                              </div>
                             )}
                           </div>
-                        )}
+                        </div>
+                        <span className="text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] font-tabular shrink-0">
+                          {group.totalCount}
+                        </span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateRecord({
-                            ...rec,
-                            isStarred: !rec.isStarred,
-                            updatedAt: Date.now(),
-                          })
-                        }
-                        title={rec.isStarred ? a.starRemove : a.starAdd}
-                        aria-label={rec.isStarred ? a.starRemove : a.starAdd}
-                        className={`p-2 -mr-1 rounded transition-colors cursor-pointer shrink-0 ${
-                          rec.isStarred
-                            ? 'text-[#B68A45]'
-                            : 'text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white'
-                        }`}
-                      >
-                        <Star
-                          className={`w-4 h-4 ${
-                            rec.isStarred ? 'fill-[#B68A45]' : ''
-                          }`}
-                        />
-                      </button>
-                    </div>
+
+                      {!isProjCollapsed && (
+                        <div>
+                          {group.folderGroups.map((fg) => {
+                            const folderId = fg.folder?.id ?? 'unfiled';
+                            const folderComposite = `${group.key}::${folderId}`;
+                            const isFolderCollapsed = Boolean(
+                              collapsedFolderKeys[folderComposite]
+                            );
+                            const folderTitle =
+                              fg.folder?.name ?? org.unfiledFolder;
+
+                            return (
+                              <div key={folderComposite}>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    toggleFolderCollapse(group.key, folderId)
+                                  }
+                                  aria-expanded={!isFolderCollapsed}
+                                  className="w-full pl-5 pr-3.5 py-2 flex items-center justify-between gap-2 bg-[#F8F7F2] dark:bg-[#1E201D] hover:bg-[#EFECE5] dark:hover:bg-[#262825] border-t border-[#1E1F1C]/6 dark:border-white/6 transition-colors cursor-pointer text-left"
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                    {isFolderCollapsed ? (
+                                      <ChevronRight className="w-3 h-3 text-[#6E6C66] dark:text-[#9D9A93] shrink-0" />
+                                    ) : (
+                                      <ChevronDown className="w-3 h-3 text-[#6E6C66] dark:text-[#9D9A93] shrink-0" />
+                                    )}
+                                    <Folder className="w-3.5 h-3.5 text-[#4C6473] dark:text-[#7DA4B8] shrink-0" />
+                                    <span className="text-[11.5px] font-medium text-[#3F3E3A] dark:text-[#D5D2CA] wrap-anywhere">
+                                      {folderTitle}
+                                    </span>
+                                  </div>
+                                  <span className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular shrink-0">
+                                    {fg.records.length}
+                                  </span>
+                                </button>
+                                {!isFolderCollapsed &&
+                                  fg.records.map((rec) =>
+                                    renderRecordRow(rec, true)
+                                  )}
+                              </div>
+                            );
+                          })}
+
+                          {group.directRecords.map((rec) =>
+                            renderRecordRow(rec, false)
+                          )}
+                        </div>
+                      )}
+                    </section>
                   );
                 })}
 
@@ -955,6 +1083,8 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
                 projects={projects}
                 folders={folders}
                 tags={tags}
+                messageAnnotations={messageAnnotations}
+                aiConnections={aiConnections}
                 onCreateTag={onCreateTag}
                 onEnterEditMode={() => setIsEditingMode(true)}
                 onUpdateRecord={onUpdateRecord}
@@ -963,6 +1093,8 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
                   onDeleteRecord(id);
                   setMobileStage('list');
                 }}
+                onSaveAnnotation={onSaveAnnotation}
+                onDeleteAnnotation={onDeleteAnnotation}
               />
             )}
           </div>

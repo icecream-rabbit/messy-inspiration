@@ -11,6 +11,7 @@ import {
   History,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   Lock,
   MessageSquare,
   Plus,
@@ -28,6 +29,8 @@ import {
   ArchiveRecord,
   CanvasItem,
   ChatThread,
+  CreativeCanvasDoc,
+  MessageAnnotation,
   SelectableSummarySource,
   SummaryEpistemicType,
   SummarySectionKey,
@@ -46,8 +49,10 @@ import { formatFullDateTime, formatRelativeOrDate } from '../../utils/formatters
 
 interface CreativeAiSummaryModeProps {
   canvasItems: CanvasItem[];
+  creativeCanvases?: CreativeCanvasDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
+  messageAnnotations?: MessageAnnotation[];
   aiConnections: AiConnectionProfile[];
   aiFeatureRouting: AiFeatureRouting[];
   aiSummaries: AiSummaryRecord[];
@@ -63,6 +68,7 @@ const SOURCE_GROUP_ICONS: Array<{
   { kind: 'canvas_note', icon: FileText },
   { kind: 'canvas_document', icon: Layers },
   { kind: 'canvas_image', icon: ImageIcon },
+  { kind: 'creative_canvas', icon: LayoutGrid },
   { kind: 'buddy_chat', icon: MessageSquare },
   { kind: 'external_archive', icon: BookOpen },
 ];
@@ -134,8 +140,10 @@ const AutoWrapSummaryTitleInput: React.FC<{
 
 export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
   canvasItems,
+  creativeCanvases = [],
   chatThreads,
   archiveRecords,
+  messageAnnotations = [],
   aiConnections,
   aiFeatureRouting,
   aiSummaries,
@@ -149,17 +157,6 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
   const sectionMeta = useMemo(
     () => getSummarySectionMeta(language),
     [language]
-  );
-
-  const selectableSources = useMemo(
-    () =>
-      collectSelectableSummarySources(
-        canvasItems,
-        chatThreads,
-        archiveRecords,
-        language
-      ),
-    [canvasItems, chatThreads, archiveRecords, language]
   );
 
   const configuredConnections = useMemo(
@@ -195,6 +192,30 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
     [configuredConnections, selectedConnectionId]
   );
 
+  const selectableSources = useMemo(
+    () =>
+      collectSelectableSummarySources(
+        canvasItems,
+        chatThreads,
+        archiveRecords,
+        language,
+        {
+          creativeCanvases,
+          messageAnnotations,
+          buddyId: activeConnection?.id,
+        }
+      ),
+    [
+      canvasItems,
+      creativeCanvases,
+      chatThreads,
+      archiveRecords,
+      messageAnnotations,
+      activeConnection?.id,
+      language,
+    ]
+  );
+
   // Active viewed summary version
   const [activeSummaryId, setActiveSummaryId] = useState<string>(
     aiSummaries[0]?.id ?? ''
@@ -220,6 +241,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
     canvas_note: true,
     canvas_document: true,
     canvas_image: true,
+    creative_canvas: true,
     buddy_chat: true,
     external_archive: true,
   });

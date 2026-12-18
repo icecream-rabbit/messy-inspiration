@@ -9,15 +9,22 @@ import {
   Maximize2,
   Palette,
   Pencil,
+  Shield,
+  ShieldOff,
   Trash2,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
-import { CanvasItem, NoteTone } from '../../types/models';
+import { CanvasItem, ContentStatus, NoteTone, WorkspaceMode } from '../../types/models';
+import {
+  DEFAULT_BUDDY_ID,
+  isResourceAuthorisedForBuddy,
+} from '../../services/buddyContextService';
 import { formatFileSize, normalizeUrl } from '../../utils/formatters';
 
 interface CanvasItemCardProps {
   item: CanvasItem;
   zoom: number;
+  workspaceMode?: WorkspaceMode;
   isSelected: boolean;
   isHighlighted: boolean;
   onSelect: (id: string, additive: boolean) => void;
@@ -70,6 +77,7 @@ const TONE_SWATCHES: Array<{ tone: NoteTone; swatchClass: string }> = [
 export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
   item,
   zoom,
+  workspaceMode = 'anti_ai',
   isSelected,
   isHighlighted,
   onSelect,
@@ -130,7 +138,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
   const handleStartDrag = (e: React.PointerEvent) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target as HTMLElement;
-    if (target.closest('button, a, input, textarea, [data-resize-handle="true"]')) {
+    if (target.closest('button, a, input, textarea, select, [data-resize-handle="true"]')) {
       return;
     }
 
@@ -501,6 +509,88 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
           </>
         )}
       </div>
+
+      {/* Card Footer: Buddy Read Opt-In & Content Status (AI Version only) */}
+      {workspaceMode === 'ai' && (() => {
+        const isBuddyAllowed = isResourceAuthorisedForBuddy(
+          item.buddyAccess,
+          DEFAULT_BUDDY_ID
+        );
+        const currentStatus: ContentStatus = item.contentStatus ?? 'current';
+        return (
+          <div className="px-3 pr-7 py-1.5 border-t border-[#1E1F1C]/8 dark:border-white/10 flex items-center justify-between gap-1.5 text-[10.5px] shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onUpdate({
+                  ...item,
+                  buddyAccess: {
+                    allowAllBuddies: !isBuddyAllowed,
+                    buddyPermissions: {},
+                  },
+                  updatedAt: Date.now(),
+                });
+              }}
+              title={
+                isBuddyAllowed
+                  ? t.buddyContext.permissions.buddyReadOn
+                  : t.buddyContext.permissions.buddyReadOff
+              }
+              aria-label={
+                isBuddyAllowed
+                  ? t.buddyContext.permissions.buddyReadOn
+                  : t.buddyContext.permissions.buddyReadOff
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors cursor-pointer min-w-0 truncate ${
+                isBuddyAllowed
+                  ? 'bg-[#EBF2EF] dark:bg-[#22352E] text-[#2F5E4E] dark:text-[#78C4A8] font-medium'
+                  : 'text-[#6E6C66] dark:text-[#9D9A93] hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10'
+              }`}
+            >
+              {isBuddyAllowed ? (
+                <Shield className="w-3 h-3 shrink-0" />
+              ) : (
+                <ShieldOff className="w-3 h-3 shrink-0" />
+              )}
+              <span className="truncate">
+                {isBuddyAllowed
+                  ? t.buddyContext.permissions.buddyReadOn
+                  : t.buddyContext.permissions.buddyReadOff}
+              </span>
+            </button>
+
+            <select
+              value={currentStatus}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                e.stopPropagation();
+                const nextStatus = e.target.value as ContentStatus;
+                onUpdate({
+                  ...item,
+                  contentStatus: nextStatus,
+                  contentStatusUpdatedAt: Date.now(),
+                  updatedAt: Date.now(),
+                });
+              }}
+              aria-label={t.buddyContext.contentStatusLabel}
+              className={`max-w-[110px] px-1.5 py-0.5 text-[10.5px] rounded border bg-white/75 dark:bg-[#1F211E] cursor-pointer focus:outline-none ${
+                currentStatus === 'outdated' || currentStatus === 'incorrect'
+                  ? 'border-amber-400/70 text-amber-800 dark:text-amber-300'
+                  : 'border-[#1E1F1C]/12 dark:border-white/14 text-[#4F4D47] dark:text-[#C2BEB5]'
+              }`}
+            >
+              {(
+                ['current', 'outdated', 'incorrect', 'needs_review', 'unverified'] as ContentStatus[]
+              ).map((st) => (
+                <option key={st} value={st}>
+                  {t.buddyContext.contentStatuses[st]}
+                </option>
+              ))}
+            </select>
+          </div>
+        );
+      })()}
 
       {/* Bottom-Right Resize Handle */}
       <div

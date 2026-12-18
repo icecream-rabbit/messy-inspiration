@@ -34,8 +34,10 @@ import {
   CanvasItem,
   ChatThread,
   ContentRelationKind,
+  CreativeCanvasDoc,
   CreativeFragment,
   CreativePreviewData,
+  MessageAnnotation,
   MessySpaceDoc,
   PersonalTemplateDoc,
   PreviewCanonKind,
@@ -64,9 +66,11 @@ interface CreativePreviewViewProps {
   previews: CreativePreviewData[];
   activePreviewId: string;
   canvasItems: CanvasItem[];
+  creativeCanvases?: CreativeCanvasDoc[];
   messySpaces?: MessySpaceDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
+  messageAnnotations?: MessageAnnotation[];
   aiConnections: AiConnectionProfile[];
   aiFeatureRouting: AiFeatureRouting[];
   aiSummaries: AiSummaryRecord[];
@@ -575,9 +579,11 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
   previews,
   activePreviewId,
   canvasItems,
+  creativeCanvases = [],
   messySpaces = [],
   chatThreads,
   archiveRecords,
+  messageAnnotations = [],
   aiConnections,
   aiFeatureRouting,
   aiSummaries,
@@ -1607,8 +1613,10 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
       {effectiveMode === 'ai_summary' && workspaceMode === 'ai' ? (
         <CreativeAiSummaryMode
           canvasItems={canvasItems}
+          creativeCanvases={creativeCanvases}
           chatThreads={chatThreads}
           archiveRecords={archiveRecords}
+          messageAnnotations={messageAnnotations}
           aiConnections={aiConnections}
           aiFeatureRouting={aiFeatureRouting}
           aiSummaries={aiSummaries}

@@ -1,8 +1,11 @@
 import {
   AiProviderCategory,
+  AnnotationCategory,
+  AnnotationVisibilityMode,
   CanvasElementPresetKind,
   CanvasItemType,
   ContentRelationKind,
+  ContentStatus,
   CreativeCanvasBackground,
   CreativeCanvasExportArea,
   ExternalAiPlatform,
@@ -318,6 +321,8 @@ export interface TranslationSchema {
       addTagBtn: string;
       noProjectOption: string;
       noFolderOption: string;
+      unidentifiedProjectLabel: (id: string) => string;
+      unidentifiedProjectHint: string;
     };
     detail: {
       toolbarAria: string;
@@ -340,6 +345,7 @@ export interface TranslationSchema {
       platformMeta: (p: string) => string;
       formatMeta: (fmt: string) => string;
       importedDateMeta: (date: string) => string;
+      sourceProjectMeta: (name: string) => string;
       archivedBadge: string;
       workingVersionTab: (count: number) => string;
       originalVersionTab: (count: number) => string;
@@ -1408,5 +1414,48 @@ export interface TranslationSchema {
     assocVersionLabel: string;
     assocReferenceLabel: string;
     noItemsAvailable: string;
+  };
+  buddyContext: {
+    contentStatusLabel: string;
+    contentStatuses: Record<ContentStatus, string>;
+    annotations: {
+      heading: string;
+      addNote: string;
+      editNote: string;
+      deleteNote: string;
+      categoryLabel: string;
+      categories: Record<AnnotationCategory, string>;
+      visibilityLabel: string;
+      visibilities: Record<AnnotationVisibilityMode, string>;
+      customBuddiesHint: string;
+      placeholder: string;
+      saveNote: string;
+      cancel: string;
+      privateHiddenBadge: string;
+      parentBlockedHint: string;
+    };
+    permissions: {
+      buddyReadOn: string;
+      buddyReadOff: string;
+      allBuddiesOption: string;
+      defaultBuddyOption: string;
+      targetBuddyLabel: string;
+      tabArchive: string;
+      tabMessySpace: string;
+      tabCreativeCanvas: string;
+      tabAnnotations: string;
+      inheritedBadge: string;
+      privateBadge: string;
+      customBadge: string;
+      grantSelected: string;
+      revokeSelected: string;
+      emptyArchive: string;
+      emptySpace: string;
+      emptyCanvas: string;
+      emptyAnnotations: string;
+      sourcesUsedToggle: (count: number) => string;
+      workspaceContextBadge: (space: number, canvas: number, archive: number) => string;
+      annotationsCountBadge: (count: number) => string;
+    };
   };
 }

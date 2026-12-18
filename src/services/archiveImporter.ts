@@ -5,6 +5,12 @@ import {
   ExternalAiPlatform,
 } from '../types/models';
 import { getTranslations } from '../i18n/I18nContext';
+import {
+  ArchiveContainerProjectContext,
+  buildRawJsonSnapshot,
+  extractContainerProjectContext,
+  extractSourceProjectFromRawJson,
+} from './archiveProjectResolver';
 
 export function getExternalPlatformLabels(
   language: AppLanguage = 'zh-TW'
@@ -82,7 +88,8 @@ function extractTextFromContent(content: unknown): string {
 function parseChatGptConversation(
   conv: Record<string, unknown>,
   platformHint: ExternalAiPlatform,
-  language: AppLanguage = 'zh-TW'
+  language: AppLanguage = 'zh-TW',
+  containerContext?: ArchiveContainerProjectContext
 ): ArchiveRecord | null {
   const mapping = conv.mapping as Record<string, Record<string, unknown>> | undefined;
   if (!mapping || typeof mapping !== 'object') return null;
@@ -130,22 +137,39 @@ function parseChatGptConversation(
       ? conv.title.trim()
       : defaultChatGptTitles[language] ?? defaultChatGptTitles['zh-TW'];
 
+  const resolvedPlatform: ExternalAiPlatform =
+    platformHint === 'other' ? 'chatgpt' : platformHint;
+  const sourceConversationId =
+    typeof conv.id === 'string'
+      ? conv.id
+      : typeof conv.conversation_id === 'string'
+        ? conv.conversation_id
+        : undefined;
+  const sourceProject = extractSourceProjectFromRawJson(
+    conv,
+    resolvedPlatform,
+    containerContext
+  );
+  const raw_json = buildRawJsonSnapshot(conv, containerContext?.defaultProject);
+
   return {
-    id: makeRecordId(typeof conv.id === 'string' ? conv.id : undefined),
+    id: makeRecordId(sourceConversationId),
     schemaVersion: 2,
     title,
     createdAt: baseTime,
     updatedAt: toTimestampMs(conv.update_time, now),
     importedAt: now,
-    sourcePlatform: platformHint === 'other' ? 'chatgpt' : platformHint,
+    sourcePlatform: resolvedPlatform,
     originalFormat: 'json',
     origin: 'imported',
     isStarred: false,
     isArchived: false,
+    sourceConversationId,
+    sourceProject,
+    raw_json,
     providerMeta: {
       category: 'commercial_api',
-      providerName:
-        platformLabels[platformHint === 'other' ? 'chatgpt' : platformHint],
+      providerName: platformLabels[resolvedPlatform],
       modelLabel:
         typeof conv.default_model_slug === 'string'
           ? conv.default_model_slug
@@ -164,10 +188,11 @@ function parseGenericJsonConversation(
   obj: Record<string, unknown>,
   fallbackTitle: string,
   platform: ExternalAiPlatform,
-  language: AppLanguage = 'zh-TW'
+  language: AppLanguage = 'zh-TW',
+  containerContext?: ArchiveContainerProjectContext
 ): ArchiveRecord | null {
   if (obj.mapping && typeof obj.mapping === 'object') {
-    return parseChatGptConversation(obj, platform, language);
+    return parseChatGptConversation(obj, platform, language, containerContext);
   }
 
   const rawList =
@@ -222,14 +247,21 @@ function parseGenericJsonConversation(
     fallbackTitle;
 
   const now = Date.now();
+  const sourceConversationId =
+    typeof obj.uuid === 'string'
+      ? obj.uuid
+      : typeof obj.id === 'string'
+        ? obj.id
+        : undefined;
+  const sourceProject = extractSourceProjectFromRawJson(
+    obj,
+    platform,
+    containerContext
+  );
+  const raw_json = buildRawJsonSnapshot(obj, containerContext?.defaultProject);
+
   return {
-    id: makeRecordId(
-      typeof obj.uuid === 'string'
-        ? obj.uuid
-        : typeof obj.id === 'string'
-          ? obj.id
-          : undefined
-    ),
+    id: makeRecordId(sourceConversationId),
     schemaVersion: 2,
     title,
     createdAt: baseTime,
@@ -240,6 +272,9 @@ function parseGenericJsonConversation(
     origin: 'imported',
     isStarred: false,
     isArchived: false,
+    sourceConversationId,
+    sourceProject,
+    raw_json,
     providerMeta: {
       category: 'commercial_api',
       providerName: platformLabels[platform],
@@ -353,12 +388,12 @@ export function parsePlainTextTranscript(
   };
 }
 
-export async function parseExternalAiImportFile(
-  file: File,
+export function parseExternalAiImportText(
+  text: string,
+  fileName: string,
   platform: ExternalAiPlatform,
   language: AppLanguage = 'zh-TW'
-): Promise<ParsedImportResult> {
-  const text = await file.text();
+): ParsedImportResult {
   const fileFallbackByLang: Record<AppLanguage, string> = {
     en: 'Imported Conversation',
     'zh-TW': '匯入對話',
@@ -367,12 +402,12 @@ export async function parseExternalAiImportFile(
     ko: '가져온 대화',
   };
   const baseTitle =
-    file.name.replace(/\.(json|txt|md)$/i, '') ||
+    fileName.replace(/\.(json|txt|md)$/i, '') ||
     (fileFallbackByLang[language] ?? fileFallbackByLang['zh-TW']);
   const warnings: string[] = [];
 
   if (
-    /\.json$/i.test(file.name) ||
+    /\.json$/i.test(fileName) ||
     text.trim().startsWith('{') ||
     text.trim().startsWith('[')
   ) {
@@ -394,14 +429,21 @@ export async function parseExternalAiImportFile(
         });
       } else if (parsed && typeof parsed === 'object') {
         const obj = parsed as Record<string, unknown>;
-        if (Array.isArray(obj.conversations)) {
-          obj.conversations.forEach((item, idx) => {
+        const containerContext = extractContainerProjectContext(obj, platform);
+        const convList = Array.isArray(obj.conversations)
+          ? obj.conversations
+          : Array.isArray(obj.items)
+            ? obj.items
+            : null;
+        if (convList) {
+          convList.forEach((item, idx) => {
             if (item && typeof item === 'object') {
               const rec = parseGenericJsonConversation(
                 item as Record<string, unknown>,
                 `${baseTitle} #${idx + 1}`,
                 platform,
-                language
+                language,
+                containerContext
               );
               if (rec) records.push(rec);
             }
@@ -411,7 +453,8 @@ export async function parseExternalAiImportFile(
             obj,
             baseTitle,
             platform,
-            language
+            language,
+            containerContext
           );
           if (rec) records.push(rec);
         }
@@ -445,4 +488,13 @@ export async function parseExternalAiImportFile(
     records: [parsePlainTextTranscript(text, baseTitle, platform, language)],
     warnings,
   };
+}
+
+export async function parseExternalAiImportFile(
+  file: File,
+  platform: ExternalAiPlatform,
+  language: AppLanguage = 'zh-TW'
+): Promise<ParsedImportResult> {
+  const text = await file.text();
+  return parseExternalAiImportText(text, file.name, platform, language);
 }

@@ -21,24 +21,37 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import {
+  AiConnectionProfile,
   ArchiveFolder,
   ArchiveMessage,
   ArchiveProject,
   ArchiveRecord,
   ArchiveTag,
+  ContentStatus,
+  MessageAnnotation,
 } from '../../types/models';
 import { getExternalPlatformLabels } from '../../services/archiveImporter';
+import {
+  DEFAULT_BUDDY_ID,
+  isArchiveMessageAuthorisedForBuddy,
+  isArchiveWholeAuthorisedForBuddy,
+} from '../../services/buddyContextService';
 import { formatFullDateTime } from '../../utils/formatters';
+import { MessageAnnotationsBlock } from '../shared/MessageAnnotationsBlock';
 
 interface ArchiveDetailPageProps {
   record: ArchiveRecord;
   projects: ArchiveProject[];
   folders: ArchiveFolder[];
   tags: ArchiveTag[];
+  messageAnnotations?: MessageAnnotation[];
+  aiConnections?: AiConnectionProfile[];
   onCreateTag: (name: string) => ArchiveTag | null;
   onEnterEditMode: () => void;
   onUpdateRecord: (updated: ArchiveRecord) => void;
   onDeleteRecord: (id: string) => void;
+  onSaveAnnotation?: (ann: MessageAnnotation) => void;
+  onDeleteAnnotation?: (id: string) => void;
 }
 
 export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
@@ -46,10 +59,14 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   projects,
   folders,
   tags,
+  messageAnnotations = [],
+  aiConnections = [],
   onCreateTag,
   onEnterEditMode,
   onUpdateRecord,
   onDeleteRecord,
+  onSaveAnnotation,
+  onDeleteAnnotation,
 }) => {
   const { language, t } = useI18n();
   const d = t.archive.detail;
@@ -57,6 +74,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
     () => getExternalPlatformLabels(language),
     [language]
   );
+  const [targetBuddyId, setTargetBuddyId] = useState<string>('__all__');
 
   const [viewVersion, setViewVersion] = useState<'working' | 'original'>(
     record.editedMessages ? 'working' : 'original'
@@ -99,6 +117,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
       ...record,
       projectId: normalizedProj,
       folderId: keepFolder ? record.folderId ?? null : null,
+      projectAssignmentOrigin: 'manual',
       updatedAt: Date.now(),
     });
   };
@@ -108,13 +127,18 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
     const targetFolder = normalizedFolderId
       ? folders.find((f) => f.id === normalizedFolderId)
       : null;
+    const nextProjectId =
+      targetFolder && targetFolder.projectId
+        ? targetFolder.projectId
+        : record.projectId ?? null;
     onUpdateRecord({
       ...record,
       folderId: normalizedFolderId,
-      projectId:
-        targetFolder && targetFolder.projectId
-          ? targetFolder.projectId
-          : record.projectId ?? null,
+      projectId: nextProjectId,
+      projectAssignmentOrigin:
+        nextProjectId !== (record.projectId ?? null)
+          ? 'manual'
+          : record.projectAssignmentOrigin,
       updatedAt: Date.now(),
     });
   };
@@ -164,6 +188,51 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
     messagePermissions: {},
   };
 
+  const isWholeAuthorisedForTarget = useMemo(() => {
+    if (targetBuddyId === '__all__') {
+      return Boolean(buddyAccess.allowWholeConversation);
+    }
+    if (
+      buddyAccess.buddyWholePermissions &&
+      Object.prototype.hasOwnProperty.call(
+        buddyAccess.buddyWholePermissions,
+        targetBuddyId
+      )
+    ) {
+      return Boolean(buddyAccess.buddyWholePermissions[targetBuddyId]);
+    }
+    return Boolean(buddyAccess.allowWholeConversation);
+  }, [buddyAccess, targetBuddyId]);
+
+  const isMessageAuthorisedForTarget = (msgId: string): boolean => {
+    if (targetBuddyId === '__all__') {
+      return (
+        Boolean(buddyAccess.allowWholeConversation) ||
+        Boolean(buddyAccess.messagePermissions[msgId])
+      );
+    }
+    const perBuddyMsgs = buddyAccess.buddyMessagePermissions?.[targetBuddyId];
+    if (
+      perBuddyMsgs &&
+      Object.prototype.hasOwnProperty.call(perBuddyMsgs, msgId)
+    ) {
+      return Boolean(perBuddyMsgs[msgId]);
+    }
+    if (
+      buddyAccess.buddyWholePermissions &&
+      Object.prototype.hasOwnProperty.call(
+        buddyAccess.buddyWholePermissions,
+        targetBuddyId
+      )
+    ) {
+      return Boolean(buddyAccess.buddyWholePermissions[targetBuddyId]);
+    }
+    return (
+      Boolean(buddyAccess.allowWholeConversation) ||
+      Boolean(buddyAccess.messagePermissions[msgId])
+    );
+  };
+
   const handleCopyTranscript = async () => {
     const platLabel = platformLabels[record.sourcePlatform ?? 'other'];
     const text = [
@@ -188,25 +257,71 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   };
 
   const toggleWholeConversationAccess = () => {
+    const nextVal = !isWholeAuthorisedForTarget;
+    if (targetBuddyId === '__all__') {
+      onUpdateRecord({
+        ...record,
+        buddyAccess: {
+          ...buddyAccess,
+          allowWholeConversation: nextVal,
+          buddyWholePermissions: undefined,
+          ...(nextVal
+            ? {}
+            : {
+                messagePermissions: {},
+                buddyMessagePermissions: undefined,
+              }),
+        },
+        ...(nextVal ? {} : { readPermissions: {} }),
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+
     onUpdateRecord({
       ...record,
       buddyAccess: {
         ...buddyAccess,
-        allowWholeConversation: !buddyAccess.allowWholeConversation,
+        buddyWholePermissions: {
+          ...(buddyAccess.buddyWholePermissions ?? {}),
+          [targetBuddyId]: nextVal,
+        },
       },
       updatedAt: Date.now(),
     });
   };
 
   const toggleSingleMessageAccess = (msgId: string) => {
-    const current = Boolean(buddyAccess.messagePermissions[msgId]);
+    const current = isMessageAuthorisedForTarget(msgId);
+    const nextVal = !current;
+    if (targetBuddyId === '__all__') {
+      const nextMsgPerms = {
+        ...buddyAccess.messagePermissions,
+        [msgId]: nextVal,
+      };
+      onUpdateRecord({
+        ...record,
+        buddyAccess: {
+          ...buddyAccess,
+          messagePermissions: nextMsgPerms,
+        },
+        readPermissions: nextMsgPerms,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+
+    const existingPerBuddy = buddyAccess.buddyMessagePermissions ?? {};
     onUpdateRecord({
       ...record,
       buddyAccess: {
         ...buddyAccess,
-        messagePermissions: {
-          ...buddyAccess.messagePermissions,
-          [msgId]: !current,
+        buddyMessagePermissions: {
+          ...existingPerBuddy,
+          [targetBuddyId]: {
+            ...(existingPerBuddy[targetBuddyId] ?? {}),
+            [msgId]: nextVal,
+          },
         },
       },
       updatedAt: Date.now(),
@@ -260,24 +375,48 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   };
 
   const handleBatchAuthorizeSelected = (allow: boolean) => {
-    const nextPermissions = { ...buddyAccess.messagePermissions };
+    if (targetBuddyId === '__all__') {
+      const nextPermissions = { ...buddyAccess.messagePermissions };
+      selectedMsgIds.forEach((id) => {
+        nextPermissions[id] = allow;
+      });
+      onUpdateRecord({
+        ...record,
+        buddyAccess: {
+          ...buddyAccess,
+          messagePermissions: nextPermissions,
+        },
+        readPermissions: nextPermissions,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+
+    const existingPerBuddy = buddyAccess.buddyMessagePermissions ?? {};
+    const targetMap = { ...(existingPerBuddy[targetBuddyId] ?? {}) };
     selectedMsgIds.forEach((id) => {
-      nextPermissions[id] = allow;
+      targetMap[id] = allow;
     });
     onUpdateRecord({
       ...record,
       buddyAccess: {
         ...buddyAccess,
-        messagePermissions: nextPermissions,
+        buddyMessagePermissions: {
+          ...existingPerBuddy,
+          [targetBuddyId]: targetMap,
+        },
       },
       updatedAt: Date.now(),
     });
   };
 
-  const authorisedMessageCount = buddyAccess.allowWholeConversation
-    ? displayMessages.length
-    : displayMessages.filter((m) => Boolean(buddyAccess.messagePermissions[m.id]))
-        .length;
+  const authorisedMessageCount = displayMessages.filter((m) =>
+    isMessageAuthorisedForTarget(m.id)
+  ).length;
+  // Touch unused helper imports only if needed via effective check
+  void isArchiveWholeAuthorisedForBuddy;
+  void isArchiveMessageAuthorisedForBuddy;
+  void DEFAULT_BUDDY_ID;
 
   return (
     <div className="max-w-4xl mx-auto space-y-5 min-w-0">
@@ -447,33 +586,51 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
         </div>
       )}
 
-      {/* Metadata Header Card (Read Mode) */}
-      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E6C66] dark:text-[#9D9A93] mb-2 font-tabular">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-            <span>{d.platformMeta(platformLabels[record.sourcePlatform ?? 'other'])}</span>
-            <span aria-hidden="true">·</span>
-            <span>{d.formatMeta((record.originalFormat ?? 'json').toUpperCase())}</span>
-            <span aria-hidden="true">·</span>
-            <span className="wrap-anywhere">
-              {d.importedDateMeta(
-                formatFullDateTime(record.importedAt ?? record.createdAt, language)
-              )}
-            </span>
+      {/* Unified External Import Information & Selective Buddy Access Card */}
+      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 space-y-4 min-w-0">
+        {/* Top Metadata + Title */}
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E6C66] dark:text-[#9D9A93] mb-2 font-tabular">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+              <span>{d.platformMeta(platformLabels[record.sourcePlatform ?? 'other'])}</span>
+              <span aria-hidden="true">·</span>
+              <span>{d.formatMeta((record.originalFormat ?? 'json').toUpperCase())}</span>
+              <span aria-hidden="true">·</span>
+              <span className="wrap-anywhere">
+                {d.importedDateMeta(
+                  formatFullDateTime(record.importedAt ?? record.createdAt, language)
+                )}
+              </span>
+              {record.sourceProject &&
+                (record.sourceProject.sourceProjectName ||
+                  record.sourceProject.sourceProjectId) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="wrap-anywhere">
+                      {d.sourceProjectMeta(
+                        record.sourceProject.sourceProjectName ??
+                          t.archive.org.unidentifiedProjectLabel(
+                            record.sourceProject.sourceProjectId ?? 'unknown'
+                          )
+                      )}
+                    </span>
+                  </>
+                )}
+            </div>
+            {record.isArchived && (
+              <span className="text-[#8C6D3F] dark:text-[#DFBE78] font-medium">
+                {d.archivedBadge}
+              </span>
+            )}
           </div>
-          {record.isArchived && (
-            <span className="text-[#8C6D3F] dark:text-[#DFBE78] font-medium">
-              {d.archivedBadge}
-            </span>
-          )}
+
+          <h3 className="text-lg sm:text-xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
+            {displayTitle}
+          </h3>
         </div>
 
-        <h3 className="text-lg sm:text-xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
-          {displayTitle}
-        </h3>
-
-        {/* Project, Folder & Tags Assignment Controls */}
-        <div className="mt-3.5 pt-3 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-2.5 text-xs">
+        {/* Project, Folder, Content Status & Tags Controls */}
+        <div className="pt-3.5 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 max-w-full min-w-0">
               <FolderKanban className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
@@ -504,6 +661,39 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                 {availableFolders.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 max-w-full min-w-0">
+              <span className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] shrink-0">
+                {t.buddyContext.contentStatusLabel}
+              </span>
+              <select
+                value={record.contentStatus ?? 'current'}
+                onChange={(e) =>
+                  onUpdateRecord({
+                    ...record,
+                    contentStatus: e.target.value as ContentStatus,
+                    contentStatusUpdatedAt: Date.now(),
+                    updatedAt: Date.now(),
+                  })
+                }
+                aria-label={t.buddyContext.contentStatusLabel}
+                className="bg-transparent text-xs text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none max-w-full min-w-0 cursor-pointer"
+              >
+                {(
+                  [
+                    'current',
+                    'outdated',
+                    'incorrect',
+                    'needs_review',
+                    'unverified',
+                  ] as ContentStatus[]
+                ).map((st) => (
+                  <option key={st} value={st}>
+                    {t.buddyContext.contentStatuses[st]}
                   </option>
                 ))}
               </select>
@@ -578,7 +768,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
 
         {/* Original vs Edited Version Switcher */}
         {hasEditedVersion && (
-          <div className="mt-3 pt-3 border-t border-[#1E1F1C]/8 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+          <div className="pt-3.5 border-t border-[#1E1F1C]/8 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#EFECE5] dark:bg-[#171816]">
               <button
                 type="button"
@@ -608,6 +798,64 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             </span>
           </div>
         )}
+
+        {/* Selective Buddy Access Permissions (Unified inside the same card) */}
+        <div className="pt-3.5 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-2.5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96] shrink-0" />
+                <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
+                  {d.buddyAccessHeading}
+                </h4>
+              </div>
+              <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-1 wrap-anywhere">
+                {d.buddyAccessDesc}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 max-w-full">
+              <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-xs max-w-full min-w-0">
+                <span className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] shrink-0">
+                  {t.buddyContext.permissions.targetBuddyLabel}
+                </span>
+                <select
+                  value={targetBuddyId}
+                  onChange={(e) => setTargetBuddyId(e.target.value)}
+                  aria-label={t.buddyContext.permissions.targetBuddyLabel}
+                  className="bg-transparent text-xs text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none max-w-[170px] min-w-0 cursor-pointer"
+                >
+                  <option value="__all__">
+                    {t.buddyContext.permissions.allBuddiesOption}
+                  </option>
+                  <option value={DEFAULT_BUDDY_ID}>
+                    {t.buddyContext.permissions.defaultBuddyOption}
+                  </option>
+                  {aiConnections.map((conn) => (
+                    <option key={conn.id} value={conn.id}>
+                      {conn.displayName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer max-w-full">
+                <input
+                  type="checkbox"
+                  checked={isWholeAuthorisedForTarget}
+                  onChange={toggleWholeConversationAccess}
+                  className="w-4 h-4 accent-[#2F5E4E] cursor-pointer shrink-0"
+                />
+                <span className="wrap-anywhere">{d.allowWholeConversation}</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] font-tabular wrap-anywhere">
+            {d.buddyAccessStatus(authorisedMessageCount, displayMessages.length)}
+            {!isWholeAuthorisedForTarget && d.buddyAccessHint}
+          </div>
+        </div>
       </div>
 
       {/* Personal Notes (Stored Separately from Original Transcript) */}
@@ -634,38 +882,6 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
           />
         </div>
       )}
-
-      {/* Selective Buddy Access Permissions Panel */}
-      <div className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-5 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <Shield className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96] shrink-0" />
-              <h4 className="text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
-                {d.buddyAccessHeading}
-              </h4>
-            </div>
-            <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-1 wrap-anywhere">
-              {d.buddyAccessDesc}
-            </p>
-          </div>
-
-          <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] cursor-pointer max-w-full">
-            <input
-              type="checkbox"
-              checked={buddyAccess.allowWholeConversation}
-              onChange={toggleWholeConversationAccess}
-              className="w-4 h-4 accent-[#2F5E4E] cursor-pointer shrink-0"
-            />
-            <span className="wrap-anywhere">{d.allowWholeConversation}</span>
-          </label>
-        </div>
-
-        <div className="mt-2.5 text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] font-tabular wrap-anywhere">
-          {d.buddyAccessStatus(authorisedMessageCount, displayMessages.length)}
-          {!buddyAccess.allowWholeConversation && d.buddyAccessHint}
-        </div>
-      </div>
 
       {/* Individual Message Selection Mode Bar */}
       {selectionMode && (
@@ -771,9 +987,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
           <div className="space-y-3.5">
             {displayMessages.map((msg) => {
               const isChecked = selectedMsgIds.includes(msg.id);
-              const isMsgAuthorised =
-                buddyAccess.allowWholeConversation ||
-                Boolean(buddyAccess.messagePermissions[msg.id]);
+              const isMsgAuthorised = isMessageAuthorisedForTarget(msg.id);
 
               return (
                 <div
@@ -813,10 +1027,10 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
 
                       <button
                         type="button"
-                        disabled={buddyAccess.allowWholeConversation}
+                        disabled={isWholeAuthorisedForTarget}
                         onClick={() => toggleSingleMessageAccess(msg.id)}
                         title={
-                          buddyAccess.allowWholeConversation
+                          isWholeAuthorisedForTarget
                             ? d.msgWholeAuthorisedTitle
                             : isMsgAuthorised
                               ? d.msgRevokeTitle
@@ -842,6 +1056,19 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                     <div className="text-[13.5px] leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] whitespace-pre-wrap wrap-anywhere">
                       {msg.content}
                     </div>
+
+                    {onSaveAnnotation && onDeleteAnnotation && (
+                      <MessageAnnotationsBlock
+                        targetKind="archive_message"
+                        containerId={record.id}
+                        messageId={msg.id}
+                        parentMessageAuthorised={isMsgAuthorised}
+                        annotations={messageAnnotations}
+                        aiConnections={aiConnections}
+                        onSaveAnnotation={onSaveAnnotation}
+                        onDeleteAnnotation={onDeleteAnnotation}
+                      />
+                    )}
                   </div>
                 </div>
               );

@@ -7,6 +7,8 @@ import {
   ArchiveRecord,
   CanvasItem,
   ChatThread,
+  CreativeCanvasDoc,
+  MessageAnnotation,
   SelectableSummarySource,
   SummaryCitation,
   SummaryEpistemicType,
@@ -16,7 +18,19 @@ import {
 } from '../types/models';
 import { getTranslations } from '../i18n/I18nContext';
 import { getExternalPlatformLabels } from './archiveImporter';
-import { assertAiModeAllowed } from './workspaceMode';
+import {
+  DEFAULT_BUDDY_ID,
+  extractCreativeCanvasText,
+  formatAnnotationCategoryTag,
+  getEffectiveAnnotationStatus,
+  isAnnotationAuthorisedForBuddy,
+  isArchiveMessageAuthorisedForBuddy,
+  isArchiveWholeAuthorisedForBuddy,
+  isCanvasItemAuthorisedForBuddy,
+  isChatThreadAuthorisedForBuddy,
+  isCreativeCanvasAuthorisedForBuddy,
+} from './buddyContextService';
+import { assertAiModeAllowed, isAiModeRuntimeAllowed } from './workspaceMode';
 
 export interface SummarySectionMeta {
   key: SummarySectionKey;
@@ -71,45 +85,79 @@ export function createEmptySummarySections(): AiSummarySections {
   };
 }
 
+export interface CollectSummarySourcesOptions {
+  creativeCanvases?: CreativeCanvasDoc[];
+  messageAnnotations?: MessageAnnotation[];
+  buddyId?: string;
+}
+
 /**
- * Collects all selectable sources across Messy Space, Chat with Buddies, and External AI Archives.
- * External AI Archives are strictly filtered by per-conversation / per-message `buddyAccess` permissions.
+ * Collects all selectable sources across Messy Space, Creative Canvas, Chat with Buddies,
+ * and External AI Archives. Strictly filters all sources by explicit Buddy read permissions
+ * so unauthorised items or private annotations NEVER leak into excerpts.
  */
 export function collectSelectableSummarySources(
   canvasItems: CanvasItem[],
   chatThreads: ChatThread[],
   archiveRecords: ArchiveRecord[],
-  language: AppLanguage = 'zh-TW'
+  language: AppLanguage = 'zh-TW',
+  options?: CollectSummarySourcesOptions
 ): SelectableSummarySource[] {
+  if (!isAiModeRuntimeAllowed()) {
+    return [];
+  }
+
   const t = getTranslations(language);
   const svc = t.services;
   const platformLabels = getExternalPlatformLabels(language);
+  const buddyId = options?.buddyId ?? DEFAULT_BUDDY_ID;
+  const creativeCanvases = options?.creativeCanvases ?? [];
+  const messageAnnotations = options?.messageAnnotations ?? [];
   const sources: SelectableSummarySource[] = [];
 
-  // 1. Messy Space items (notes, long notes, urls, documents, image descriptions/OCR)
+  const annotationsByKey = new Map<string, MessageAnnotation[]>();
+  for (const ann of messageAnnotations) {
+    const key = `${ann.targetKind}::${ann.containerId}::${ann.messageId}`;
+    const arr = annotationsByKey.get(key) ?? [];
+    arr.push(ann);
+    annotationsByKey.set(key, arr);
+  }
+
+  // 1. Messy Space items (strictly opt-in per item)
   for (const item of canvasItems) {
+    const isAuthorised = isCanvasItemAuthorisedForBuddy(item, buddyId);
+    const statusTag =
+      item.contentStatus && item.contentStatus !== 'current'
+        ? ` [${item.contentStatus.toUpperCase()}]`
+        : '';
+
     if (item.type === 'note' || item.type === 'long_note' || item.type === 'url') {
       const bodyParts = [
         item.content?.trim(),
         item.url ? svc.sourceReferenceUrlPrefix(item.url) : '',
       ].filter(Boolean);
-      const excerpt = bodyParts.join('\n') || svc.sourceEmptyNoteExcerpt;
+      const excerpt = isAuthorised
+        ? bodyParts.join('\n') || svc.sourceEmptyNoteExcerpt
+        : '';
       sources.push({
         sourceId: `canvas_${item.id}`,
         originalItemId: item.id,
         kind: 'canvas_note',
-        title:
+        title: `${
           item.title?.trim() ||
-          (item.type === 'url' ? t.app.quickAddUrlTitle : t.app.unnamedItem),
-        subtitle:
-          item.type === 'long_note'
+          (item.type === 'url' ? t.app.quickAddUrlTitle : t.app.unnamedItem)
+        }${statusTag}`,
+        subtitle: isAuthorised
+          ? item.type === 'long_note'
             ? svc.sourceLongNoteSubtitle
             : item.type === 'url'
               ? svc.sourceUrlSubtitle
-              : svc.sourceNoteSubtitle,
+              : svc.sourceNoteSubtitle
+          : svc.sourceArchiveLockReason,
         excerptText: excerpt,
         charCount: excerpt.length,
-        isAuthorised: true,
+        isAuthorised,
+        lockReason: isAuthorised ? undefined : svc.sourceArchiveLockReason,
       });
     } else if (item.type === 'document') {
       const docBody = [
@@ -123,88 +171,141 @@ export function collectSelectableSummarySources(
       ]
         .filter(Boolean)
         .join('\n');
-      const excerpt =
-        docBody || svc.sourceDocNoPreview(item.fileName || item.title || t.app.unnamedItem);
+      const excerpt = isAuthorised
+        ? docBody ||
+          svc.sourceDocNoPreview(item.fileName || item.title || t.app.unnamedItem)
+        : '';
       sources.push({
         sourceId: `canvas_${item.id}`,
         originalItemId: item.id,
         kind: 'canvas_document',
-        title: item.title?.trim() || item.fileName || t.app.unnamedItem,
-        subtitle: item.fileName
-          ? svc.sourceDocSubtitle(item.fileName)
-          : svc.sourceDocDefaultSubtitle,
+        title: `${item.title?.trim() || item.fileName || t.app.unnamedItem}${statusTag}`,
+        subtitle: isAuthorised
+          ? item.fileName
+            ? svc.sourceDocSubtitle(item.fileName)
+            : svc.sourceDocDefaultSubtitle
+          : svc.sourceArchiveLockReason,
         excerptText: excerpt,
         charCount: excerpt.length,
-        isAuthorised: true,
+        isAuthorised,
+        lockReason: isAuthorised ? undefined : svc.sourceArchiveLockReason,
       });
     } else if (item.type === 'image') {
       const imgText = item.content?.trim();
       const displayTitle = item.title?.trim() || item.fileName || t.app.unnamedItem;
-      const excerpt = imgText
-        ? svc.sourceImageWithDescExcerpt(displayTitle, imgText)
-        : svc.sourceImageNoDescExcerpt(displayTitle);
+      const excerpt = isAuthorised
+        ? imgText
+          ? svc.sourceImageWithDescExcerpt(displayTitle, imgText)
+          : svc.sourceImageNoDescExcerpt(displayTitle)
+        : '';
       sources.push({
         sourceId: `canvas_${item.id}`,
         originalItemId: item.id,
         kind: 'canvas_image',
-        title: displayTitle,
-        subtitle: imgText ? svc.sourceImageWithDescSubtitle : svc.sourceImageNoDescSubtitle,
+        title: `${displayTitle}${statusTag}`,
+        subtitle: isAuthorised
+          ? imgText
+            ? svc.sourceImageWithDescSubtitle
+            : svc.sourceImageNoDescSubtitle
+          : svc.sourceArchiveLockReason,
         excerptText: excerpt,
         charCount: excerpt.length,
-        isAuthorised: true,
+        isAuthorised,
+        lockReason: isAuthorised ? undefined : svc.sourceArchiveLockReason,
       });
     }
   }
 
-  // 2. Chat with Buddies conversations (explicitly opt-in per conversation)
+  // 1b. Creative Canvases (strictly opt-in per canvas)
+  for (const canvas of creativeCanvases) {
+    const isAuthorised = isCreativeCanvasAuthorisedForBuddy(canvas, buddyId);
+    const extracted = isAuthorised ? extractCreativeCanvasText(canvas) : '';
+    const statusTag =
+      canvas.contentStatus && canvas.contentStatus !== 'current'
+        ? ` [${canvas.contentStatus.toUpperCase()}]`
+        : '';
+    const excerpt = isAuthorised
+      ? extracted || canvas.title
+      : '';
+
+    sources.push({
+      sourceId: `cc_${canvas.id}`,
+      originalItemId: canvas.id,
+      kind: 'creative_canvas',
+      title: `${canvas.title}${statusTag}`,
+      subtitle: isAuthorised
+        ? `${t.creativeCanvas.title} · ${canvas.elements.length}`
+        : svc.sourceArchiveLockReason,
+      excerptText: excerpt,
+      charCount: excerpt.length,
+      isAuthorised,
+      lockReason: isAuthorised ? undefined : svc.sourceArchiveLockReason,
+    });
+  }
+
+  // 2. Chat with Buddies conversations (strictly opt-in per conversation; private annotations stay hidden)
   for (const thread of chatThreads) {
     if (!thread.messages || thread.messages.length === 0) continue;
+    const isAuthorised = isChatThreadAuthorisedForBuddy(thread, buddyId);
+
     const transcriptLabels: Record<
       AppLanguage,
       { creator: string; buddy: string; attPrefix: string; joiner: string }
     > = {
       en: { creator: 'Creator', buddy: 'Creative Buddy', attPrefix: 'Attachments: ', joiner: ', ' },
       'zh-TW': { creator: '創作者', buddy: '創作夥伴', attPrefix: '附件：', joiner: '、' },
-      'zh-CN': { creator: '创作者', buddy: '创作伙伴', attPrefix: '附件：', joiner: '、' },
+      'zh-CN': { creator: '創作者', buddy: '創作夥伴', attPrefix: '附件：', joiner: '、' },
       ja: { creator: '制作者', buddy: '創作パートナー', attPrefix: '添付：', joiner: '・' },
       ko: { creator: '창작자', buddy: '창작 버디', attPrefix: '첨부: ', joiner: ', ' },
     };
     const tLab = transcriptLabels[language] ?? transcriptLabels['zh-TW'];
-    const transcript = thread.messages
-      .map((m) => {
-        const speaker = m.role === 'user' ? tLab.creator : tLab.buddy;
-        const attNote =
-          m.attachments && m.attachments.length > 0
-            ? ` [${tLab.attPrefix}${m.attachments.map((a) => a.name).join(tLab.joiner)}]`
-            : '';
-        return `${speaker}${attNote}: ${m.content}`;
-      })
-      .join('\n\n');
+
+    const transcript = isAuthorised
+      ? thread.messages
+          .map((m) => {
+            const speaker = m.role === 'user' ? tLab.creator : tLab.buddy;
+            const attNote =
+              m.attachments && m.attachments.length > 0
+                ? ` [${tLab.attPrefix}${m.attachments.map((a) => a.name).join(tLab.joiner)}]`
+                : '';
+            const anns = (
+              annotationsByKey.get(`chat_message::${thread.id}::${m.id}`) ?? []
+            ).filter((ann) => isAnnotationAuthorisedForBuddy(ann, true, buddyId));
+            const annText = anns
+              .map(
+                (a) =>
+                  `\n  [Annotation | ${formatAnnotationCategoryTag(a.category)} | ${getEffectiveAnnotationStatus(a).toUpperCase()}]: ${a.content}`
+              )
+              .join('');
+            return `${speaker}${attNote}: ${m.content}${annText}`;
+          })
+          .join('\n\n')
+      : '';
 
     sources.push({
       sourceId: `chat_${thread.id}`,
       originalItemId: thread.id,
       kind: 'buddy_chat',
       title: thread.title,
-      subtitle: svc.sourceBuddyChatSubtitle(
-        thread.messages.length,
-        Boolean(thread.isArchived)
-      ),
+      subtitle: isAuthorised
+        ? svc.sourceBuddyChatSubtitle(
+            thread.messages.length,
+            Boolean(thread.isArchived)
+          )
+        : svc.sourceArchiveLockReason,
       excerptText: transcript,
       charCount: transcript.length,
-      isAuthorised: true,
+      isAuthorised,
+      lockReason: isAuthorised ? undefined : svc.sourceArchiveLockReason,
     });
   }
 
-  // 3. External AI Archives — strictly respect explicit buddyAccess authorisation!
+  // 3. External AI Archives — strictly respect per-Buddy / per-message `buddyAccess` & non-private annotations!
   for (const record of archiveRecords) {
-    const access = record.buddyAccess;
     const baseMessages = record.editedMessages ?? record.rawMessages;
-    const authorisedMessages = !access
-      ? []
-      : access.allowWholeConversation
-        ? baseMessages
-        : baseMessages.filter((msg) => Boolean(access.messagePermissions[msg.id]));
+    const authorisedMessages = baseMessages.filter((msg) =>
+      isArchiveMessageAuthorisedForBuddy(record, msg.id, buddyId)
+    );
 
     const platformLabel = platformLabels[record.sourcePlatform ?? 'other'];
 
@@ -231,30 +332,43 @@ export function collectSelectableSummarySources(
     > = {
       en: { notesPrefix: 'Personal Notes: ', user: 'User', ai: 'External AI' },
       'zh-TW': { notesPrefix: '個人備註：', user: '使用者', ai: '外部 AI' },
-      'zh-CN': { notesPrefix: '个人备注：', user: '用户', ai: '外部 AI' },
+      'zh-CN': { notesPrefix: '個人備註：', user: '使用者', ai: '外部 AI' },
       ja: { notesPrefix: '個人メモ：', user: 'ユーザー', ai: '外部 AI' },
       ko: { notesPrefix: '개인 메모: ', user: '사용자', ai: '외부 AI' },
     };
     const aLab = archiveLabels[language] ?? archiveLabels['zh-TW'];
 
     const transcriptParts: string[] = [];
-    if (record.userNotes?.trim()) {
+    if (record.userNotes?.trim() && isArchiveWholeAuthorisedForBuddy(record, buddyId)) {
       transcriptParts.push(`${aLab.notesPrefix}${record.userNotes.trim()}`);
     }
     transcriptParts.push(
       ...authorisedMessages.map((m) => {
         const speaker =
           m.speakerName ?? (m.role === 'user' ? aLab.user : aLab.ai);
-        return `${speaker}: ${m.content}`;
+        const anns = (
+          annotationsByKey.get(`archive_message::${record.id}::${m.id}`) ?? []
+        ).filter((ann) => isAnnotationAuthorisedForBuddy(ann, true, buddyId));
+        const annText = anns
+          .map(
+            (a) =>
+              `\n  [Annotation | ${formatAnnotationCategoryTag(a.category)} | ${getEffectiveAnnotationStatus(a).toUpperCase()}]: ${a.content}`
+          )
+          .join('');
+        return `${speaker}: ${m.content}${annText}`;
       })
     );
     const excerpt = transcriptParts.join('\n\n');
+    const statusTag =
+      record.contentStatus && record.contentStatus !== 'current'
+        ? ` [${record.contentStatus.toUpperCase()}]`
+        : '';
 
     sources.push({
       sourceId: `archive_${record.id}`,
       originalItemId: record.id,
       kind: 'external_archive',
-      title: record.editedTitle ?? record.title,
+      title: `${record.editedTitle ?? record.title}${statusTag}`,
       subtitle: svc.sourceArchiveAuthorisedSubtitle(
         platformLabel,
         authorisedMessages.length

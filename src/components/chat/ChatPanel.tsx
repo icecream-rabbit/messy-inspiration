@@ -22,6 +22,7 @@ import {
   Search,
   Send,
   Shield,
+  ShieldOff,
   SlidersHorizontal,
   Star,
   Tag,
@@ -31,14 +32,26 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import {
+  AiConnectionProfile,
+  ArchiveRecord,
+  BuddyContextSourceType,
+  CanvasItem,
   ChatAttachment,
   ChatFolder,
   ChatMessage,
   ChatTag,
   ChatThread,
+  CreativeCanvasDoc,
+  MessageAnnotation,
 } from '../../types/models';
+import {
+  DEFAULT_BUDDY_ID,
+  getAuthorisedWorkspaceCounts,
+  isResourceAuthorisedForBuddy,
+} from '../../services/buddyContextService';
 import { filterChatThreads } from '../../utils/chatFilter';
 import { formatFileSize, formatRelativeOrDate } from '../../utils/formatters';
+import { MessageAnnotationsBlock } from '../shared/MessageAnnotationsBlock';
 
 const THREAD_LIST_PAGE_SIZE = 30;
 
@@ -76,6 +89,15 @@ interface ChatPanelProps {
     authorisedRecordCount: number;
     authorisedMessageCount: number;
   };
+  canvasItems?: CanvasItem[];
+  creativeCanvases?: CreativeCanvasDoc[];
+  archiveRecords?: ArchiveRecord[];
+  messageAnnotations?: MessageAnnotation[];
+  aiConnections?: AiConnectionProfile[];
+  activeBuddyId?: string;
+  onSaveAnnotation?: (ann: MessageAnnotation) => void;
+  onDeleteAnnotation?: (id: string) => void;
+  onToggleThreadBuddyAccess?: (threadId: string, allow: boolean) => void;
   prefillPrompt?: string;
   onConsumePrefill?: () => void;
   /** True when rendered inside the collapsible right-hand column or drawer */
@@ -152,6 +174,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   isOnline = true,
   isLocalBuddyModel = false,
   authorisedArchiveSummary,
+  canvasItems,
+  creativeCanvases,
+  archiveRecords,
+  messageAnnotations = [],
+  aiConnections = [],
+  activeBuddyId = DEFAULT_BUDDY_ID,
+  onSaveAnnotation,
+  onDeleteAnnotation,
+  onToggleThreadBuddyAccess,
   prefillPrompt,
   onConsumePrefill,
   isSidebarMode = false,
@@ -159,6 +190,28 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 }) => {
   const { language, t } = useI18n();
   const org = t.chat.org;
+  const [expandedSourcesByMsg, setExpandedSourcesByMsg] = useState<
+    Record<string, boolean>
+  >({});
+
+  const workspaceCounts = useMemo(() => {
+    if (!canvasItems && !creativeCanvases && !archiveRecords) return null;
+    return getAuthorisedWorkspaceCounts({
+      buddyId: activeBuddyId,
+      canvasItems,
+      creativeCanvases,
+      archiveRecords,
+      chatThreads: threads,
+      messageAnnotations,
+    });
+  }, [
+    activeBuddyId,
+    canvasItems,
+    creativeCanvases,
+    archiveRecords,
+    threads,
+    messageAnnotations,
+  ]);
 
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -1635,6 +1688,41 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   />
                 </button>
               )}
+              {activeThread && onToggleThreadBuddyAccess && (() => {
+                const threadAllowed = isResourceAuthorisedForBuddy(
+                  activeThread.buddyAccess,
+                  activeBuddyId
+                );
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onToggleThreadBuddyAccess(activeThread.id, !threadAllowed)
+                    }
+                    title={
+                      threadAllowed
+                        ? t.buddyContext.permissions.buddyReadOn
+                        : t.buddyContext.permissions.buddyReadOff
+                    }
+                    aria-label={
+                      threadAllowed
+                        ? t.buddyContext.permissions.buddyReadOn
+                        : t.buddyContext.permissions.buddyReadOff
+                    }
+                    className={`p-1.5 rounded-md hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors cursor-pointer ${
+                      threadAllowed
+                        ? 'text-[#2F5E4E] dark:text-[#78C4A8]'
+                        : 'text-[#4F4D47] dark:text-[#A8A49B]'
+                    }`}
+                  >
+                    {threadAllowed ? (
+                      <Shield className="w-4 h-4" />
+                    ) : (
+                      <ShieldOff className="w-4 h-4" />
+                    )}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={onCreateThread}
@@ -1878,10 +1966,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           <span className="flex items-center gap-1 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
             <Shield className="w-3 h-3 shrink-0" />
             <span>
-              {t.chat.authorisedArchiveBadge(
-                authorisedArchiveSummary.authorisedRecordCount,
-                authorisedArchiveSummary.authorisedMessageCount
-              )}
+              {workspaceCounts
+                ? t.buddyContext.permissions.workspaceContextBadge(
+                    workspaceCounts.messySpaceItems,
+                    workspaceCounts.creativeCanvases,
+                    workspaceCounts.archiveMessages
+                  )
+                : t.chat.authorisedArchiveBadge(
+                    authorisedArchiveSummary.authorisedRecordCount,
+                    authorisedArchiveSummary.authorisedMessageCount
+                  )}
             </span>
           </span>
         </div>
@@ -2011,6 +2105,111 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           <span>{t.chat.retryMessageBtn}</span>
                         </button>
                       )}
+                    </div>
+                  )}
+
+                  {!isUser &&
+                    msg.retrievedSources &&
+                    msg.retrievedSources.length > 0 && (() => {
+                      const sourcesOpen = Boolean(expandedSourcesByMsg[msg.id]);
+                      const labelForSourceType = (st: BuddyContextSourceType) => {
+                        if (st === 'messy_space_item') {
+                          return t.buddyContext.permissions.tabMessySpace;
+                        }
+                        if (st === 'creative_canvas') {
+                          return t.buddyContext.permissions.tabCreativeCanvas;
+                        }
+                        if (
+                          st === 'archive_record' ||
+                          st === 'external_import'
+                        ) {
+                          return t.buddyContext.permissions.tabArchive;
+                        }
+                        return t.chat.headerTitle;
+                      };
+                      return (
+                        <div className="mt-1.5 max-w-[92%] sm:max-w-[88%] text-[11px] text-[#5D5B55] dark:text-[#A8A49B] min-w-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedSourcesByMsg((prev) => ({
+                                ...prev,
+                                [msg.id]: !sourcesOpen,
+                              }))
+                            }
+                            aria-expanded={sourcesOpen}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[#EFECE5] dark:hover:bg-white/10 text-[#2F5E4E] dark:text-[#78C4A8] font-medium cursor-pointer font-tabular"
+                          >
+                            <ChevronDown
+                              className={`w-3 h-3 transition-transform ${
+                                sourcesOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                            <span>
+                              {t.buddyContext.permissions.sourcesUsedToggle(
+                                msg.retrievedSources.length
+                              )}
+                            </span>
+                          </button>
+
+                          {sourcesOpen && (
+                            <div className="mt-1 pt-1 border-t border-[#1E1F1C]/10 dark:border-white/10 divide-y divide-[#1E1F1C]/8 dark:divide-white/8">
+                              {msg.retrievedSources.map((src, idx) => (
+                                <div
+                                  key={`${src.sourceId}_${idx}`}
+                                  className="py-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0"
+                                >
+                                  <span className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
+                                    {src.title}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{labelForSourceType(src.sourceType)}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className={
+                                      src.contentStatus === 'outdated' ||
+                                      src.contentStatus === 'incorrect'
+                                        ? 'text-amber-800 dark:text-amber-300 font-medium'
+                                        : ''
+                                    }
+                                  >
+                                    {t.buddyContext.contentStatuses[src.contentStatus]}
+                                  </span>
+                                  {src.matchedAnnotationCount > 0 && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-tabular">
+                                        {t.buddyContext.permissions.annotationsCountBadge(
+                                          src.matchedAnnotationCount
+                                        )}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                  {activeThread && onSaveAnnotation && onDeleteAnnotation && (
+                    <div
+                      className={`w-full max-w-[92%] sm:max-w-[88%] min-w-0 ${
+                        isUser ? 'self-end' : 'self-start'
+                      }`}
+                    >
+                      <MessageAnnotationsBlock
+                        targetKind="chat_message"
+                        containerId={activeThread.id}
+                        messageId={msg.id}
+                        parentMessageAuthorised={true}
+                        annotations={messageAnnotations}
+                        aiConnections={aiConnections}
+                        onSaveAnnotation={onSaveAnnotation}
+                        onDeleteAnnotation={onDeleteAnnotation}
+                        compact
+                      />
                     </div>
                   )}
                 </div>

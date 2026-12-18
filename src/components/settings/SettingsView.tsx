@@ -35,6 +35,7 @@ import {
   CreativeVersionSnapshot,
   LegalNoticeDocId,
   LegalNoticeState,
+  MessageAnnotation,
   MessySpaceDoc,
   PersonalTemplateDoc,
   SettingsSection,
@@ -73,6 +74,11 @@ interface SettingsViewProps {
   canvasItems: CanvasItem[];
   creativeCanvases: CreativeCanvasDoc[];
   creativePreviews: CreativePreviewData[];
+  messageAnnotations?: MessageAnnotation[];
+  onUpdateCanvasItem?: (item: CanvasItem) => void;
+  onUpdateCreativeCanvas?: (canvas: CreativeCanvasDoc) => void;
+  onSaveAnnotation?: (ann: MessageAnnotation) => void;
+  onDeleteAnnotation?: (id: string) => void;
   aiSummariesCount?: number;
   personalTemplates: PersonalTemplateDoc[];
   chatThreads: ChatThread[];
@@ -114,6 +120,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   canvasItems,
   creativeCanvases,
   creativePreviews,
+  messageAnnotations = [],
+  onUpdateCanvasItem,
+  onUpdateCreativeCanvas,
+  onSaveAnnotation,
+  onDeleteAnnotation,
   aiSummariesCount = 0,
   personalTemplates,
   chatThreads,
@@ -1020,6 +1031,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               aiConnections={aiConnections}
               onUpdateArchiveRecord={onUpdateArchiveRecord}
               onBulkUpdateArchiveRecords={onBulkUpdateArchiveRecords}
+              canvasItems={canvasItems}
+              creativeCanvases={creativeCanvases}
+              chatThreads={chatThreads}
+              messageAnnotations={messageAnnotations}
+              onUpdateCanvasItem={onUpdateCanvasItem}
+              onUpdateCreativeCanvas={onUpdateCreativeCanvas}
+              onSaveAnnotation={onSaveAnnotation}
+              onDeleteAnnotation={onDeleteAnnotation}
             />
           )}
 

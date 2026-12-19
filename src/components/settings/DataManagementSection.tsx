@@ -450,8 +450,17 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
           ['settings', d.catSettings],
         ];
 
+  const scrollToDataSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const shortLabel = (raw: string) => raw.split(/[（(]/)[0].trim();
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-3.5 sm:space-y-6">
       <input
         ref={importInputRef}
         type="file"
@@ -463,12 +472,62 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         }}
       />
 
+      {/* Compact Mobile Section Jump Bar (safe navigation only — never skips confirmations) */}
+      <nav
+        aria-label={d.dbTitle}
+        className="md:hidden flex flex-nowrap items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pb-0.5"
+      >
+        <button
+          type="button"
+          onClick={() => scrollToDataSection('data-section-clear')}
+          className="flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border border-red-700/25 dark:border-red-500/30 bg-red-50/80 dark:bg-red-950/30 text-red-800 dark:text-red-300 cursor-pointer"
+        >
+          <Trash2 className="w-3 h-3 shrink-0" />
+          <span>{d.clearDataBtn}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => scrollToDataSection('data-section-storage')}
+          className="flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#4F4D47] dark:text-[#C2BEB5] cursor-pointer"
+        >
+          <Database className="w-3 h-3 shrink-0" />
+          <span>{shortLabel(d.dbTitle)}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => scrollToDataSection('data-section-sync')}
+          className="flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#4F4D47] dark:text-[#C2BEB5] cursor-pointer"
+        >
+          <Cloud className="w-3 h-3 shrink-0" />
+          <span>{shortLabel(d.syncTitle)}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => scrollToDataSection('data-section-import')}
+          className="flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#4F4D47] dark:text-[#C2BEB5] cursor-pointer"
+        >
+          <Upload className="w-3 h-3 shrink-0" />
+          <span>{shortLabel(d.importBtn)}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => scrollToDataSection('data-section-export')}
+          className="flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#4F4D47] dark:text-[#C2BEB5] cursor-pointer"
+        >
+          <Download className="w-3 h-3 shrink-0" />
+          <span>{d.exportBtn}</span>
+        </button>
+      </nav>
+
       {/* Local Storage Summary & Quota Health */}
-      <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
+      <section
+        id="data-section-storage"
+        className="scroll-mt-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-3.5 sm:p-6 space-y-3 sm:space-y-4"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Database className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96]" />
-            <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Database className="w-4 h-4 shrink-0 text-[#2F5E4E] dark:text-[#6BAF96]" />
+            <h3 className="text-sm sm:text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
               {d.dbTitle}
             </h3>
           </div>
@@ -484,127 +543,127 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         </p>
 
         {workspaceMode === 'ai' ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+          <div className="grid grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statSpaces}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {messySpaces.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statCanvas}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {canvasItems.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statCreativeCanvas}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {creativeCanvases.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statPreviews}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {creativePreviews.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statPersonalTemplates}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {personalTemplates.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statChats}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {chatThreads.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statArchive}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {archiveRecords.length}
               </div>
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+          <div className="grid grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statSpaces}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {messySpaces.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statCanvas}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {canvasItems.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statCreativeCanvas}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {creativeCanvases.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statPreviews}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {creativePreviews.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statPersonalTemplates}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {personalTemplates.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statVersions}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {creativeVersions.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statReferences}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {sourceReferences.length}
               </div>
             </div>
-            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3">
-              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-2 sm:p-3">
+              <div className="text-[10.5px] sm:text-[11px] leading-tight text-[#6E6C66] dark:text-[#9D9A93]">
                 {d.statJournal}
               </div>
-              <div className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
+              <div className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular mt-0.5">
                 {journalEntries.length}
               </div>
             </div>
@@ -671,12 +730,15 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
       </section>
 
       {/* Optional Cloud Sync Configuration & Conflict Resolution */}
-      <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
+      <section
+        id="data-section-sync"
+        className="scroll-mt-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-3.5 sm:p-6 space-y-3 sm:space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Cloud className="w-4 h-4 text-[#2F5E4E] dark:text-[#6BAF96]" />
-              <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+              <Cloud className="w-4 h-4 shrink-0 text-[#2F5E4E] dark:text-[#6BAF96]" />
+              <h3 className="text-sm sm:text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
                 {d.syncTitle}
               </h3>
             </div>
@@ -688,7 +750,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             type="button"
             disabled={!syncConfig.enabled || !syncConfig.endpointUrl.trim() || syncResult.state === 'syncing'}
             onClick={() => void onTriggerSyncNow()}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#EFECE5] dark:bg-[#2A2C29] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] text-[#1E1F1C] dark:text-[#ECEAE4] disabled:opacity-45 cursor-pointer shrink-0"
+            className="flex items-center gap-1.5 self-start px-3 py-1.5 text-xs font-medium rounded-lg bg-[#EFECE5] dark:bg-[#2A2C29] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] text-[#1E1F1C] dark:text-[#ECEAE4] disabled:opacity-45 cursor-pointer shrink-0"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${syncResult.state === 'syncing' ? 'animate-spin' : ''}`}
@@ -893,20 +955,23 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
       </section>
 
       {/* Import Data & Restore */}
-      <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+      <section
+        id="data-section-import"
+        className="scroll-mt-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-3.5 sm:p-6 space-y-3 sm:space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm sm:text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
               {d.importTitle}
             </h3>
-            <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
+            <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5 leading-relaxed">
               {d.importDesc}
             </p>
           </div>
           <button
             type="button"
             onClick={() => importInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer shrink-0"
+            className="flex items-center gap-1.5 self-start sm:self-auto px-3.5 py-2 text-xs font-medium rounded-lg bg-[#2F5E4E] hover:bg-[#264D40] text-white cursor-pointer shrink-0"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>{d.importBtn}</span>
@@ -1246,12 +1311,15 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
       </section>
 
       {/* Export Data & Full Backup */}
-      <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
+      <section
+        id="data-section-export"
+        className="scroll-mt-3 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-3.5 sm:p-6 space-y-3 sm:space-y-4"
+      >
         <div>
-          <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+          <h3 className="text-sm sm:text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
             {d.exportTitle}
           </h3>
-          <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
+          <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5 leading-relaxed">
             {d.exportDesc}
           </p>
         </div>
@@ -1596,7 +1664,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+        <div className="pt-1 sm:pt-2">
           <button
             type="button"
             disabled={
@@ -1610,8 +1678,28 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             <Download className="w-3.5 h-3.5" />
             <span>{exportBusy ? d.exportingBtn : d.exportBtn}</span>
           </button>
+        </div>
+      </section>
 
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Clear Workspace Data & Reset (Safely Separated Entry Point) */}
+      <section
+        id="data-section-clear"
+        className="scroll-mt-3 rounded-xl bg-white dark:bg-[#232421] border border-red-700/18 dark:border-red-500/25 p-3.5 sm:p-6 space-y-3"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Trash2 className="w-4 h-4 shrink-0 text-red-700 dark:text-red-400" />
+              <h3 className="text-sm sm:text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {d.clearData.modalTitle}
+              </h3>
+            </div>
+            <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-1 leading-relaxed">
+              {d.clearData.modalSubtitle}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {!confirmReset ? (
               <>
                 <button
@@ -1620,17 +1708,17 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                     setClearFeedbackMsg(null);
                     setClearModalOpen(true);
                   }}
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+                  className="flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3.5 py-2 text-xs font-medium rounded-lg border border-red-700/30 dark:border-red-500/35 bg-red-50/70 dark:bg-red-950/25 text-red-800 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/45 cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{d.clearDataBtn}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmReset(true)}
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+                  className="flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                   <span>{d.resetBtn}</span>
                 </button>
               </>

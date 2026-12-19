@@ -326,17 +326,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[#F6F5F0] dark:bg-[#161715]">
-      <header className="px-4 sm:px-6 py-4 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
-        <h2 className="text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+      <header className="px-3.5 sm:px-6 py-2.5 sm:py-4 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
+        <h2 className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
           {t.settings.title}
         </h2>
-        <p className="text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
+        <p className="text-[11px] sm:text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5 line-clamp-2 sm:line-clamp-none">
           {workspaceMode === 'anti_ai' ? t.settings.subtitleAntiAi : t.settings.subtitle}
         </p>
 
         <nav
           aria-label={t.settings.navAria}
-          className="flex flex-wrap items-center gap-1.5 mt-3"
+          className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 mt-2 sm:mt-3 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden -mx-3.5 px-3.5 sm:mx-0 sm:px-0 pb-0.5 sm:pb-0"
         >
           {sectionTabs.map((tab) => {
             const Icon = tab.icon;
@@ -346,13 +346,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveSection(tab.id)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#2F5E4E] text-white'
                     : 'bg-[#EFECE5] dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5] hover:text-[#1E1F1C] dark:hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{tab.label}</span>
               </button>
             );
@@ -360,8 +360,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </nav>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 sm:py-6">
-        <div className="max-w-3xl mx-auto space-y-6">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 py-3.5 sm:py-6">
+        <div className="max-w-3xl mx-auto space-y-4 sm:space-y-6">
           {/* Appearance & Language */}
           {activeSection === 'appearance' && (
             <>

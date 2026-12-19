@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -88,6 +88,8 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupSaved, setBackupSaved] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [viewportStyle, setViewportStyle] = useState<React.CSSProperties>({});
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   // Reset modal transient state each time it opens
   useEffect(() => {
@@ -103,6 +105,49 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
     setBackupSaved(false);
     setErrorMsg(null);
   }, [open, messySpaces]);
+
+  // Reset scroll position when switching between select and confirm steps
+  useEffect(() => {
+    if (!open || !bodyRef.current) return;
+    bodyRef.current.scrollTop = 0;
+  }, [open, step]);
+
+  // Sync dialog overlay to live visualViewport so Samsung Internet address bar,
+  // bottom toolbar, and soft keyboard never clip the footer action buttons.
+  useEffect(() => {
+    if (!open) {
+      setViewportStyle({});
+      return;
+    }
+    const updateViewport = () => {
+      const vv = window.visualViewport;
+      if (!vv) {
+        setViewportStyle({});
+        return;
+      }
+      setViewportStyle({
+        height: `${Math.round(vv.height)}px`,
+        top: `${Math.round(vv.offsetTop)}px`,
+      });
+    };
+    updateViewport();
+    const vv = window.visualViewport;
+    if (vv) {
+      vv.addEventListener('resize', updateViewport);
+      vv.addEventListener('scroll', updateViewport);
+    }
+    window.addEventListener('orientationchange', updateViewport);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      if (vv) {
+        vv.removeEventListener('resize', updateViewport);
+        vv.removeEventListener('scroll', updateViewport);
+      }
+      window.removeEventListener('orientationchange', updateViewport);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
 
   // Esc key closes dialog cleanly when idle
   useEffect(() => {
@@ -435,17 +480,18 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby={headingId}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+      style={viewportStyle}
+      className="fixed inset-x-0 top-0 z-50 h-[100dvh] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-2.5 sm:p-4 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
       onClick={() => {
         if (!busy) onClose();
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#1E201D] border border-[#1E1F1C]/12 dark:border-white/15 shadow-2xl text-[#1E1F1C] dark:text-[#ECEAE4] flex flex-col"
+        className="w-full max-w-xl max-h-full sm:max-h-[90dvh] overflow-hidden rounded-2xl bg-white dark:bg-[#1E201D] border border-[#1E1F1C]/12 dark:border-white/15 shadow-2xl text-[#1E1F1C] dark:text-[#ECEAE4] flex flex-col"
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[#1E1F1C]/10 dark:border-white/10">
+        <div className="shrink-0 flex items-start justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4 border-b border-[#1E1F1C]/10 dark:border-white/10">
           <div className="min-w-0">
             <h3 id={headingId} className="text-base font-semibold tracking-tight">
               {cd.modalTitle}
@@ -459,14 +505,17 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
             disabled={busy}
             onClick={onClose}
             aria-label={cd.closeBtn}
-            className="p-1.5 rounded-lg text-[#5D5B55] dark:text-[#A8A49B] hover:bg-[#EFECE5] dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F5E4E] cursor-pointer disabled:opacity-40"
+            className="shrink-0 p-1.5 rounded-lg text-[#5D5B55] dark:text-[#A8A49B] hover:bg-[#EFECE5] dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F5E4E] cursor-pointer disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4">
+        <div
+          ref={bodyRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3.5 sm:space-y-4"
+        >
           {step === 'select' ? (
             <>
               {/* Mode Selector: Mode A vs Mode B */}
@@ -698,6 +747,12 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
                     type="text"
                     value={confirmPhrase}
                     onChange={(e) => setConfirmPhrase(e.target.value)}
+                    onFocus={(e) => {
+                      const el = e.currentTarget;
+                      window.setTimeout(() => {
+                        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                      }, 150);
+                    }}
                     placeholder={cd.typePhrasePlaceholder}
                     autoComplete="off"
                     spellCheck={false}
@@ -709,11 +764,11 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
           )}
 
           {/* Non-blocking Backup Reminder */}
-          <div className="rounded-xl bg-[#EFECE5]/70 dark:bg-[#252724] border border-[#1E1F1C]/10 dark:border-white/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="rounded-xl bg-[#EFECE5]/70 dark:bg-[#252724] border border-[#1E1F1C]/10 dark:border-white/10 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
             <span className="text-[#4F4D47] dark:text-[#D5D1C8]">
               {cd.backupReminder}
             </span>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
               {backupSaved && (
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8]" />
               )}
@@ -737,14 +792,14 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 border-t border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#171816] rounded-b-2xl">
+        <div className="shrink-0 flex items-center justify-between gap-2.5 px-4 py-3 sm:px-5 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#171816] rounded-b-2xl">
           {step === 'select' ? (
             <>
               <button
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                className="px-3.5 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#232522] text-[#4F4D47] dark:text-[#D5D1C8] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
+                className="shrink-0 min-h-[44px] sm:min-h-0 px-4 sm:px-3.5 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#232522] text-[#4F4D47] dark:text-[#D5D1C8] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer disabled:opacity-40"
               >
                 {cd.closeBtn}
               </button>
@@ -755,7 +810,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
                   setConfirmPhrase('');
                   setStep('confirm');
                 }}
-                className={`px-4 py-2 text-xs font-medium rounded-lg text-white disabled:opacity-40 cursor-pointer ${
+                className={`flex-1 sm:flex-initial min-w-0 min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-medium text-center leading-tight rounded-lg text-white disabled:opacity-40 cursor-pointer ${
                   mode === 'all'
                     ? 'bg-red-700 hover:bg-red-800'
                     : 'bg-[#1E1F1C] hover:bg-[#333530] dark:bg-[#ECEAE4] dark:text-[#1E1F1C] dark:hover:bg-white'
@@ -773,7 +828,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
                   setStep('select');
                   setErrorMsg(null);
                 }}
-                className="px-3.5 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#232522] text-[#4F4D47] dark:text-[#D5D1C8] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                className="shrink-0 min-h-[44px] sm:min-h-0 px-4 sm:px-3.5 py-2 text-xs rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#232522] text-[#4F4D47] dark:text-[#D5D1C8] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
               >
                 {cd.backToSelectBtn}
               </button>
@@ -781,14 +836,14 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
                 type="button"
                 disabled={busy || (mode === 'all' && !modeBPhraseValid)}
                 onClick={() => void handleExecuteClear()}
-                className={`flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg text-white disabled:opacity-40 cursor-pointer ${
+                className={`flex-1 sm:flex-initial min-w-0 min-h-[44px] sm:min-h-0 flex items-center justify-center gap-1.5 px-3.5 sm:px-4 py-2 text-xs font-medium text-center leading-tight rounded-lg text-white disabled:opacity-40 cursor-pointer ${
                   mode === 'all'
                     ? 'bg-red-700 hover:bg-red-800'
                     : 'bg-amber-700 hover:bg-amber-800'
                 }`}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="break-words">
                   {busy
                     ? cd.clearingBtn
                     : mode === 'all'

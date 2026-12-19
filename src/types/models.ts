@@ -121,6 +121,8 @@ export interface CanvasItem {
   createdAt: number;
   updatedAt: number;
   origin?: RecordOrigin;
+  isPinned?: boolean;
+  tags?: string[];
   buddyAccess?: ResourceBuddyAccess;
   contentStatus?: ContentStatus;
   contentStatusUpdatedAt?: number;

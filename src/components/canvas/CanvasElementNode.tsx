@@ -9,6 +9,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
+import { useTouchGestures } from '../../hooks/useTouchGestures';
 import { CanvasItem, CreativeCanvasElement } from '../../types/models';
 import { isDarkColor } from '../../utils/canvasColors';
 import { isOpenStrokeShape } from '../../utils/canvasShapes';
@@ -34,6 +35,7 @@ interface CanvasElementNodeProps {
   onJumpToMessySource?: (messyItemId: string) => void;
   onContextMenuOpen?: (clientX: number, clientY: number, elementId: string) => void;
   onUnlockElement?: (elementId: string) => void;
+  onRequestMobileEdit?: (element: CreativeCanvasElement) => void;
 }
 
 export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
@@ -51,10 +53,29 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
   onJumpToMessySource,
   onContextMenuOpen,
   onUnlockElement,
+  onRequestMobileEdit,
 }) => {
   const { language, t } = useI18n();
   const c = t.creativeCanvas;
   const [editing, setEditing] = useState(false);
+
+  const isEditableKind =
+    element.kind === 'sticky_note' ||
+    element.kind === 'text_box' ||
+    element.kind === 'shape' ||
+    element.kind === 'frame';
+
+  const { touchHandlers } = useTouchGestures({
+    targetId: element.id,
+    disabled: activeTool !== 'select' || Boolean(element.locked) || editing || !isEditableKind,
+    onDoubleTap: () => {
+      if (onRequestMobileEdit && typeof window !== 'undefined' && window.innerWidth < 768) {
+        onRequestMobileEdit(element);
+      } else {
+        setEditing(true);
+      }
+    },
+  });
 
   const effectiveBlob = element.blob ?? linkedMessyItem?.blob;
   const effectiveMime =
@@ -78,8 +99,8 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
   }, [element.locked, editing]);
 
   const handleSizeClass = isDarkCanvas
-    ? 'w-2.5 h-2.5 bg-[#1E201E] border-2 border-[#78C4A8] rounded-xs shadow-xs'
-    : 'w-2.5 h-2.5 bg-white border-2 border-[#2F5E4E] rounded-xs shadow-xs';
+    ? "w-2.5 h-2.5 bg-[#1E201E] border-2 border-[#78C4A8] rounded-xs shadow-xs before:content-[''] before:absolute before:-inset-3"
+    : "w-2.5 h-2.5 bg-white border-2 border-[#2F5E4E] rounded-xs shadow-xs before:content-[''] before:absolute before:-inset-3";
   const resizeHandles: Array<{
     key: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
     pos: string;
@@ -489,8 +510,12 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
       data-cc-element={element.id}
       onPointerDown={(e) => {
         if (!isSelectInteractive) return;
+        touchHandlers.onPointerDown(e);
         onPointerDownMove(e, element.id);
       }}
+      onPointerMove={touchHandlers.onPointerMove}
+      onPointerUp={touchHandlers.onPointerUp}
+      onPointerCancel={touchHandlers.onPointerCancel}
       onContextMenu={(e) => {
         if (!isSelectInteractive) return;
         e.preventDefault();
@@ -500,13 +525,12 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
       onDoubleClick={(e) => {
         if (!isSelectInteractive || isLocked) return;
         e.stopPropagation();
-        if (
-          element.kind === 'sticky_note' ||
-          element.kind === 'text_box' ||
-          element.kind === 'shape' ||
-          element.kind === 'frame'
-        ) {
-          setEditing(true);
+        if (isEditableKind) {
+          if (onRequestMobileEdit && typeof window !== 'undefined' && window.innerWidth < 768) {
+            onRequestMobileEdit(element);
+          } else {
+            setEditing(true);
+          }
         }
       }}
       style={{
@@ -575,7 +599,7 @@ export const CanvasElementNode: React.FC<CanvasElementNodeProps> = ({
               onPointerDownRotate(e, element.id);
             }}
             style={{ transform: `translateX(-50%) scale(${inverseScale})` }}
-            className={`absolute -top-7 left-1/2 w-5 h-5 rounded-full border flex items-center justify-center shadow-xs cursor-grab active:cursor-grabbing ${
+            className={`absolute -top-7 left-1/2 w-5 h-5 rounded-full border flex items-center justify-center shadow-xs cursor-grab active:cursor-grabbing before:content-[''] before:absolute before:-inset-3 ${
               isDarkCanvas
                 ? 'bg-[#1E201E] border-[#78C4A8] text-[#78C4A8]'
                 : 'bg-white border-[#2F5E4E] text-[#2F5E4E]'

@@ -39,6 +39,7 @@ import {
   Lock,
   Maximize2,
   Minus,
+  MoreHorizontal,
   MousePointer2,
   Palette,
   PenTool,
@@ -128,6 +129,7 @@ import { ColorPickerPanel } from './ColorPickerPanel';
 import { CreativeCanvasExportModal } from './CreativeCanvasExportModal';
 import { ImageCropModal } from './ImageCropModal';
 import { MessySpaceImportModal } from './MessySpaceImportModal';
+import { MobileCanvasElementEditor } from './MobileCanvasElementEditor';
 import { ShapeIconPreview } from './ShapeSvg';
 
 type ToolMode =
@@ -322,6 +324,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
   const [messyImportOpen, setMessyImportOpen] = useState(false);
   const [mobileToolsDrawerOpen, setMobileToolsDrawerOpen] = useState(false);
   const [mobileStyleSheetOpen, setMobileStyleSheetOpen] = useState(false);
+  const [mobileEditElementId, setMobileEditElementId] = useState<string | null>(null);
   const [layersPopoverOpen, setLayersPopoverOpen] = useState(false);
   const [templatePopoverOpen, setTemplatePopoverOpen] = useState(false);
   const [presetPopoverOpen, setPresetPopoverOpen] = useState(false);
@@ -1748,11 +1751,14 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
       e: React.PointerEvent,
       nextEls: string[],
       nextSts: string[],
-      longPressTarget: { type: 'element' | 'stroke'; id: string }
+      longPressTarget: { type: 'element' | 'stroke'; id: string },
+      allowTouchDrag: boolean = true
     ) => {
       const current = docRef.current;
       if (!current) return;
 
+      const isTouch = e.pointerType === 'touch';
+      const dragThresholdPx = isTouch ? 8 : 2;
       const startPt = screenToCanvas(e.clientX, e.clientY);
       const startClient = { x: e.clientX, y: e.clientY };
 
@@ -1788,17 +1794,19 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
           me.clientX - startClient.x,
           me.clientY - startClient.y
         );
-        if (clientDist > 6 && longPressTimerRef.current) {
+        if (clientDist > 8 && longPressTimerRef.current) {
           window.clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = null;
         }
 
+        // Prevent accidental dragging of an unselected object on first touch tap
+        if (isTouch && !allowTouchDrag) return;
         if (initialElPos.size === 0 && initialStPts.size === 0) return;
 
         const curPt = screenToCanvas(me.clientX, me.clientY);
         const dx = curPt.x - startPt.x;
         const dy = curPt.y - startPt.y;
-        if (!moved && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+        if (!moved && clientDist > dragThresholdPx) {
           moved = true;
           if (docRef.current) pushHistory(docRef.current);
         }
@@ -1892,11 +1900,18 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
         nextSts = exp.strokes;
       }
 
+      const wasAlreadySelected = selectedElementIds.includes(elementId);
       setSelectedElementIds(nextEls);
       setSelectedStrokeIds(nextSts);
       setSelectedConnectionIds([]);
 
-      startSelectionDrag(e, nextEls, nextSts, { type: 'element', id: elementId });
+      startSelectionDrag(
+        e,
+        nextEls,
+        nextSts,
+        { type: 'element', id: elementId },
+        wasAlreadySelected
+      );
     },
     [
       selectedElementIds,
@@ -4939,6 +4954,7 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
               onDetachLinkedToCopy={handleDetachLinkedToCopy}
               onJumpToMessySource={onJumpToMessyItem}
               onUnlockElement={handleUnlockElement}
+              onRequestMobileEdit={(targetEl) => setMobileEditElementId(targetEl.id)}
               onContextMenuOpen={(cx, cy, elementId) => {
                 if (!selectedElementIds.includes(elementId)) {
                   const exp = expandGroupSelection(
@@ -5074,12 +5090,12 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
         </div>
       </div>
 
-      {/* Desktop Right-Click & Touch Long-Press Context Menu */}
+      {/* Desktop Right-Click Context Menu (md+) */}
       {contextMenu && (
         <div
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
           onPointerDown={(e) => e.stopPropagation()}
-          className="fixed z-[120] w-52 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 shadow-2xl py-1.5 text-xs text-[#1E1F1C] dark:text-[#ECEAE4]"
+          className="hidden md:block fixed z-[120] w-52 rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 shadow-2xl py-1.5 text-xs text-[#1E1F1C] dark:text-[#ECEAE4]"
         >
           {hasSelection ? (
             <>
@@ -5292,6 +5308,219 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
         </div>
       )}
 
+      {/* Mobile Touch Long-Press / Context Action Sheet (< md) */}
+      {contextMenu && (
+        <div
+          className="md:hidden fixed inset-0 z-[125] bg-black/45 flex flex-col justify-end"
+          onClick={() => setContextMenu(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-h-[78dvh] overflow-y-auto rounded-t-3xl bg-[#FAF9F5] dark:bg-[#1E201D] border-t border-[#1E1F1C]/12 dark:border-white/15 px-4 pt-2.5 pb-7 space-y-2 text-[#1E1F1C] dark:text-[#ECEAE4]"
+          >
+            <div className="mx-auto w-10 h-1 rounded-full bg-[#1E1F1C]/20 dark:bg-white/25 mb-1" />
+            {hasSelection ? (
+              <div className="flex flex-col gap-0.5">
+                {singleSelectedEl &&
+                  !singleSelectedEl.locked &&
+                  (singleSelectedEl.kind === 'sticky_note' ||
+                    singleSelectedEl.kind === 'text_box' ||
+                    singleSelectedEl.kind === 'shape' ||
+                    singleSelectedEl.kind === 'frame') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileEditElementId(singleSelectedEl.id);
+                        setContextMenu(null);
+                      }}
+                      className="min-h-[48px] px-3 flex items-center justify-between rounded-xl text-[15px] font-semibold text-[#2F5E4E] dark:text-[#78C4A8] active:bg-[#2F5E4E]/10 cursor-pointer"
+                    >
+                      <span>{c.editElement}</span>
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCopySelected();
+                    setContextMenu(null);
+                  }}
+                  className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                >
+                  <span>{c.copySelected}</span>
+                  <Copy className="w-4 h-4 opacity-70" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handlePasteSelection({
+                      elements: selectedElementsList,
+                      strokes: selectedStrokesList,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                >
+                  <span>{c.duplicateSelected}</span>
+                  <ClipboardPaste className="w-4 h-4 opacity-70" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleToggleLockSelected(!allSelectedLocked);
+                    setContextMenu(null);
+                  }}
+                  className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                >
+                  <span>{allSelectedLocked ? c.unlockSelected : c.lockSelected}</span>
+                  {allSelectedLocked ? (
+                    <Unlock className="w-4 h-4 opacity-70" />
+                  ) : (
+                    <Lock className="w-4 h-4 opacity-70" />
+                  )}
+                </button>
+                {selectedElementIds.length + selectedStrokeIds.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleGroupSelected(true);
+                      setContextMenu(null);
+                    }}
+                    className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                  >
+                    <span>{c.groupSelected}</span>
+                    <Group className="w-4 h-4 opacity-70" />
+                  </button>
+                )}
+                {anySelectedGrouped && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleGroupSelected(false);
+                      setContextMenu(null);
+                    }}
+                    className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                  >
+                    <span>{c.ungroupSelected}</span>
+                    <Ungroup className="w-4 h-4 opacity-70" />
+                  </button>
+                )}
+                <div className="my-1 border-t border-[#1E1F1C]/10 dark:border-white/10" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleReorderLayer('front');
+                    setContextMenu(null);
+                  }}
+                  className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                >
+                  <span>{c.bringToFront}</span>
+                  <ArrowUpToLine className="w-4 h-4 opacity-70" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleReorderLayer('back');
+                    setContextMenu(null);
+                  }}
+                  className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                >
+                  <span>{c.sendToBack}</span>
+                  <ArrowDownToLine className="w-4 h-4 opacity-70" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleZoomToSelection();
+                    setContextMenu(null);
+                  }}
+                  className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                >
+                  <span>{c.zoomToSelection}</span>
+                  <Maximize2 className="w-4 h-4 opacity-70" />
+                </button>
+                {!allSelectedLocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDeleteSelected();
+                      setContextMenu(null);
+                    }}
+                    className="min-h-[48px] px-3 flex items-center justify-between rounded-xl text-[15px] font-medium text-red-700 dark:text-red-400 active:bg-red-500/10 cursor-pointer"
+                  >
+                    <span>{c.deleteSelected}</span>
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {(clipboardData.elements.length > 0 ||
+                  clipboardData.strokes.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handlePasteSelection();
+                      setContextMenu(null);
+                    }}
+                    className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                  >
+                    <span>{c.paste}</span>
+                    <ClipboardPaste className="w-4 h-4 opacity-70" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectAll();
+                    setContextMenu(null);
+                  }}
+                  className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                >
+                  <span>{c.selectAll}</span>
+                  <MousePointer2 className="w-4 h-4 opacity-70" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleFitToContent();
+                    setContextMenu(null);
+                  }}
+                  className="min-h-[46px] px-3 flex items-center justify-between rounded-xl text-[15px] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+                >
+                  <span>{c.fitToContent}</span>
+                  <Focus className="w-4 h-4 opacity-70" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Keyboard-Safe Element Editor (< md) */}
+      {mobileEditElementId &&
+        (() => {
+          const target = doc.elements.find((el) => el.id === mobileEditElementId);
+          if (!target) return null;
+          return (
+            <MobileCanvasElementEditor
+              element={target}
+              onCommit={(updated) => {
+                commitDocUpdate(
+                  (prev) => ({
+                    ...prev,
+                    elements: prev.elements.map((item) =>
+                      item.id === updated.id ? updated : item
+                    ),
+                  }),
+                  true
+                );
+              }}
+              onClose={() => setMobileEditElementId(null)}
+            />
+          );
+        })()}
+
       {/* Lightweight Rename Dialog for Frames / Objects */}
       {renameTarget && (
         <div
@@ -5344,6 +5573,64 @@ export const CreativeCanvasView: React.FC<CreativeCanvasViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Mobile Contextual Selection Bar (right above bottom dock when something is selected) */}
+      {hasSelection && !contextMenu && !mobileEditElementId && (
+        <div className="md:hidden fixed bottom-16 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-1.5 py-1 rounded-2xl bg-[#FAF9F5]/95 dark:bg-[#232421]/95 backdrop-blur-xs border border-[#1E1F1C]/15 dark:border-white/15 shadow-xl">
+          {singleSelectedEl &&
+            !singleSelectedEl.locked &&
+            (singleSelectedEl.kind === 'sticky_note' ||
+              singleSelectedEl.kind === 'text_box' ||
+              singleSelectedEl.kind === 'shape' ||
+              singleSelectedEl.kind === 'frame') && (
+              <button
+                type="button"
+                onClick={() => setMobileEditElementId(singleSelectedEl.id)}
+                className="min-h-[44px] px-3.5 flex items-center gap-1.5 rounded-xl bg-[#2F5E4E] text-white text-xs font-semibold cursor-pointer"
+              >
+                <Pencil className="w-4 h-4" />
+                <span>{c.editElement}</span>
+              </button>
+            )}
+          <button
+            type="button"
+            onClick={() => handleToggleLockSelected(!allSelectedLocked)}
+            aria-label={allSelectedLocked ? c.unlockSelected : c.lockSelected}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#1E1F1C] dark:text-[#ECEAE4] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+          >
+            {allSelectedLocked ? (
+              <Unlock className="w-4 h-4" />
+            ) : (
+              <Lock className="w-4 h-4" />
+            )}
+          </button>
+          {!allSelectedLocked && (
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              aria-label={c.deleteSelected}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-red-700 dark:text-red-400 active:bg-red-500/12 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() =>
+              openClampedContextMenu(
+                window.innerWidth / 2,
+                window.innerHeight / 2,
+                singleSelectedEl ? 'element' : 'stroke',
+                singleSelectedEl?.id
+              )
+            }
+            aria-label={c.canvasActions}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#1E1F1C] dark:text-[#ECEAE4] active:bg-[#EFECE5] dark:active:bg-white/10 cursor-pointer"
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
         </div>
       )}
 

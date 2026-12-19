@@ -39,6 +39,16 @@ import {
   WorkspaceMode,
 } from './types/models';
 import {
+  MessySpaceHistoryState,
+  breakHistoryCoalesce,
+  createMessySpaceHistory,
+  dropLastSnapshotIfUnchanged,
+  getHistoryCounts,
+  pushHistorySnapshot,
+  redoMessySpace,
+  undoMessySpace,
+} from './services/messySpaceHistory';
+import {
   deleteAiConnectionProfile,
   deleteAiSummary,
   deleteArchiveRecord,
@@ -206,6 +216,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [messySpaces, setMessySpaces] = useState<MessySpaceDoc[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string>('');
   const [canvasItems, setCanvasItems] = useState<CanvasItem[]>([]);
+  const canvasItemsRef = useRef<CanvasItem[]>(canvasItems);
+  canvasItemsRef.current = canvasItems;
+  const spaceHistoryRef = useRef<MessySpaceHistoryState>(createMessySpaceHistory());
+  const [spaceHistoryCounts, setSpaceHistoryCounts] = useState({
+    canUndo: false,
+    canRedo: false,
+  });
+  const [spaceUndoRedoNotice, setSpaceUndoRedoNotice] = useState<string | null>(null);
+  const spaceNoticeTimerRef = useRef<number | null>(null);
   const [creativeCanvases, setCreativeCanvases] = useState<CreativeCanvasDoc[]>([]);
   const [activeCreativeCanvasId, setActiveCreativeCanvasId] = useState<string>('');
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
@@ -669,9 +688,114 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           void deleteCanvasItem(id);
         });
       }
+      // Reset history so deleted space items cannot reappear as orphaned records
+      spaceHistoryRef.current = createMessySpaceHistory();
+      setSpaceHistoryCounts({ canUndo: false, canRedo: false });
     },
     [messySpaces, activeSpaceId, canvasItems]
   );
+
+  // Messy Space History Helpers
+  const syncSpaceHistoryCounts = useCallback(() => {
+    const counts = getHistoryCounts(spaceHistoryRef.current);
+    setSpaceHistoryCounts({ canUndo: counts.canUndo, canRedo: counts.canRedo });
+  }, []);
+
+  const flashSpaceHistoryNotice = useCallback((message: string) => {
+    setSpaceUndoRedoNotice(message);
+    if (spaceNoticeTimerRef.current !== null) {
+      window.clearTimeout(spaceNoticeTimerRef.current);
+    }
+    spaceNoticeTimerRef.current = window.setTimeout(() => {
+      setSpaceUndoRedoNotice(null);
+      spaceNoticeTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const handleBreakSpaceCoalesce = useCallback(() => {
+    spaceHistoryRef.current = breakHistoryCoalesce(spaceHistoryRef.current);
+  }, []);
+
+  const handleBeginSpaceInteraction = useCallback(
+    (label?: string) => {
+      spaceHistoryRef.current = pushHistorySnapshot(
+        spaceHistoryRef.current,
+        canvasItemsRef.current,
+        { label }
+      );
+      syncSpaceHistoryCounts();
+    },
+    [syncSpaceHistoryCounts]
+  );
+
+  const handleEndSpaceInteraction = useCallback(() => {
+    spaceHistoryRef.current = dropLastSnapshotIfUnchanged(
+      spaceHistoryRef.current,
+      canvasItemsRef.current
+    );
+    syncSpaceHistoryCounts();
+  }, [syncSpaceHistoryCounts]);
+
+  const handleUndoMessySpace = useCallback(() => {
+    const result = undoMessySpace(spaceHistoryRef.current, canvasItemsRef.current);
+    if (!result) return;
+    spaceHistoryRef.current = result.state;
+    canvasItemsRef.current = result.items;
+    setCanvasItems(result.items);
+    result.diff.toSave.forEach((it) => {
+      void saveCanvasItem(it);
+    });
+    result.diff.toDeleteIds.forEach((id) => {
+      void deleteCanvasItem(id);
+    });
+    syncSpaceHistoryCounts();
+    flashSpaceHistoryNotice(t.space.undoneNotice);
+  }, [syncSpaceHistoryCounts, flashSpaceHistoryNotice, t.space.undoneNotice]);
+
+  const handleRedoMessySpace = useCallback(() => {
+    const result = redoMessySpace(spaceHistoryRef.current, canvasItemsRef.current);
+    if (!result) return;
+    spaceHistoryRef.current = result.state;
+    canvasItemsRef.current = result.items;
+    setCanvasItems(result.items);
+    result.diff.toSave.forEach((it) => {
+      void saveCanvasItem(it);
+    });
+    result.diff.toDeleteIds.forEach((id) => {
+      void deleteCanvasItem(id);
+    });
+    syncSpaceHistoryCounts();
+    flashSpaceHistoryNotice(t.space.redoneNotice);
+  }, [syncSpaceHistoryCounts, flashSpaceHistoryNotice, t.space.redoneNotice]);
+
+  // Desktop Keyboard Shortcuts for Messy Space Undo / Redo
+  useEffect(() => {
+    if (activeView !== 'messy_space') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndoMessySpace();
+      } else if ((key === 'z' && e.shiftKey) || (key === 'y' && e.ctrlKey)) {
+        e.preventDefault();
+        handleRedoMessySpace();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeView, handleUndoMessySpace, handleRedoMessySpace]);
 
   // Canvas Item Handlers
   const handleCreateCanvasItem = useCallback(
@@ -679,25 +803,84 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       const assignedItem: CanvasItem = item.spaceId
         ? item
         : { ...item, spaceId: activeSpaceId || messySpaces[0]?.id || undefined };
-      setCanvasItems((prev) => [...prev, assignedItem]);
+      spaceHistoryRef.current = pushHistorySnapshot(
+        spaceHistoryRef.current,
+        canvasItemsRef.current,
+        { label: 'create_item' }
+      );
+      const next = [...canvasItemsRef.current, assignedItem];
+      canvasItemsRef.current = next;
+      setCanvasItems(next);
       void saveCanvasItem(assignedItem);
+      syncSpaceHistoryCounts();
     },
-    [activeSpaceId, messySpaces]
+    [activeSpaceId, messySpaces, syncSpaceHistoryCounts]
   );
 
-  const handleUpdateCanvasItem = useCallback((updated: CanvasItem) => {
-    setCanvasItems((prev) =>
-      prev.map((it) => (it.id === updated.id ? updated : it))
-    );
-    void saveCanvasItem(updated);
-  }, []);
+  const handleUpdateCanvasItem = useCallback(
+    (
+      updated: CanvasItem,
+      options?: { recordHistory?: boolean; coalesceKey?: string; label?: string }
+    ) => {
+      const shouldRecord = options?.recordHistory !== false;
+      if (shouldRecord) {
+        spaceHistoryRef.current = pushHistorySnapshot(
+          spaceHistoryRef.current,
+          canvasItemsRef.current,
+          { label: options?.label ?? 'update_item', coalesceKey: options?.coalesceKey }
+        );
+        syncSpaceHistoryCounts();
+      }
+      const next = canvasItemsRef.current.map((it) => (it.id === updated.id ? updated : it));
+      canvasItemsRef.current = next;
+      setCanvasItems(next);
+      void saveCanvasItem(updated);
+    },
+    [syncSpaceHistoryCounts]
+  );
 
-  const handleDeleteCanvasItems = useCallback((ids: string[]) => {
-    setCanvasItems((prev) => prev.filter((it) => !ids.includes(it.id)));
-    ids.forEach((id) => {
-      void deleteCanvasItem(id);
-    });
-  }, []);
+  const handleMoveCanvasItemToSpace = useCallback(
+    (itemId: string, targetSpaceId: string) => {
+      const target = canvasItemsRef.current.find((it) => it.id === itemId);
+      if (!target || target.spaceId === targetSpaceId) return;
+      spaceHistoryRef.current = pushHistorySnapshot(
+        spaceHistoryRef.current,
+        canvasItemsRef.current,
+        { label: 'move_item_space' }
+      );
+      const updated: CanvasItem = {
+        ...target,
+        spaceId: targetSpaceId,
+        updatedAt: Date.now(),
+      };
+      const next = canvasItemsRef.current.map((it) => (it.id === itemId ? updated : it));
+      canvasItemsRef.current = next;
+      setCanvasItems(next);
+      void saveCanvasItem(updated);
+      syncSpaceHistoryCounts();
+    },
+    [syncSpaceHistoryCounts]
+  );
+
+  const handleDeleteCanvasItems = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      spaceHistoryRef.current = pushHistorySnapshot(
+        spaceHistoryRef.current,
+        canvasItemsRef.current,
+        { label: 'delete_items' }
+      );
+      const idSet = new Set(ids);
+      const next = canvasItemsRef.current.filter((it) => !idSet.has(it.id));
+      canvasItemsRef.current = next;
+      setCanvasItems(next);
+      ids.forEach((id) => {
+        void deleteCanvasItem(id);
+      });
+      syncSpaceHistoryCounts();
+    },
+    [syncSpaceHistoryCounts]
+  );
 
   // Creative Canvas Handlers
   const handleSelectCreativeCanvas = useCallback((id: string) => {
@@ -2703,8 +2886,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onDeleteSpace={handleDeleteSpace}
               items={activeSpaceCanvasItems}
               highlightedItemId={highlightedCanvasId}
+              canUndo={spaceHistoryCounts.canUndo}
+              canRedo={spaceHistoryCounts.canRedo}
+              undoRedoNotice={spaceUndoRedoNotice}
+              onUndo={handleUndoMessySpace}
+              onRedo={handleRedoMessySpace}
+              onBreakCoalesce={handleBreakSpaceCoalesce}
+              onBeginItemInteraction={handleBeginSpaceInteraction}
+              onEndItemInteraction={handleEndSpaceInteraction}
               onCreateItem={handleCreateCanvasItem}
               onUpdateItem={handleUpdateCanvasItem}
+              onMoveItemToSpace={handleMoveCanvasItemToSpace}
               onDeleteItems={handleDeleteCanvasItems}
               onSendItemsToChat={
                 workspaceMode === 'ai' ? handleSendItemsToChat : undefined

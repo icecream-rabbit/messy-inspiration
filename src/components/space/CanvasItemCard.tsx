@@ -9,17 +9,26 @@ import {
   Maximize2,
   Palette,
   Pencil,
+  Pin,
   Shield,
   ShieldOff,
   Trash2,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
-import { CanvasItem, ContentStatus, NoteTone, WorkspaceMode } from '../../types/models';
+import { useTouchGestures } from '../../hooks/useTouchGestures';
+import { CanvasItem, ContentStatus, WorkspaceMode } from '../../types/models';
 import {
   DEFAULT_BUDDY_ID,
   isResourceAuthorisedForBuddy,
 } from '../../services/buddyContextService';
 import { formatFileSize, normalizeUrl } from '../../utils/formatters';
+import { TONE_SURFACE_CLASSES, TONE_SWATCHES } from './toneStyles';
+
+export interface CanvasItemUpdateOptions {
+  recordHistory?: boolean;
+  coalesceKey?: string;
+  label?: string;
+}
 
 interface CanvasItemCardProps {
   item: CanvasItem;
@@ -29,50 +38,11 @@ interface CanvasItemCardProps {
   isHighlighted: boolean;
   onSelect: (id: string, additive: boolean) => void;
   onBringToFront: (id: string) => void;
-  onUpdate: (updated: CanvasItem) => void;
+  onBeginInteraction?: (label?: string) => void;
+  onEndInteraction?: () => void;
+  onUpdate: (updated: CanvasItem, options?: CanvasItemUpdateOptions) => void;
   onDelete: (id: string) => void;
 }
-
-const TONE_SURFACE_CLASSES: Record<NoteTone, string> = {
-  paper:
-    'bg-white dark:bg-[#2E302C] border-[#C8C4B8] dark:border-[#555850]',
-  sand:
-    'bg-[#F5E9C8] dark:bg-[#3B3423] border-[#CBB37A] dark:border-[#7F6E45]',
-  sage:
-    'bg-[#DFECE2] dark:bg-[#24372E] border-[#93B39D] dark:border-[#4D7360]',
-  mist:
-    'bg-[#E0EBF4] dark:bg-[#25323E] border-[#95AFC6] dark:border-[#516E87]',
-  clay:
-    'bg-[#F3DFD6] dark:bg-[#3B2B27] border-[#C89D8B] dark:border-[#7E5B52]',
-};
-
-const TONE_SWATCHES: Array<{ tone: NoteTone; swatchClass: string }> = [
-  {
-    tone: 'paper',
-    swatchClass:
-      'bg-white dark:bg-[#2E302C] border-[#B6B2A6] dark:border-[#6A6E64]',
-  },
-  {
-    tone: 'sand',
-    swatchClass:
-      'bg-[#EFE0B4] dark:bg-[#49402B] border-[#B89F62] dark:border-[#8F7C4E]',
-  },
-  {
-    tone: 'sage',
-    swatchClass:
-      'bg-[#CEE2D3] dark:bg-[#2D4539] border-[#7DA48B] dark:border-[#59846E]',
-  },
-  {
-    tone: 'mist',
-    swatchClass:
-      'bg-[#CFE0EE] dark:bg-[#2D3E4D] border-[#7E9EB8] dark:border-[#5D7E9A]',
-  },
-  {
-    tone: 'clay',
-    swatchClass:
-      'bg-[#ECCFC2] dark:bg-[#48342F] border-[#B78876] dark:border-[#8C655B]',
-  },
-];
 
 export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
   item,
@@ -82,6 +52,8 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
   isHighlighted,
   onSelect,
   onBringToFront,
+  onBeginInteraction,
+  onEndInteraction,
   onUpdate,
   onDelete,
 }) => {
@@ -96,6 +68,12 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
   const [imageLoadError, setImageLoadError] = useState(false);
 
   const cardRef = useRef<HTMLDivElement>(null);
+
+  const { touchHandlers } = useTouchGestures({
+    targetId: item.id,
+    disabled: isEditing,
+    onDoubleTap: () => setIsEditing(true),
+  });
 
   useEffect(() => {
     setDraftTitle(item.title);
@@ -151,6 +129,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
     const initialX = item.x;
     const initialY = item.y;
     let moved = false;
+    let historyStarted = false;
 
     const handleMove = (moveEvent: PointerEvent) => {
       const dx = (moveEvent.clientX - startX) / zoom;
@@ -159,11 +138,18 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
         moved = true;
       }
       if (!moved) return;
-      onUpdate({
-        ...item,
-        x: Math.max(8, Math.round(initialX + dx)),
-        y: Math.max(8, Math.round(initialY + dy)),
-      });
+      if (!historyStarted) {
+        historyStarted = true;
+        onBeginInteraction?.('move');
+      }
+      onUpdate(
+        {
+          ...item,
+          x: Math.max(8, Math.round(initialX + dx)),
+          y: Math.max(8, Math.round(initialY + dy)),
+        },
+        { recordHistory: false }
+      );
     };
 
     const handleUp = (upEvent: PointerEvent) => {
@@ -172,12 +158,16 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
       if (moved) {
         const dx = (upEvent.clientX - startX) / zoom;
         const dy = (upEvent.clientY - startY) / zoom;
-        onUpdate({
-          ...item,
-          x: Math.max(8, Math.round(initialX + dx)),
-          y: Math.max(8, Math.round(initialY + dy)),
-          updatedAt: Date.now(),
-        });
+        onUpdate(
+          {
+            ...item,
+            x: Math.max(8, Math.round(initialX + dx)),
+            y: Math.max(8, Math.round(initialY + dy)),
+            updatedAt: Date.now(),
+          },
+          { recordHistory: false }
+        );
+        onEndInteraction?.();
       }
     };
 
@@ -189,6 +179,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
     e.stopPropagation();
     e.preventDefault();
     onBringToFront(item.id);
+    onBeginInteraction?.('resize');
 
     const startX = e.clientX;
     const startY = e.clientY;
@@ -198,11 +189,14 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
     const handleMove = (moveEvent: PointerEvent) => {
       const dw = (moveEvent.clientX - startX) / zoom;
       const dh = (moveEvent.clientY - startY) / zoom;
-      onUpdate({
-        ...item,
-        width: Math.max(200, Math.round(initialW + dw)),
-        height: Math.max(120, Math.round(initialH + dh)),
-      });
+      onUpdate(
+        {
+          ...item,
+          width: Math.max(200, Math.round(initialW + dw)),
+          height: Math.max(120, Math.round(initialH + dh)),
+        },
+        { recordHistory: false }
+      );
     };
 
     const handleUp = (upEvent: PointerEvent) => {
@@ -210,12 +204,16 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
       window.removeEventListener('pointerup', handleUp);
       const dw = (upEvent.clientX - startX) / zoom;
       const dh = (upEvent.clientY - startY) / zoom;
-      onUpdate({
-        ...item,
-        width: Math.max(200, Math.round(initialW + dw)),
-        height: Math.max(120, Math.round(initialH + dh)),
-        updatedAt: Date.now(),
-      });
+      onUpdate(
+        {
+          ...item,
+          width: Math.max(200, Math.round(initialW + dw)),
+          height: Math.max(120, Math.round(initialH + dh)),
+          updatedAt: Date.now(),
+        },
+        { recordHistory: false }
+      );
+      onEndInteraction?.();
     };
 
     window.addEventListener('pointermove', handleMove);
@@ -230,6 +228,7 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
       ref={cardRef}
       data-canvas-item="true"
       onPointerDown={(e) => {
+        touchHandlers.onPointerDown(e);
         // On touchscreens, only initiate card drag from the top handle bar so card text scrolling stays natural
         if (e.pointerType === 'touch') {
           onBringToFront(item.id);
@@ -238,6 +237,9 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
         }
         handleStartDrag(e);
       }}
+      onPointerMove={touchHandlers.onPointerMove}
+      onPointerUp={touchHandlers.onPointerUp}
+      onPointerCancel={touchHandlers.onPointerCancel}
       onDoubleClick={(e) => {
         e.stopPropagation();
         setIsEditing(true);
@@ -269,9 +271,31 @@ export const CanvasItemCard: React.FC<CanvasItemCardProps> = ({
           <span className="text-[11px] font-medium text-[#5C5A54] dark:text-[#B0ACA2] truncate">
             {s.cardTypes[item.type]}
           </span>
+          {item.isPinned && (
+            <Pin className="w-3 h-3 text-[#2F5E4E] dark:text-[#78C4A8] fill-current shrink-0" />
+          )}
         </div>
 
         <div className="flex items-center gap-1 opacity-100 md:opacity-85 md:group-hover:opacity-100 transition-opacity relative">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onUpdate(
+                { ...item, isPinned: !item.isPinned, updatedAt: Date.now() },
+                { recordHistory: true, label: 'toggle_pin' }
+              );
+            }}
+            title={item.isPinned ? s.unpin : s.pin}
+            aria-label={item.isPinned ? s.unpin : s.pin}
+            className={`p-1 rounded hover:bg-[#1E1F1C]/8 dark:hover:bg-white/12 cursor-pointer ${
+              item.isPinned
+                ? 'text-[#2F5E4E] dark:text-[#78C4A8]'
+                : 'text-[#5C5A54] dark:text-[#B0ACA2] hover:text-[#1E1F1C] dark:hover:text-white'
+            }`}
+          >
+            <Pin className={`w-3.5 h-3.5 ${item.isPinned ? 'fill-current' : ''}`} />
+          </button>
           {supportsTone && !isEditing && (
             <>
               <button

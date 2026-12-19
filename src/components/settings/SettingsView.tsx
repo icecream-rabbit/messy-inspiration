@@ -326,17 +326,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-[#F6F5F0] dark:bg-[#161715]">
-      <header className="px-3.5 sm:px-6 py-2.5 sm:py-4 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
-        <h2 className="text-base sm:text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+      <header className="px-3 sm:px-6 py-2 md:py-4 bg-[#FAF9F5] dark:bg-[#1C1D1B] border-b border-[#1E1F1C]/10 dark:border-white/10 shrink-0">
+        <h2 className="hidden md:block text-lg font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
           {t.settings.title}
         </h2>
-        <p className="text-[11px] sm:text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5 line-clamp-2 sm:line-clamp-none">
+        <p className="hidden md:block text-xs text-[#6E6C66] dark:text-[#9D9A93] mt-0.5">
           {workspaceMode === 'anti_ai' ? t.settings.subtitleAntiAi : t.settings.subtitle}
         </p>
 
         <nav
           aria-label={t.settings.navAria}
-          className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 mt-2 sm:mt-3 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden -mx-3.5 px-3.5 sm:mx-0 sm:px-0 pb-0.5 sm:pb-0"
+          className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 mt-0 md:mt-3 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden -mx-3 px-3 sm:mx-0 sm:px-0 pb-0.5 sm:pb-0"
         >
           {sectionTabs.map((tab) => {
             const Icon = tab.icon;
@@ -346,7 +346,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveSection(tab.id)}
-                className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 px-2.5 sm:px-3 py-1.5 min-h-[38px] sm:min-h-0 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#2F5E4E] text-white'
                     : 'bg-[#EFECE5] dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5] hover:text-[#1E1F1C] dark:hover:text-white'
@@ -360,13 +360,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </nav>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 py-3.5 sm:py-6">
-        <div className="max-w-3xl mx-auto space-y-4 sm:space-y-6">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-6 pt-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:py-6">
+        <div className="max-w-3xl mx-auto space-y-3.5 sm:space-y-6">
           {/* Appearance & Language */}
           {activeSection === 'appearance' && (
             <>
               {/* Language Selector */}
-              <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
+              <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-3.5 sm:p-6 space-y-3 sm:space-y-4">
                 <div className="flex items-start gap-2.5">
                   <Globe className="w-4 h-4 text-[#2F5E4E] dark:text-[#78C4A8] mt-0.5 shrink-0" />
                   <div>
@@ -416,7 +416,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="button"
                         onClick={() => setLanguage(opt.lang)}
                         aria-pressed={selected}
-                        className={`text-left rounded-xl p-4 border transition-colors cursor-pointer ${
+                        className={`text-left rounded-xl p-3 sm:p-4 border transition-colors cursor-pointer ${
                           selected
                             ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E] ring-1 ring-[#2F5E4E]'
                             : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/12 hover:border-[#1E1F1C]/25'
@@ -439,7 +439,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </section>
 
               {/* Appearance Selector */}
-              <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
+              <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-3.5 sm:p-6 space-y-3 sm:space-y-4">
                 <div>
                   <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
                     {t.settings.appearance.title}
@@ -479,7 +479,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         key={opt.mode}
                         type="button"
                         onClick={() => onChangeAppearance(opt.mode)}
-                        className={`text-left rounded-xl p-4 border transition-colors cursor-pointer ${
+                        className={`text-left rounded-xl p-3 sm:p-4 border transition-colors cursor-pointer ${
                           selected
                             ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E] ring-1 ring-[#2F5E4E]'
                             : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/12 hover:border-[#1E1F1C]/25'
@@ -508,7 +508,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {/* Workspace Experience (AI Mode vs Anti-AI Mode) */}
           {activeSection === 'experience' && (
-            <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-5">
+            <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-3.5 sm:p-6 space-y-3.5 sm:space-y-5">
               <div>
                 <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
                   {t.settings.experience.title}
@@ -616,9 +616,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {/* AI Connections (AI Mode Only) */}
           {activeSection === 'connections' && workspaceMode === 'ai' && (
-            <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-5 sm:p-6 space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
+            <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-3.5 sm:p-6 space-y-4 sm:space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
+                <div className="min-w-0">
                   <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
                     {t.settings.connections.title}
                   </h3>
@@ -629,7 +629,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAddForm((prev) => !prev)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] text-white hover:bg-[#264D40] cursor-pointer shrink-0"
+                  className="flex items-center gap-1.5 self-start px-3 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] text-white hover:bg-[#264D40] cursor-pointer shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{t.settings.connections.addBtn}</span>

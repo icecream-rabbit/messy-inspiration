@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Archive,
   BookOpen,
@@ -79,6 +79,57 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 }) => {
   const { language, t } = useI18n();
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+  const [viewportStyle, setViewportStyle] = useState<React.CSSProperties>({});
+
+  // Keep mobile drawer fitted inside the currently visible viewport when
+  // Samsung Internet / Chrome toolbars expand, collapse, or keyboard opens.
+  useEffect(() => {
+    if (!mobileOpen) {
+      setViewportStyle({});
+      return;
+    }
+    const updateViewport = () => {
+      if (window.innerWidth >= 768) {
+        setViewportStyle({});
+        return;
+      }
+      const vv = window.visualViewport;
+      if (!vv) {
+        setViewportStyle({});
+        return;
+      }
+      setViewportStyle({
+        height: `${Math.round(vv.height)}px`,
+        top: `${Math.round(vv.offsetTop)}px`,
+      });
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    updateViewport();
+    const vv = window.visualViewport;
+    if (vv) {
+      vv.addEventListener('resize', updateViewport);
+      vv.addEventListener('scroll', updateViewport);
+    }
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
+    window.addEventListener('keydown', onKeyDown);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      if (vv) {
+        vv.removeEventListener('resize', updateViewport);
+        vv.removeEventListener('scroll', updateViewport);
+      }
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [mobileOpen, onCloseMobile]);
 
   const navItems: Array<{
     id: NavigationView;
@@ -123,7 +174,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     <>
       {mobileOpen && (
         <div
-          className="md:hidden fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]"
+          style={viewportStyle}
+          className="md:hidden fixed inset-x-0 top-0 h-[100dvh] z-40 bg-black/40 backdrop-blur-[1px]"
           onClick={onCloseMobile}
           aria-hidden="true"
         />
@@ -131,20 +183,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       <aside
         aria-label={t.nav.mainNavAria}
+        style={mobileOpen ? viewportStyle : undefined}
         className={`${
           mobileOpen
-            ? 'fixed inset-y-0 left-0 z-50 w-[85vw] max-w-[300px] flex shadow-xl'
-            : 'hidden md:flex'
+            ? 'fixed left-0 top-0 h-[100dvh] z-50 w-[85vw] max-w-[300px] flex overflow-hidden shadow-xl'
+            : 'hidden md:flex md:relative'
         } ${
           isCompactDesktop ? 'md:w-[68px]' : 'md:w-[264px]'
-        } md:static md:z-auto md:shadow-none relative flex-col shrink-0 bg-[#EFECE5] dark:bg-[#191A18] border-r border-[#1E1F1C]/10 dark:border-white/10 transition-all duration-200 select-none`}
+        } md:static md:inset-auto md:z-auto md:h-full md:shadow-none md:overflow-visible flex-col shrink-0 bg-[#EFECE5] dark:bg-[#191A18] border-r border-[#1E1F1C]/10 dark:border-white/10 transition-[width] duration-200 select-none`}
       >
         {/* Top Brand Header + Collapse / Close Controls */}
         <div
-          className={`flex items-center gap-2 border-b border-[#1E1F1C]/8 dark:border-white/10 ${
+          className={`shrink-0 flex items-center gap-2 border-b border-[#1E1F1C]/8 dark:border-white/10 ${
             isCompactDesktop
               ? 'justify-center px-3 pt-3.5 pb-3'
-              : 'justify-between px-4 pt-4 pb-3'
+              : 'justify-between px-3.5 md:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] md:pt-4 pb-2.5 md:pb-3'
           }`}
         >
           {!isCompactDesktop ? (
@@ -171,7 +224,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               onClick={onCloseMobile}
               title={t.nav.closeNavDrawer}
               aria-label={t.nav.closeNavDrawer}
-              className="md:hidden p-1.5 rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+              className="md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-md text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/6 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -191,7 +244,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </div>
 
         {isCompactDesktop && (
-          <div className="hidden md:flex justify-center py-2 border-b border-[#1E1F1C]/8 dark:border-white/10">
+          <div className="shrink-0 hidden md:flex justify-center py-2 border-b border-[#1E1F1C]/8 dark:border-white/10">
             <button
               type="button"
               onClick={onToggleCollapse}
@@ -204,8 +257,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
         )}
 
+        {/* Unified scrollable body on mobile (< md); fixed structure with scrollable recents on md+ */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain md:overflow-visible">
         {/* Primary Action: Add Inspiration */}
-        <div className="px-3 pt-3 pb-2 relative">
+        <div className="shrink-0 px-3 pt-2.5 pb-1.5 md:pt-3 md:pb-2 relative">
           <button
             type="button"
             onClick={() => {
@@ -274,7 +329,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
         {/* Search Input */}
         {!isCompactDesktop ? (
-          <div className="px-3 pb-2 relative">
+          <div className="shrink-0 px-3 pb-1.5 md:pb-2 relative">
             <div className="relative flex items-center">
               <Search className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] absolute left-2.5 pointer-events-none" />
               <input
@@ -306,7 +361,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             </div>
 
             {searchQuery.trim().length > 0 && (
-              <div className="mt-1.5 max-h-56 overflow-y-auto rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 shadow-md divide-y divide-[#1E1F1C]/6 dark:divide-white/8">
+              <div className="mt-1.5 max-h-56 overflow-y-auto overscroll-contain rounded-lg bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 shadow-md divide-y divide-[#1E1F1C]/6 dark:divide-white/8">
                 {searchResults.length === 0 ? (
                   <div className="px-3 py-3 text-xs text-[#6E6C66] dark:text-[#9D9A93]">
                     {t.nav.noSearchMatches(searchQuery)}
@@ -342,7 +397,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             )}
           </div>
         ) : (
-          <div className="px-3 pb-2 flex justify-center">
+          <div className="shrink-0 px-3 pb-2 flex justify-center">
             <button
               type="button"
               onClick={onToggleCollapse}
@@ -356,7 +411,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         )}
 
         {/* Primary Navigation */}
-        <nav aria-label={t.nav.viewSwitchAria} className="px-2.5 py-2 space-y-0.5">
+        <nav aria-label={t.nav.viewSwitchAria} className="shrink-0 px-2.5 py-1 md:py-2 space-y-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeView === item.id;
@@ -399,14 +454,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           })}
         </nav>
 
-        {/* Recently Used Section */}
+        {/* Recently Used Section (natural flow on mobile to avoid nested scroll traps; independent scroll on md+) */}
         {!isCompactDesktop && (
-          <div className="mt-2 flex-1 min-h-0 flex flex-col border-t border-[#1E1F1C]/8 dark:border-white/10 pt-3 px-3 pb-3">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] px-1 mb-2">
+          <div className="mt-1.5 md:mt-2 shrink-0 md:shrink md:flex-1 md:min-h-0 flex flex-col border-t border-[#1E1F1C]/8 dark:border-white/10 pt-2.5 md:pt-3 px-3 pb-2.5 md:pb-3">
+            <div className="shrink-0 flex items-center gap-1.5 text-[11px] font-medium text-[#6E6C66] dark:text-[#9D9A93] px-1 mb-1.5 md:mb-2">
               <Clock className="w-3.5 h-3.5" />
               <span>{t.nav.recentlyUsed}</span>
             </div>
-            <div className="flex-1 overflow-y-auto space-y-1 pr-0.5">
+            <div className="md:flex-1 md:min-h-0 md:overflow-y-auto md:overscroll-contain space-y-1 pr-0.5">
               {recentItems.length === 0 ? (
                 <p className="text-xs text-[#8A8780] dark:text-[#78756E] px-1 py-2">
                   {t.nav.noRecentItems}
@@ -440,7 +495,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         )}
 
         {/* Quiet Sync Status, Notices Link & Optional PWA Install Footer */}
-        <div className="mt-auto px-2.5 py-2.5 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-1.5">
+        <div className="mt-auto shrink-0 px-2.5 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:py-2.5 border-t border-[#1E1F1C]/8 dark:border-white/10 space-y-1 md:space-y-1.5">
           <SyncStatusBadge
             state={syncState}
             pendingCount={syncPendingCount}
@@ -460,13 +515,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             title={t.nav.noticesBtn}
             aria-label={t.nav.noticesBtn}
             className={`w-full flex items-center gap-2 rounded-lg text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#1E1F1C]/5 dark:hover:bg-white/6 transition-colors cursor-pointer ${
-              isCompactDesktop ? 'justify-center px-0 py-1.5' : 'px-2.5 py-1.5'
+              isCompactDesktop ? 'justify-center px-0 py-1.5' : 'px-2.5 py-2 md:py-1.5 min-h-[40px] md:min-h-0'
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#2F5E4E] dark:text-[#78C4A8]" />
             {!isCompactDesktop && <span className="truncate">{t.nav.noticesBtn}</span>}
           </button>
           <PWAInstallButton compact={isCompactDesktop} />
+        </div>
         </div>
       </aside>
     </>

@@ -60,6 +60,7 @@ import {
 import { serializeCreativePreviewSnapshot } from '../../utils/textDiff';
 import { formatRelativeOrDate } from '../../utils/formatters';
 import { CreativeAiSummaryMode } from './CreativeAiSummaryMode';
+import { AutoWrapBodyField } from './AutoWrapBodyField';
 
 interface CreativePreviewViewProps {
   workspaceMode: WorkspaceMode;
@@ -151,7 +152,10 @@ const AutoWrapTitleField: React.FC<{
     const el = ref.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
+    const cs = window.getComputedStyle(el);
+    const borderY =
+      (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    el.style.height = `${Math.ceil(el.scrollHeight + borderY)}px`;
   }, []);
 
   useEffect(() => {
@@ -183,7 +187,7 @@ const AutoWrapTitleField: React.FC<{
       }}
       placeholder={placeholder}
       aria-label={ariaLabel}
-      className={`resize-none overflow-hidden break-words [writing-mode:horizontal-tb] ${className}`}
+      className={`resize-none overflow-hidden break-words wrap-anywhere [writing-mode:horizontal-tb] ${className}`}
     />
   );
 };
@@ -385,7 +389,7 @@ const CanvasMediaCard: React.FC<{
           />
         </button>
       ) : (
-        <div className="min-h-[76px] max-h-28 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-2.5 text-xs text-[#4F4D47] dark:text-[#C2BEB5] overflow-hidden break-words">
+        <div className="min-h-[76px] rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-2.5 text-xs leading-relaxed text-[#4F4D47] dark:text-[#C2BEB5] whitespace-pre-wrap break-words wrap-anywhere lg:max-h-28 lg:overflow-y-auto">
           {snippet || t.preview.noMediaTextPreview}
         </div>
       )}
@@ -395,7 +399,7 @@ const CanvasMediaCard: React.FC<{
           <button
             type="button"
             onClick={onJump}
-            className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] hover:text-[#2F5E4E] dark:hover:text-[#78C4A8] break-words text-left cursor-pointer min-w-0 flex-1 leading-snug"
+            className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] hover:text-[#2F5E4E] dark:hover:text-[#78C4A8] break-words wrap-anywhere text-left cursor-pointer min-w-0 flex-1 leading-snug"
           >
             {label}
           </button>
@@ -408,7 +412,7 @@ const CanvasMediaCard: React.FC<{
           </button>
         </div>
         {item.type === 'image' && snippet && (
-          <p className="text-[11px] leading-relaxed text-[#6E6C66] dark:text-[#9D9A93] break-words line-clamp-2">
+          <p className="text-[11px] leading-relaxed text-[#6E6C66] dark:text-[#9D9A93] whitespace-pre-wrap break-words wrap-anywhere lg:line-clamp-2">
             {snippet}
           </p>
         )}
@@ -1161,7 +1165,7 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                     onClick={() => handleApplyPersonalTemplate(tpl)}
                     className="flex-1 min-w-0 text-left cursor-pointer"
                   >
-                    <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                    <div className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] break-words wrap-anywhere lg:truncate">
                       {tpl.title}
                     </div>
                     <div className="text-[10.5px] text-[#2F5E4E] dark:text-[#78C4A8]">
@@ -1670,10 +1674,10 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                 ariaLabel={p.conceptTitleAria}
                 className="w-full min-w-0 block font-editorial text-lg sm:text-xl md:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-transparent border-b border-transparent hover:border-[#1E1F1C]/12 dark:hover:border-white/15 focus:border-[#2F5E4E] focus:outline-none pb-1.5"
               />
-              <textarea
-                rows={3}
+              <AutoWrapBodyField
+                minRows={3}
                 value={preview.conceptSummary}
-                onChange={(e) => {
+                onChange={(nextSummary) => {
                   const edited = Array.from(
                     new Set([
                       ...(preview.userEditedFields ?? []),
@@ -1681,13 +1685,13 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                     ])
                   );
                   commit({
-                    conceptSummary: e.target.value,
+                    conceptSummary: nextSummary,
                     userEditedFields: edited,
                   });
                 }}
                 placeholder={p.conceptSummaryPlaceholder}
-                aria-label={p.conceptSummaryAria}
-                className="w-full min-w-0 mt-3 text-[14.5px] leading-relaxed text-[#2D2E2A] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/12 rounded-lg p-3 focus:outline-none focus:border-[#2F5E4E]"
+                ariaLabel={p.conceptSummaryAria}
+                className="block w-full min-w-0 mt-3 text-[14.5px] leading-relaxed text-[#2D2E2A] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/12 rounded-lg p-3 focus:outline-none focus:border-[#2F5E4E]"
               />
             </section>
 
@@ -1760,14 +1764,14 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                       placeholder={p.fragmentNamePlaceholder}
                       className="w-full min-w-0 block text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-transparent border-b border-transparent focus:border-[#2F5E4E] focus:outline-none pb-0.5"
                     />
-                    <textarea
-                      rows={3}
+                    <AutoWrapBodyField
+                      minRows={3}
                       value={frag.summary}
-                      onChange={(e) =>
-                        updateFragment(frag.id, { summary: e.target.value })
+                      onChange={(nextSummary) =>
+                        updateFragment(frag.id, { summary: nextSummary })
                       }
                       placeholder={p.fragmentSummaryPlaceholder}
-                      className="w-full min-w-0 text-xs leading-relaxed text-[#46443F] dark:text-[#D1CEC6] bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 rounded p-2 focus:outline-none focus:border-[#2F5E4E]"
+                      className="block w-full min-w-0 text-xs leading-relaxed text-[#46443F] dark:text-[#D1CEC6] bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 rounded p-2 focus:outline-none focus:border-[#2F5E4E]"
                     />
                     <RelationControlRow
                       relationKind={frag.relationKind}
@@ -1820,14 +1824,14 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                   {preview.establishedItems.map((item) => (
                     <div key={item.id} className="space-y-1 min-w-0">
                       <div className="flex items-start gap-2 min-w-0">
-                        <textarea
-                          rows={2}
+                        <AutoWrapBodyField
+                          minRows={2}
                           value={item.text}
-                          onChange={(e) =>
+                          onChange={(nextText) =>
                             updateListItem(
                               'establishedItems',
                               item.id,
-                              e.target.value
+                              nextText
                             )
                           }
                           placeholder={p.establishedPlaceholder}
@@ -1878,14 +1882,14 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                   {preview.undecidedItems.map((item) => (
                     <div key={item.id} className="space-y-1 min-w-0">
                       <div className="flex items-start gap-2 min-w-0">
-                        <textarea
-                          rows={2}
+                        <AutoWrapBodyField
+                          minRows={2}
                           value={item.text}
-                          onChange={(e) =>
+                          onChange={(nextText) =>
                             updateListItem(
                               'undecidedItems',
                               item.id,
-                              e.target.value
+                              nextText
                             )
                           }
                           placeholder={p.undecidedPlaceholder}
@@ -1937,12 +1941,11 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                       key={sec.id}
                       className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 p-3.5 space-y-2"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <input
-                          type="text"
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <AutoWrapTitleField
                           value={sec.title}
-                          onChange={(e) =>
-                            updateCustomSection(sec.id, { title: e.target.value })
+                          onChange={(nextTitle) =>
+                            updateCustomSection(sec.id, { title: nextTitle })
                           }
                           placeholder={p.customSectionHeadingPlaceholder}
                           className="flex-1 min-w-0 text-sm font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-transparent border-b border-transparent focus:border-[#2F5E4E] focus:outline-none pb-0.5"
@@ -1956,14 +1959,14 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <textarea
-                        rows={3}
+                      <AutoWrapBodyField
+                        minRows={3}
                         value={sec.content}
-                        onChange={(e) =>
-                          updateCustomSection(sec.id, { content: e.target.value })
+                        onChange={(nextContent) =>
+                          updateCustomSection(sec.id, { content: nextContent })
                         }
                         placeholder={p.customSectionContentPlaceholder}
-                        className="w-full min-w-0 text-xs leading-relaxed text-[#2D2E2A] dark:text-[#D1CEC6] bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 rounded-md p-2.5 focus:outline-none focus:border-[#2F5E4E]"
+                        className="block w-full min-w-0 text-xs leading-relaxed text-[#2D2E2A] dark:text-[#D1CEC6] bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 rounded-md p-2.5 focus:outline-none focus:border-[#2F5E4E]"
                       />
                     </div>
                   ))}
@@ -2089,10 +2092,10 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onJumpToCanvasItem(ci.id)}
-                            className="flex items-center gap-2 text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] hover:text-[#2F5E4E] dark:hover:text-[#78C4A8] min-w-0 flex-1 text-left cursor-pointer"
+                            className="flex items-start lg:items-center gap-2 text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] hover:text-[#2F5E4E] dark:hover:text-[#78C4A8] min-w-0 flex-1 text-left cursor-pointer"
                           >
-                            <FileText className="w-3.5 h-3.5 shrink-0 text-[#4C6473] dark:text-[#7DA4B8]" />
-                            <span className="truncate">
+                            <FileText className="w-3.5 h-3.5 mt-0.5 lg:mt-0 shrink-0 text-[#4C6473] dark:text-[#7DA4B8]" />
+                            <span className="break-words wrap-anywhere leading-snug lg:truncate">
                               {ci.title || ci.fileName || t.app.unnamedItem}
                             </span>
                           </button>
@@ -2150,11 +2153,11 @@ export const CreativePreviewView: React.FC<CreativePreviewViewProps> = ({
                 {preview.openQuestions.map((item) => (
                   <div key={item.id} className="space-y-1 min-w-0">
                     <div className="flex items-start gap-2 min-w-0">
-                      <textarea
-                        rows={2}
+                      <AutoWrapBodyField
+                        minRows={2}
                         value={item.text}
-                        onChange={(e) =>
-                          updateListItem('openQuestions', item.id, e.target.value)
+                        onChange={(nextText) =>
+                          updateListItem('openQuestions', item.id, nextText)
                         }
                         placeholder={
                           workspaceMode === 'anti_ai'

@@ -46,6 +46,7 @@ import {
   getSummarySectionMeta,
 } from '../../services/aiSummaryService';
 import { formatFullDateTime, formatRelativeOrDate } from '../../utils/formatters';
+import { AutoWrapBodyField } from './AutoWrapBodyField';
 
 interface CreativeAiSummaryModeProps {
   canvasItems: CanvasItem[];
@@ -102,7 +103,10 @@ const AutoWrapSummaryTitleInput: React.FC<{
     const el = ref.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
+    const cs = window.getComputedStyle(el);
+    const borderY =
+      (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    el.style.height = `${Math.ceil(el.scrollHeight + borderY)}px`;
   }, []);
 
   useEffect(() => {
@@ -133,7 +137,7 @@ const AutoWrapSummaryTitleInput: React.FC<{
         }
       }}
       aria-label={ariaLabel}
-      className="w-full min-w-0 block resize-none overflow-hidden break-words [writing-mode:horizontal-tb] leading-snug font-editorial text-lg sm:text-xl md:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#2F5E4E] rounded-md px-3 py-1.5 focus:outline-none"
+      className="w-full min-w-0 block resize-none overflow-hidden break-words wrap-anywhere [writing-mode:horizontal-tb] leading-snug font-editorial text-lg sm:text-xl md:text-2xl font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] bg-[#FAF9F5] dark:bg-[#171816] border border-[#2F5E4E] rounded-md px-3 py-1.5 focus:outline-none"
     />
   );
 };
@@ -515,7 +519,7 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                     <ChevronRight className="w-3.5 h-3.5 text-[#6E6C66] shrink-0" />
                   )}
                   <Icon className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
-                  <span className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] truncate">
+                  <span className="text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] break-words lg:truncate">
                     {m2.sourceGroups[group.kind]}
                   </span>
                 </div>
@@ -1113,16 +1117,16 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
                                   </div>
 
                                   {isEditingSummary ? (
-                                    <textarea
-                                      rows={2}
+                                    <AutoWrapBodyField
+                                      minRows={2}
                                       value={stmt.text}
-                                      onChange={(e) =>
+                                      onChange={(nextText) =>
                                         updateDraftStatement(meta.key, stmt.id, {
-                                          text: e.target.value,
+                                          text: nextText,
                                         })
                                       }
                                       placeholder={m2.statementPlaceholder}
-                                      className="w-full min-w-0 text-[13px] leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 rounded p-2 focus:outline-none focus:border-[#2F5E4E]"
+                                      className="block w-full min-w-0 text-[13px] leading-relaxed text-[#1E1F1C] dark:text-[#ECEAE4] bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 rounded p-2 focus:outline-none focus:border-[#2F5E4E]"
                                     />
                                   ) : (
                                     <p className="text-[13.5px] leading-relaxed text-[#2D2E2A] dark:text-[#ECEAE4] whitespace-pre-wrap wrap-anywhere">

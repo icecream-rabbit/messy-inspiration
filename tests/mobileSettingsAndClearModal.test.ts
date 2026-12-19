@@ -30,6 +30,50 @@ const dataSectionSrc = fs.readFileSync(
   path.join(root, 'src/components/settings/DataManagementSection.tsx'),
   'utf8'
 );
+const leftSidebarSrc = fs.readFileSync(
+  path.join(root, 'src/components/layout/LeftSidebar.tsx'),
+  'utf8'
+);
+const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+
+test('App root shell uses 100dvh instead of h-screen so mobile browser toolbars do not clip Settings', () => {
+  assert.match(appSrc, /className="h-\[100dvh\] w-screen flex overflow-hidden/);
+  assert.doesNotMatch(appSrc, /className="h-screen w-screen flex overflow-hidden/);
+  assert.doesNotMatch(appSrc, /className="h-screen w-screen flex items-center justify-center/);
+});
+
+test('LeftSidebar mobile drawer syncs with visualViewport, locks body scroll, and handles Escape', () => {
+  assert.match(leftSidebarSrc, /window\.visualViewport/);
+  assert.match(leftSidebarSrc, /if \(window\.innerWidth >= 768\)/);
+  assert.match(leftSidebarSrc, /document\.body\.style\.overflow = 'hidden'/);
+  assert.match(leftSidebarSrc, /e\.key === 'Escape'/);
+  assert.match(leftSidebarSrc, /h-\[100dvh\] z-50 w-\[85vw\] max-w-\[300px\] flex overflow-hidden/);
+  assert.doesNotMatch(leftSidebarSrc, /fixed inset-y-0 left-0 z-50 w-\[85vw\] max-w-\[300px\] flex shadow-xl/);
+});
+
+test('LeftSidebar uses unified mobile vertical scroll with safe-area insets and preserves desktop independent recents scroll', () => {
+  assert.match(
+    leftSidebarSrc,
+    /pt-\[max\(0\.625rem,env\(safe-area-inset-top\)\)\]/
+  );
+  assert.match(
+    leftSidebarSrc,
+    /pb-\[max\(0\.75rem,env\(safe-area-inset-bottom\)\)\]/
+  );
+  assert.match(
+    leftSidebarSrc,
+    /flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain md:overflow-visible/
+  );
+  assert.match(
+    leftSidebarSrc,
+    /shrink-0 md:shrink md:flex-1 md:min-h-0 flex flex-col/
+  );
+  assert.match(
+    leftSidebarSrc,
+    /md:flex-1 md:min-h-0 md:overflow-y-auto md:overscroll-contain/
+  );
+  assert.match(leftSidebarSrc, /mt-auto shrink-0/);
+});
 
 test('ClearDataModal syncs overlay height/top with visualViewport and uses 100dvh', () => {
   assert.match(clearModalSrc, /window\.visualViewport/);
@@ -74,11 +118,16 @@ test('ClearDataModal resets body scroll on step change and scrolls phrase input 
   assert.match(clearModalSrc, /scrollIntoView\(\{ block: 'center', behavior: 'smooth' \}\)/);
 });
 
-test('SettingsView uses compact single-row horizontally scrollable tabs on mobile and preserves desktop wrap', () => {
+test('SettingsView hides duplicate mobile heading, uses single-row tabs, overscroll-contain, and safe-area bottom padding', () => {
+  assert.match(settingsViewSrc, /<h2 className="hidden md:block/);
+  assert.match(settingsViewSrc, /<p className="hidden md:block/);
   assert.match(settingsViewSrc, /flex flex-nowrap sm:flex-wrap/);
   assert.match(settingsViewSrc, /overflow-x-auto sm:overflow-visible/);
   assert.match(settingsViewSrc, /whitespace-nowrap shrink-0/);
-  assert.match(settingsViewSrc, /line-clamp-2 sm:line-clamp-none/);
+  assert.match(
+    settingsViewSrc,
+    /flex-1 min-h-0 overflow-y-auto overscroll-contain px-3\.5 sm:px-6 pt-3\.5 pb-\[max\(1\.25rem,env\(safe-area-inset-bottom\)\)\] sm:py-6/
+  );
 });
 
 test('DataManagementSection provides mobile-only jump links and safely separated Clear Data card', () => {

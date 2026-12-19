@@ -2693,7 +2693,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   if (isLoading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#F6F5F0] dark:bg-[#161715] text-[#4F4D47] dark:text-[#C2BEB5] text-sm px-4 text-center">
+      <div className="h-[100dvh] w-screen flex items-center justify-center bg-[#F6F5F0] dark:bg-[#161715] text-[#4F4D47] dark:text-[#C2BEB5] text-sm px-4 text-center">
         {t.app.loadingWorkspace}
       </div>
     );
@@ -2722,7 +2722,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     : t.nav.viewLabels.settings;
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-[#F6F5F0] dark:bg-[#161715] text-[#1E1F1C] dark:text-[#ECEAE4]">
+    <div className="h-[100dvh] w-screen flex overflow-hidden bg-[#F6F5F0] dark:bg-[#161715] text-[#1E1F1C] dark:text-[#ECEAE4]">
       <input
         ref={quickImageInputRef}
         type="file"

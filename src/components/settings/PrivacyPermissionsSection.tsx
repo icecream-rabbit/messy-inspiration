@@ -535,18 +535,18 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
 
   return (
     <section className="rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 p-4 sm:p-6 space-y-5 min-w-0">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div className="w-full sm:w-auto sm:flex-1 min-w-0">
+          <h3 className="text-base font-semibold leading-snug text-[#1E1F1C] dark:text-[#ECEAE4] break-words">
             {p.title}
           </h3>
-          <p className="text-xs text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed mt-1">
+          <p className="text-xs text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed mt-1 break-words">
             {p.desc}
           </p>
         </div>
 
-        <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/15 text-xs max-w-full min-w-0">
-          <span className="text-[#6E6C66] dark:text-[#9D9A93] shrink-0">
+        <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/15 text-xs w-full sm:w-auto sm:shrink-0 sm:max-w-[300px] min-w-0">
+          <span className="text-[#6E6C66] dark:text-[#9D9A93] shrink-0 whitespace-nowrap">
             {bc.permissions.targetBuddyLabel}
           </span>
           <select
@@ -556,7 +556,7 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
               setPendingBulkAction(null);
             }}
             aria-label={bc.permissions.targetBuddyLabel}
-            className="bg-transparent text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none max-w-[180px] min-w-0 cursor-pointer"
+            className="bg-transparent text-xs font-medium text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none flex-1 sm:flex-initial sm:max-w-[190px] min-w-0 cursor-pointer"
           >
             <option value="__all__">{bc.permissions.allBuddiesOption}</option>
             <option value={DEFAULT_BUDDY_ID}>{bc.permissions.defaultBuddyOption}</option>
@@ -839,8 +839,8 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
                         : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/12'
                     }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5">
+                      <div className="flex items-start gap-2.5 min-w-0 sm:flex-1 w-full sm:w-auto">
                         <input
                           type="checkbox"
                           checked={isChecked}
@@ -880,7 +880,7 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 max-w-full shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto max-w-full sm:shrink-0 pl-6 sm:pl-0">
                         <select
                           value={record.contentStatus ?? 'current'}
                           onChange={(e) =>
@@ -1107,13 +1107,13 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
                 return (
                   <div
                     key={item.id}
-                    className={`rounded-lg border p-3 flex flex-wrap items-center justify-between gap-2.5 ${
+                    className={`rounded-lg border p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 ${
                       checked
                         ? 'bg-[#EBF2EF]/55 dark:bg-[#22352E]/45 border-[#2F5E4E]/45'
                         : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/12'
                     }`}
                   >
-                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <div className="flex items-start gap-2.5 min-w-0 sm:flex-1 w-full sm:w-auto">
                       <input
                         type="checkbox"
                         checked={checked}
@@ -1139,7 +1139,7 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
                     </div>
 
                     {onUpdateCanvasItem && (
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto sm:shrink-0 pl-6 sm:pl-0">
                         <select
                           value={item.contentStatus ?? 'current'}
                           onChange={(e) =>
@@ -1276,13 +1276,13 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
                 return (
                   <div
                     key={cv.id}
-                    className={`rounded-lg border p-3 flex flex-wrap items-center justify-between gap-2.5 ${
+                    className={`rounded-lg border p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 ${
                       checked
                         ? 'bg-[#EBF2EF]/55 dark:bg-[#22352E]/45 border-[#2F5E4E]/45'
                         : 'bg-[#FAF9F5] dark:bg-[#171816] border-[#1E1F1C]/10 dark:border-white/12'
                     }`}
                   >
-                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <div className="flex items-start gap-2.5 min-w-0 sm:flex-1 w-full sm:w-auto">
                       <input
                         type="checkbox"
                         checked={checked}
@@ -1308,7 +1308,7 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
                     </div>
 
                     {onUpdateCreativeCanvas && (
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto sm:shrink-0 pl-6 sm:pl-0">
                         <select
                           value={cv.contentStatus ?? 'current'}
                           onChange={(e) =>
@@ -1426,8 +1426,8 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
                     key={ann.id}
                     className="rounded-lg border border-[#1E1F1C]/10 dark:border-white/12 bg-[#FAF9F5] dark:bg-[#171816] p-3.5 space-y-2"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0 flex-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+                      <div className="min-w-0 sm:flex-1 w-full sm:w-auto">
                         <div className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] wrap-anywhere">
                           {containerTitle}
                         </div>
@@ -1447,7 +1447,7 @@ export const PrivacyPermissionsSection: React.FC<PrivacyPermissionsSectionProps>
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto sm:shrink-0">
                         {onSaveAnnotation && (
                           <>
                             <select

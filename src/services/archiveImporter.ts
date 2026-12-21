@@ -11,6 +11,12 @@ import {
   extractContainerProjectContext,
   extractSourceProjectFromRawJson,
 } from './archiveProjectResolver';
+import {
+  parseFlexibleTimestamp,
+  parseStructuredPlainTextTurns,
+  parseTurnArray,
+  unescapeLiteralNewlines,
+} from '../utils/conversationFormatter';
 
 export function getExternalPlatformLabels(
   language: AppLanguage = 'zh-TW'
@@ -49,14 +55,7 @@ function normalizeRole(rawRole: unknown): 'user' | 'assistant' | 'system' {
 }
 
 function toTimestampMs(val: unknown, fallback: number): number {
-  if (typeof val === 'number' && Number.isFinite(val)) {
-    return val < 10_000_000_000 ? Math.round(val * 1000) : Math.round(val);
-  }
-  if (typeof val === 'string') {
-    const parsed = Date.parse(val);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return fallback;
+  return parseFlexibleTimestamp(val, fallback);
 }
 
 function extractTextFromContent(content: unknown): string {
@@ -217,10 +216,19 @@ function parseGenericJsonConversation(
     if (!entry || typeof entry !== 'object') return;
     const item = entry as Record<string, unknown>;
     const role = normalizeRole(item.role ?? item.sender ?? item.author);
-    const text = extractTextFromContent(
-      item.text ?? item.content ?? item.parts ?? item.message
+    const text = unescapeLiteralNewlines(
+      extractTextFromContent(
+        item.say ?? item.text ?? item.content ?? item.parts ?? item.message ?? item.body
+      )
     );
     if (!text.trim()) return;
+
+    const modelName =
+      typeof item.model === 'string' && item.model.trim()
+        ? item.model.trim()
+        : typeof item.modelName === 'string' && item.modelName.trim()
+          ? item.modelName.trim()
+          : undefined;
 
     messages.push({
       id: typeof item.id === 'string' ? item.id : makeMessageId(idx),
@@ -231,9 +239,10 @@ function parseGenericJsonConversation(
           : role === 'user'
             ? getTranslations(language).archive.detail.speakerUser
             : platformLabels[platform],
+      modelName,
       content: text,
       timestamp: toTimestampMs(
-        item.created_at ?? item.timestamp ?? item.createdAt,
+        item.time ?? item.created_at ?? item.timestamp ?? item.createdAt,
         baseTime + idx * 1000
       ),
     });
@@ -299,48 +308,20 @@ export function parsePlainTextTranscript(
   language: AppLanguage = 'zh-TW'
 ): ArchiveRecord {
   const platformLabels = getExternalPlatformLabels(language);
-  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
-  const speakerRegex =
-    /^(User|Human|You|Me|使用者|用户|你|ユーザー|あなた|사용자|나|Assistant|AI|ChatGPT|Claude|Gemini|Perplexity|Model|模型|助手|アシスタント|어시스턴트)\s*[:：]\s*(.*)$/i;
-
-  const messages: ArchiveMessage[] = [];
-  let currentRole: 'user' | 'assistant' = 'user';
-  let currentSpeaker = getTranslations(language).archive.detail.speakerUser;
-  let buffer: string[] = [];
   const baseTime = Date.now();
+  const parsedTurns = parseStructuredPlainTextTurns(rawText, baseTime, {
+    userLabel: getTranslations(language).archive.detail.speakerUser,
+    assistantLabel: platformLabels[platform],
+  });
 
-  const flush = () => {
-    const content = buffer.join('\n').trim();
-    if (!content) return;
-    messages.push({
-      id: makeMessageId(messages.length),
-      role: currentRole,
-      speakerName: currentSpeaker,
-      content,
-      timestamp: baseTime + messages.length * 1000,
-    });
-    buffer = [];
-  };
-
-  for (const line of lines) {
-    const match = line.match(speakerRegex);
-    if (match) {
-      flush();
-      const rawSpeaker = match[1];
-      const lower = rawSpeaker.toLowerCase();
-      if (['user', 'human', 'you', 'me', '使用者', '用户', '你', 'ユーザー', 'あなた', '사용자', '나'].includes(lower)) {
-        currentRole = 'user';
-        currentSpeaker = rawSpeaker;
-      } else {
-        currentRole = 'assistant';
-        currentSpeaker = rawSpeaker;
-      }
-      if (match[2]) buffer.push(match[2]);
-    } else {
-      buffer.push(line);
-    }
-  }
-  flush();
+  const messages: ArchiveMessage[] = parsedTurns.map((turn, idx) => ({
+    id: turn.id ?? makeMessageId(idx),
+    role: turn.role,
+    speakerName: turn.speakerName,
+    modelName: turn.modelName,
+    content: turn.content,
+    timestamp: turn.timestamp ?? baseTime + idx * 1000,
+  }));
 
   if (messages.length === 0 && rawText.trim()) {
     messages.push({
@@ -427,6 +408,58 @@ export function parseExternalAiImportText(
             if (rec) records.push(rec);
           }
         });
+
+        // Handle top-level JSON array of message turns: [{ role: 'Prompt'|'Response', say, time, model }]
+        if (records.length === 0) {
+          const platformLabels = getExternalPlatformLabels(language);
+          const now = Date.now();
+          const turnList = parseTurnArray(parsed, now, {
+            userLabel: getTranslations(language).archive.detail.speakerUser,
+            assistantLabel: platformLabels[platform],
+          });
+          if (turnList && turnList.length > 0) {
+            const messages: ArchiveMessage[] = turnList.map((turn, idx) => ({
+              id: turn.id ?? makeMessageId(idx),
+              role: turn.role,
+              speakerName:
+                turn.speakerName ||
+                (turn.role === 'user'
+                  ? getTranslations(language).archive.detail.speakerUser
+                  : platformLabels[platform]),
+              modelName: turn.modelName,
+              content: turn.content,
+              timestamp: turn.timestamp ?? now + idx * 1000,
+            }));
+            const firstModel = turnList.find((tr) => tr.modelName)?.modelName;
+            const createdAt = messages[0]?.timestamp ?? now;
+            const updatedAt = messages[messages.length - 1]?.timestamp ?? now;
+            records.push({
+              id: makeRecordId(baseTitle),
+              schemaVersion: 2,
+              title: baseTitle,
+              createdAt,
+              updatedAt,
+              importedAt: now,
+              sourcePlatform: platform,
+              originalFormat: 'json',
+              origin: 'imported',
+              isStarred: false,
+              isArchived: false,
+              raw_json: { turns: parsed },
+              providerMeta: {
+                category: 'commercial_api',
+                providerName: platformLabels[platform],
+                modelLabel: firstModel || `${platformLabels[platform]} JSON`,
+              },
+              rawMessages: messages,
+              readPermissions: {},
+              buddyAccess: {
+                allowWholeConversation: false,
+                messagePermissions: {},
+              },
+            });
+          }
+        }
       } else if (parsed && typeof parsed === 'object') {
         const obj = parsed as Record<string, unknown>;
         const containerContext = extractContainerProjectContext(obj, platform);

@@ -10,6 +10,7 @@ import {
   Moon,
   Palette,
   Plus,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Sliders,
@@ -45,6 +46,7 @@ import {
 } from '../../types/models';
 import {
   createEmptyConnectionProfile,
+  fetchEndpointModels,
   getAiProviderCategoryLabels,
   normalizeAiFeatureRouting,
   testAiConnectionEndpoint,
@@ -197,6 +199,146 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Temporary masked API key edit inputs (never pre-populated with stored secret!)
   const [pendingKeyEdits, setPendingKeyEdits] = useState<Record<string, string>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [modelsByProfileId, setModelsByProfileId] = useState<Record<string, string[]>>({});
+  const [modelsLoadingByProfileId, setModelsLoadingByProfileId] = useState<Record<string, boolean>>({});
+  const [modelsErrorByProfileId, setModelsErrorByProfileId] = useState<Record<string, string | null>>({});
+  const [manualModelModeByProfileId, setManualModelModeByProfileId] = useState<Record<string, boolean>>({});
+  const [modelsFetchedOnce, setModelsFetchedOnce] = useState<Record<string, boolean>>({});
+
+  const modelUiCopy = useMemo(() => {
+    const map: Record<
+      AppLanguage,
+      {
+        selectPlaceholder: string;
+        loading: string;
+        refreshAria: string;
+        refreshTitle: string;
+        emptyNoModels: string;
+        currentSavedSuffix: string;
+        manualToggle: string;
+        dropdownToggle: string;
+        manualHint: string;
+        discoveredCount: (n: number) => string;
+        testFirstHint: string;
+      }
+    > = {
+      en: {
+        selectPlaceholder: 'Select a discovered model...',
+        loading: 'Loading models...',
+        refreshAria: 'Refresh models from endpoint',
+        refreshTitle: 'Refresh models',
+        emptyNoModels: 'Endpoint connected, but no models were returned.',
+        currentSavedSuffix: ' (saved)',
+        manualToggle: 'Enter manually',
+        dropdownToggle: 'Choose from list',
+        manualHint: 'Manual fallback (optional)',
+        discoveredCount: (n) => `${n} model${n === 1 ? '' : 's'} detected`,
+        testFirstHint: 'Test or refresh to load models from this endpoint.',
+      },
+      'zh-TW': {
+        selectPlaceholder: '請選擇偵測到的模型...',
+        loading: '正在讀取模型清單...',
+        refreshAria: '從端點重新整理模型清單',
+        refreshTitle: '重新整理模型清單',
+        emptyNoModels: '端點已回應，但未回傳任何可用模型。',
+        currentSavedSuffix: '（已儲存）',
+        manualToggle: '手動輸入',
+        dropdownToggle: '改用下拉選單',
+        manualHint: '手動輸入模式（選用備援）',
+        discoveredCount: (n) => `已偵測到 ${n} 個可用模型`,
+        testFirstHint: '點擊「測試連線」或重新整理即可載入端點模型清單。',
+      },
+      'zh-CN': {
+        selectPlaceholder: '请选择检测到的模型...',
+        loading: '正在读取模型列表...',
+        refreshAria: '从端点刷新模型列表',
+        refreshTitle: '刷新模型列表',
+        emptyNoModels: '端点已响应，但未返回任何可用模型。',
+        currentSavedSuffix: '（已保存）',
+        manualToggle: '手动输入',
+        dropdownToggle: '改用下拉菜单',
+        manualHint: '手动输入模式（可选备用）',
+        discoveredCount: (n) => `已检测到 ${n} 个可用模型`,
+        testFirstHint: '点击“测试连接”或刷新即可加载端点模型列表。',
+      },
+      ja: {
+        selectPlaceholder: '検出されたモデルを選択...',
+        loading: 'モデル一覧を読み込み中...',
+        refreshAria: 'エンドポイントからモデル一覧を更新',
+        refreshTitle: 'モデル一覧を更新',
+        emptyNoModels: '接続できましたが、モデル一覧が空でした。',
+        currentSavedSuffix: '（保存済み）',
+        manualToggle: '手動入力',
+        dropdownToggle: 'リストから選択',
+        manualHint: '手動入力（オプション）',
+        discoveredCount: (n) => `${n} 件のモデルを検出`,
+        testFirstHint: '「接続テスト」または更新でモデル一覧を取得できます。',
+      },
+      ko: {
+        selectPlaceholder: '감지된 모델 선택...',
+        loading: '모델 목록 불러오는 중...',
+        refreshAria: '엔드포인트에서 모델 목록 새로고침',
+        refreshTitle: '모델 목록 새로고침',
+        emptyNoModels: '연결되었으나 반환된 모델이 없습니다.',
+        currentSavedSuffix: ' (저장됨)',
+        manualToggle: '직접 입력',
+        dropdownToggle: '목록에서 선택',
+        manualHint: '직접 입력 (선택 사항)',
+        discoveredCount: (n) => `모델 ${n}개 감지됨`,
+        testFirstHint: '연결 테스트 또는 새로고침으로 모델 목록을 불러올 수 있습니다.',
+      },
+    };
+    return map[language] ?? map['zh-TW'];
+  }, [language]);
+
+  const handleRefreshModels = async (profile: AiConnectionProfile) => {
+    const isExternal =
+      Boolean(profile.endpointUrl.trim()) &&
+      !isLocalEndpointUrl(profile.endpointUrl);
+    if (isExternal && !legalNoticeState?.externalAiConsentAt) {
+      setProfileExternalConsentErrorId(profile.id);
+      return;
+    }
+    setProfileExternalConsentErrorId(null);
+    setModelsLoadingByProfileId((prev) => ({ ...prev, [profile.id]: true }));
+    setModelsErrorByProfileId((prev) => ({ ...prev, [profile.id]: null }));
+
+    try {
+      const result = await fetchEndpointModels(profile, language, 5000);
+      setModelsFetchedOnce((prev) => ({ ...prev, [profile.id]: true }));
+      if (result.success) {
+        setModelsByProfileId((prev) => ({ ...prev, [profile.id]: result.models }));
+        setModelsErrorByProfileId((prev) => ({
+          ...prev,
+          [profile.id]: result.models.length === 0 ? modelUiCopy.emptyNoModels : null,
+        }));
+      } else {
+        setModelsByProfileId((prev) => ({ ...prev, [profile.id]: [] }));
+        setModelsErrorByProfileId((prev) => ({
+          ...prev,
+          [profile.id]: result.message || modelUiCopy.emptyNoModels,
+        }));
+      }
+    } finally {
+      setModelsLoadingByProfileId((prev) => ({ ...prev, [profile.id]: false }));
+    }
+  };
+
+  // Auto-discover models for configured local endpoints when opening Connections tab
+  useEffect(() => {
+    if (activeSection !== 'connections' || workspaceMode !== 'ai') return;
+    aiConnections.forEach((profile) => {
+      if (
+        profile.endpointUrl.trim() &&
+        isLocalEndpointUrl(profile.endpointUrl) &&
+        !modelsFetchedOnce[profile.id] &&
+        !modelsLoadingByProfileId[profile.id]
+      ) {
+        void handleRefreshModels(profile);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection, workspaceMode, aiConnections.length]);
 
   const categoryLabels = useMemo(
     () => getAiProviderCategoryLabels(language),
@@ -306,15 +448,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
     setProfileExternalConsentErrorId(null);
     setTestingId(profile.id);
-    const result = await testAiConnectionEndpoint(profile, language);
-    onSaveConnection({
-      ...profile,
-      lastTestedAt: Date.now(),
-      lastTestSuccess: result.success,
-      lastTestMessage: result.message,
-      status: result.success ? 'configured' : profile.status,
-    });
-    setTestingId(null);
+    setModelsLoadingByProfileId((prev) => ({ ...prev, [profile.id]: true }));
+    setModelsErrorByProfileId((prev) => ({ ...prev, [profile.id]: null }));
+    try {
+      const result = await testAiConnectionEndpoint(profile, language);
+      const discovered = Array.isArray(result.models) ? result.models : [];
+      setModelsFetchedOnce((prev) => ({ ...prev, [profile.id]: true }));
+      setModelsByProfileId((prev) => ({ ...prev, [profile.id]: discovered }));
+      if (!result.success) {
+        setModelsErrorByProfileId((prev) => ({
+          ...prev,
+          [profile.id]: result.message,
+        }));
+      } else if (discovered.length === 0) {
+        setModelsErrorByProfileId((prev) => ({
+          ...prev,
+          [profile.id]: modelUiCopy.emptyNoModels,
+        }));
+      } else {
+        setModelsErrorByProfileId((prev) => ({ ...prev, [profile.id]: null }));
+      }
+      onSaveConnection({
+        ...profile,
+        lastTestedAt: Date.now(),
+        lastTestSuccess: result.success,
+        lastTestMessage: result.message,
+        status: result.success ? 'configured' : profile.status,
+      });
+    } finally {
+      setTestingId(null);
+      setModelsLoadingByProfileId((prev) => ({ ...prev, [profile.id]: false }));
+    }
   };
 
   const handleRouteChange = (slot: AiFeatureRouting['slot'], profileId: string) => {
@@ -854,21 +1018,121 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mb-1">
-                          {t.settings.connections.defaultModelLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={profile.modelIdentifier}
-                          onChange={(e) =>
-                            onSaveConnection({
-                              ...profile,
-                              modelIdentifier: e.target.value,
-                            })
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="block text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                            {t.settings.connections.defaultModelLabel}
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setManualModelModeByProfileId((prev) => ({
+                                ...prev,
+                                [profile.id]: !prev[profile.id],
+                              }))
+                            }
+                            className="text-[10.5px] text-[#2F5E4E] dark:text-[#78C4A8] hover:underline cursor-pointer shrink-0"
+                          >
+                            {manualModelModeByProfileId[profile.id]
+                              ? modelUiCopy.dropdownToggle
+                              : modelUiCopy.manualToggle}
+                          </button>
+                        </div>
+
+                        {(() => {
+                          const discovered = modelsByProfileId[profile.id] ?? [];
+                          const isLoadingModels = Boolean(modelsLoadingByProfileId[profile.id]);
+                          const modelErr = modelsErrorByProfileId[profile.id];
+                          const isManual = Boolean(manualModelModeByProfileId[profile.id]);
+                          const currentModel = profile.modelIdentifier.trim();
+                          const hasCurrentOutsideList =
+                            Boolean(currentModel) && !discovered.includes(currentModel);
+
+                          if (isManual) {
+                            return (
+                              <div className="space-y-1">
+                                <input
+                                  type="text"
+                                  value={profile.modelIdentifier}
+                                  onChange={(e) =>
+                                    onSaveConnection({
+                                      ...profile,
+                                      modelIdentifier: e.target.value,
+                                    })
+                                  }
+                                  placeholder={t.settings.connections.defaultModelPlaceholder}
+                                  className="w-full px-2.5 py-1.5 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4]"
+                                />
+                                <p className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93]">
+                                  {modelUiCopy.manualHint}
+                                </p>
+                              </div>
+                            );
                           }
-                          placeholder={t.settings.connections.defaultModelPlaceholder}
-                          className="w-full px-2.5 py-1.5 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4]"
-                        />
+
+                          return (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  value={profile.modelIdentifier}
+                                  onChange={(e) =>
+                                    onSaveConnection({
+                                      ...profile,
+                                      modelIdentifier: e.target.value,
+                                    })
+                                  }
+                                  disabled={isLoadingModels}
+                                  aria-label={t.settings.connections.defaultModelLabel}
+                                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4] disabled:opacity-60 cursor-pointer"
+                                >
+                                  <option value="">
+                                    {isLoadingModels
+                                      ? modelUiCopy.loading
+                                      : modelUiCopy.selectPlaceholder}
+                                  </option>
+                                  {hasCurrentOutsideList && (
+                                    <option value={currentModel}>
+                                      {currentModel}{modelUiCopy.currentSavedSuffix}
+                                    </option>
+                                  )}
+                                  {discovered.map((modelId) => (
+                                    <option key={modelId} value={modelId}>
+                                      {modelId}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={isLoadingModels || !profile.endpointUrl.trim()}
+                                  onClick={() => void handleRefreshModels(profile)}
+                                  aria-label={modelUiCopy.refreshAria}
+                                  title={modelUiCopy.refreshTitle}
+                                  className="p-1.5 rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-45 cursor-pointer shrink-0"
+                                >
+                                  <RefreshCw
+                                    className={`w-3.5 h-3.5 ${isLoadingModels ? 'animate-spin' : ''}`}
+                                  />
+                                </button>
+                              </div>
+                              {isLoadingModels ? (
+                                <p className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93]">
+                                  {modelUiCopy.loading}
+                                </p>
+                              ) : modelErr ? (
+                                <p className="text-[10.5px] text-amber-800 dark:text-amber-300 wrap-anywhere">
+                                  {modelErr}
+                                </p>
+                              ) : discovered.length > 0 ? (
+                                <p className="text-[10.5px] text-[#2F5E4E] dark:text-[#78C4A8]">
+                                  {modelUiCopy.discoveredCount(discovered.length)}
+                                </p>
+                              ) : (
+                                <p className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93]">
+                                  {modelUiCopy.testFirstHint}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
 

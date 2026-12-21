@@ -336,12 +336,16 @@ export async function generateBuddyResponse(params: {
   routing: AiFeatureRouting[];
   profiles: AiConnectionProfile[];
   language?: AppLanguage;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{
   content: string;
   responseMode: 'mock' | 'connected';
   modelLabel: string;
-  deliveryStatus: 'sent' | 'queued_offline';
+  deliveryStatus: 'sent' | 'queued_offline' | 'failed_offline';
   retrievedSources: BuddyContextSourceRef[];
+  isError?: boolean;
+  errorReason?: string;
 }> {
   assertAiModeAllowed();
   const {
@@ -359,6 +363,8 @@ export async function generateBuddyResponse(params: {
     routing,
     profiles,
     language = 'zh-TW',
+    timeoutMs = 60_000,
+    signal: externalSignal,
   } = params;
   const t = getTranslations(language);
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -404,10 +410,12 @@ export async function generateBuddyResponse(params: {
     );
     return {
       content: notice,
-      responseMode: 'mock',
-      modelLabel: t.services.buddyMockFallbackLabel,
+      responseMode: 'connected',
+      modelLabel: availability.profile.modelIdentifier || availability.profile.displayName,
       deliveryStatus: 'queued_offline',
       retrievedSources: [],
+      isError: true,
+      errorReason: notice,
     };
   }
 
@@ -484,18 +492,64 @@ export async function generateBuddyResponse(params: {
       },
     ];
 
+    const chosenModel = profile.modelIdentifier.trim();
+    if (!chosenModel) {
+      const noModelMsgByLang: Record<AppLanguage, string> = {
+        en: 'No model is selected for this connection yet. Open Settings → AI Connections to choose a model from your endpoint, then retry.',
+        'zh-TW': '尚未為此連線選擇預設模型。請前往「設定 → AI 連線設定」從下拉選單選擇模型後再重試。',
+        'zh-CN': '尚未为此连接选择默认模型。请前往“设置 → AI 连接设置”从下拉菜单选择模型后再重试。',
+        ja: 'この接続のモデルがまだ選択されていません。「設定 → AI 接続設定」でモデルを選択してから再試行してください。',
+        ko: '이 연결에 대한 모델이 아직 선택되지 않았습니다. 설정 → AI 연결 설정에서 모델을 선택한 후 다시 시도해 주세요.',
+      };
+      const reason = noModelMsgByLang[language] ?? noModelMsgByLang['zh-TW'];
+      return {
+        content: reason,
+        responseMode: 'connected',
+        modelLabel: profile.displayName,
+        deliveryStatus: 'failed_offline',
+        retrievedSources: contextResult.sourceRefs,
+        isError: true,
+        errorReason: reason,
+      };
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timer = globalThis.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers,
+        signal: controller.signal,
         body: JSON.stringify({
-          model: profile.modelIdentifier || 'default',
+          model: chosenModel,
           messages: apiMessages,
         }),
       });
 
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        let detail = `HTTP ${res.status}`;
+        try {
+          const errText = await res.text();
+          if (errText && errText.length < 240) {
+            detail = `${detail}: ${errText}`;
+          }
+        } catch {
+          // Keep HTTP status message
+        }
+        throw new Error(detail);
       }
 
       const data = (await res.json()) as {
@@ -509,47 +563,47 @@ export async function generateBuddyResponse(params: {
       return {
         content: reply,
         responseMode: 'connected',
-        modelLabel: profile.modelIdentifier || profile.displayName,
+        modelLabel: chosenModel,
         deliveryStatus: 'sent',
         retrievedSources: contextResult.sourceRefs,
       };
     } catch (err) {
-      const failFallbackByLang: Record<AppLanguage, string> = {
-        en: 'Connection failed',
-        'zh-TW': '連線失敗',
-        'zh-CN': '連線失敗',
-        ja: '接続に失敗しました',
-        ko: '연결 실패',
+      const timeoutCopyByLang: Record<AppLanguage, string> = {
+        en: `Request timed out after ${Math.round(timeoutMs / 1000)}s. Check whether your local model server (Ollama / LM Studio) is running and the model is loaded, then retry.`,
+        'zh-TW': `等待模型回應逾時（超過 ${Math.round(timeoutMs / 1000)} 秒）。請確認本機模型服務（Ollama / LM Studio）正在執行且模型已載入，然後再重試。`,
+        'zh-CN': `等待模型响应超时（超过 ${Math.round(timeoutMs / 1000)} 秒）。请确认本地模型服务（Ollama / LM Studio）正在运行且模型已加载，然后再重试。`,
+        ja: `モデル応答がタイムアウトしました（${Math.round(timeoutMs / 1000)}秒）。ローカルモデル（Ollama / LM Studio）が起動しているか確認して再試行してください。`,
+        ko: `모델 응답 대기 시간이 초과되었습니다 (${Math.round(timeoutMs / 1000)}초). 로컬 모델 서버(Ollama / LM Studio)가 실행 중인지 확인한 후 다시 시도해 주세요.`,
       };
-      const reason =
+      const netFailByLang: Record<AppLanguage, (r: string) => string> = {
+        en: (r) => `Failed to reach the connected model (${r}). Please verify the endpoint URL, CORS settings, and model name, then retry.`,
+        'zh-TW': (r) => `無法連線到已設定的模型（${r}）。請確認端點 URL、本機服務狀態或模型名稱後再重試。`,
+        'zh-CN': (r) => `无法连接到已配置的模型（${r}）。请确认端点 URL、本地服务状态或模型名称后再重试。`,
+        ja: (r) => `接続中のモデルに応答を要求できませんでした（${r}）。エンドポイント URL やモデル名を確認して再試行してください。`,
+        ko: (r) => `연결된 모델에 요청하지 못했습니다 (${r}). 엔드포인트 URL 및 모델 이름을 확인한 후 다시 시도해 주세요.`,
+      };
+      const rawReason =
         err instanceof Error
           ? err.message
-          : failFallbackByLang[language] ?? failFallbackByLang['zh-TW'];
-      const fallback = generateSimulatedBuddyReply(
-        userText,
-        attachments,
-        history,
-        language
-      );
-      const contextSection = formatMockRetrievedContextSection({
-        language,
-        units: contextResult.units,
-        conflictWarnings: contextResult.conflictWarnings,
-        activeThreadWarnings: activeThreadAnnotations.warnings,
-        activeThreadNotes: activeThreadAnnotations.notesSummary,
-      });
+          : 'Network error';
+      const formattedReason = timedOut
+        ? timeoutCopyByLang[language] ?? timeoutCopyByLang['zh-TW']
+        : (netFailByLang[language] ?? netFailByLang['zh-TW'])(rawReason);
+
       return {
-        content: [
-          `${t.services.buddyFallbackPrefix(reason)}\n\n${fallback}`,
-          contextSection,
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-        responseMode: 'mock',
-        modelLabel: t.services.buddyMockFallbackLabel,
-        deliveryStatus: 'queued_offline',
+        content: formattedReason,
+        responseMode: 'connected',
+        modelLabel: chosenModel,
+        deliveryStatus: 'failed_offline',
         retrievedSources: contextResult.sourceRefs,
+        isError: true,
+        errorReason: rawReason,
       };
+    } finally {
+      globalThis.clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   }
 

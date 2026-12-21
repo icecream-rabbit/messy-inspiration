@@ -1085,6 +1085,7 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
                 tags={tags}
                 messageAnnotations={messageAnnotations}
                 aiConnections={aiConnections}
+                initialSearchQuery={debouncedSearch}
                 onCreateTag={onCreateTag}
                 onEnterEditMode={() => setIsEditingMode(true)}
                 onUpdateRecord={onUpdateRecord}

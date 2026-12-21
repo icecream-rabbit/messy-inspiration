@@ -1,17 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Eraser,
   FileText,
   Folder,
   FolderOpen,
   FolderPlus,
   Image as ImageIcon,
+  Loader2,
   MessageSquarePlus,
   MoreHorizontal,
   PanelRightClose,
@@ -50,8 +53,10 @@ import {
   isResourceAuthorisedForBuddy,
 } from '../../services/buddyContextService';
 import { filterChatThreads } from '../../utils/chatFilter';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import { formatFileSize, formatRelativeOrDate } from '../../utils/formatters';
 import { MessageAnnotationsBlock } from '../shared/MessageAnnotationsBlock';
+import { ReadableMessageBody } from '../shared/ReadableMessageBody';
 
 const THREAD_LIST_PAGE_SIZE = 30;
 
@@ -81,6 +86,7 @@ interface ChatPanelProps {
   ) => void;
   onClearThreadMessages: (threadId: string) => void;
   onRetryOfflineMessage?: (threadId: string, messageId: string) => void;
+  isSending?: boolean;
   connectionMode: 'mock' | 'connected';
   connectedModelLabel?: string;
   isOnline?: boolean;
@@ -169,6 +175,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onSendMessage,
   onClearThreadMessages,
   onRetryOfflineMessage,
+  isSending = false,
   connectionMode,
   connectedModelLabel,
   isOnline = true,
@@ -193,6 +200,93 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [expandedSourcesByMsg, setExpandedSourcesByMsg] = useState<
     Record<string, boolean>
   >({});
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [copyFailedMsgId, setCopyFailedMsgId] = useState<string | null>(null);
+
+  const buddyUiCopy = useMemo(() => {
+    const map: Record<
+      typeof language,
+      {
+        copy: string;
+        copied: string;
+        copyFailed: string;
+        copyAria: string;
+        waitingForModel: string;
+        waitingHintLocal: string;
+        sendingBtn: string;
+        errorBadge: string;
+      }
+    > = {
+      en: {
+        copy: 'Copy',
+        copied: 'Copied',
+        copyFailed: 'Copy failed',
+        copyAria: 'Copy message text',
+        waitingForModel: 'Waiting for response...',
+        waitingHintLocal: 'Generating with local model',
+        sendingBtn: 'Sending...',
+        errorBadge: 'Request failed',
+      },
+      'zh-TW': {
+        copy: '複製',
+        copied: '已複製',
+        copyFailed: '複製失敗',
+        copyAria: '複製此則訊息文字',
+        waitingForModel: '正在等待模型回應...',
+        waitingHintLocal: '正在由本機模型產生回覆',
+        sendingBtn: '處理中...',
+        errorBadge: '回應失敗',
+      },
+      'zh-CN': {
+        copy: '复制',
+        copied: '已复制',
+        copyFailed: '复制失败',
+        copyAria: '复制此条消息文本',
+        waitingForModel: '正在等待模型响应...',
+        waitingHintLocal: '正在由本地模型生成回复',
+        sendingBtn: '处理中...',
+        errorBadge: '响应失败',
+      },
+      ja: {
+        copy: 'コピー',
+        copied: 'コピー済み',
+        copyFailed: 'コピー失敗',
+        copyAria: 'メッセージをコピー',
+        waitingForModel: 'モデルの応答を待っています...',
+        waitingHintLocal: 'ローカルモデルで生成中',
+        sendingBtn: '処理中...',
+        errorBadge: '応答エラー',
+      },
+      ko: {
+        copy: '복사',
+        copied: '복사됨',
+        copyFailed: '복사 실패',
+        copyAria: '메시지 내용 복사',
+        waitingForModel: '모델 응답을 기다리는 중...',
+        waitingHintLocal: '로컬 모델에서 생성 중',
+        sendingBtn: '처리 중...',
+        errorBadge: '응답 실패',
+      },
+    };
+    return map[language] ?? map['zh-TW'];
+  }, [language]);
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    const ok = await copyTextToClipboard(content);
+    if (ok) {
+      setCopyFailedMsgId(null);
+      setCopiedMsgId(msgId);
+      window.setTimeout(() => {
+        setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+      }, 1800);
+    } else {
+      setCopiedMsgId(null);
+      setCopyFailedMsgId(msgId);
+      window.setTimeout(() => {
+        setCopyFailedMsgId((prev) => (prev === msgId ? null : prev));
+      }, 2400);
+    }
+  };
 
   const workspaceCounts = useMemo(() => {
     if (!canvasItems && !creativeCanvases && !archiveRecords) return null;
@@ -307,7 +401,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   useEffect(() => {
     messageEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeThread?.messages.length]);
+  }, [activeThread?.messages.length, isSending]);
 
   useEffect(() => {
     setVisibleMatchLimit(THREAD_LIST_PAGE_SIZE);
@@ -463,7 +557,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   };
 
   const handleSend = () => {
-    if (!activeThread || activeThread.isArchived) return;
+    if (!activeThread || activeThread.isArchived || isSending) return;
     const trimmed = inputValue.trim();
     if (!trimmed && pendingAttachments.length === 0) return;
 
@@ -2052,7 +2146,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   key={msg.id}
                   className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                 >
-                  <div className="flex items-center gap-1.5 text-[11px] text-[#7A7770] dark:text-[#9D9A93] mb-1 px-1">
+                  <div
+                    className={`flex flex-wrap items-center gap-1.5 text-[11px] text-[#7A7770] dark:text-[#9D9A93] mb-1 px-1 ${
+                      isUser ? 'justify-end' : 'justify-start'
+                    }`}
+                  >
                     <span>
                       {isUser
                         ? t.chat.senderUser
@@ -2064,6 +2162,34 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     <span className="font-tabular">
                       {formatRelativeOrDate(msg.createdAt, language)}
                     </span>
+                    {msg.content && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                        aria-label={buddyUiCopy.copyAria}
+                        title={
+                          copiedMsgId === msg.id
+                            ? buddyUiCopy.copied
+                            : copyFailedMsgId === msg.id
+                              ? buddyUiCopy.copyFailed
+                              : buddyUiCopy.copy
+                        }
+                        className="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                      >
+                        {copiedMsgId === msg.id ? (
+                          <Check className="w-3 h-3 text-[#2F5E4E] dark:text-[#78C4A8]" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>
+                          {copiedMsgId === msg.id
+                            ? buddyUiCopy.copied
+                            : copyFailedMsgId === msg.id
+                              ? buddyUiCopy.copyFailed
+                              : buddyUiCopy.copy}
+                        </span>
+                      </button>
+                    )}
                   </div>
 
                   {msg.attachments && msg.attachments.length > 0 && (
@@ -2080,26 +2206,57 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
                   {msg.content && (
                     <div
-                      className={`max-w-[92%] sm:max-w-[88%] rounded-xl px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap wrap-anywhere ${
+                      className={`max-w-[92%] sm:max-w-[88%] rounded-xl px-3.5 py-2.5 min-w-0 ${
                         isUser
                           ? 'bg-[#2F5E4E] text-white'
-                          : 'bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 text-[#1E1F1C] dark:text-[#ECEAE4]'
+                          : msg.isError
+                            ? 'bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+                            : 'bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 text-[#1E1F1C] dark:text-[#ECEAE4]'
                       }`}
                     >
-                      {msg.content}
+                      {msg.isError && (
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 mb-1">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{buddyUiCopy.errorBadge}</span>
+                        </div>
+                      )}
+                      <ReadableMessageBody content={msg.content} inverted={isUser} />
                     </div>
                   )}
 
-                  {isUser && msg.deliveryStatus === 'queued_offline' && (
+                  {!isUser && msg.isError && onRetryOfflineMessage && activeThread && (
+                    <div className="flex items-center gap-2 mt-1.5 px-1 text-[11px]">
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() =>
+                          onRetryOfflineMessage(activeThread.id, msg.id)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-800/60 text-amber-950 dark:text-amber-100 font-medium disabled:opacity-50 cursor-pointer"
+                      >
+                        <RotateCw className="w-3 h-3" />
+                        <span>{t.chat.retryMessageBtn}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {isUser &&
+                    (msg.deliveryStatus === 'queued_offline' ||
+                      msg.deliveryStatus === 'failed_offline') && (
                     <div className="flex items-center gap-2 mt-1 px-1 text-[11px] text-amber-800 dark:text-amber-300">
-                      <span>{t.chat.queuedOfflineTag}</span>
+                      <span>
+                        {msg.deliveryStatus === 'queued_offline'
+                          ? t.chat.queuedOfflineTag
+                          : buddyUiCopy.errorBadge}
+                      </span>
                       {onRetryOfflineMessage && activeThread && (
                         <button
                           type="button"
+                          disabled={isSending}
                           onClick={() =>
                             onRetryOfflineMessage(activeThread.id, msg.id)
                           }
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-800/60 text-amber-950 dark:text-amber-100 font-medium cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-800/60 text-amber-950 dark:text-amber-100 font-medium disabled:opacity-50 cursor-pointer"
                         >
                           <RotateCw className="w-3 h-3" />
                           <span>{t.chat.retryMessageBtn}</span>
@@ -2216,6 +2373,27 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               );
             })
           )}
+          {isSending && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex flex-col items-start"
+            >
+              <div className="inline-flex items-center gap-2.5 max-w-[92%] sm:max-w-[88%] rounded-xl px-3.5 py-2.5 bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 text-[12.5px] text-[#4F4D47] dark:text-[#C2BEB5]">
+                <Loader2 className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] animate-spin shrink-0" />
+                <span className="wrap-anywhere">
+                  {connectionMode === 'connected' && connectedModelLabel
+                    ? `${buddyUiCopy.waitingForModel} (${connectedModelLabel})`
+                    : buddyUiCopy.waitingForModel}
+                </span>
+              </div>
+              {connectionMode === 'connected' && isLocalBuddyModel && (
+                <span className="mt-1 px-1 text-[10.5px] text-[#7A7770] dark:text-[#9D9A93]">
+                  {buddyUiCopy.waitingHintLocal}
+                </span>
+              )}
+            </div>
+          )}
           <div ref={messageEndRef} />
         </div>
 
@@ -2282,12 +2460,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               onClick={handleSend}
               disabled={
                 Boolean(activeThread?.isArchived) ||
+                isSending ||
                 (!inputValue.trim() && pendingAttachments.length === 0)
               }
               className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] text-white hover:bg-[#264D40] disabled:opacity-40 transition-colors cursor-pointer"
             >
-              <span>{t.chat.sendBtn}</span>
-              <Send className="w-3.5 h-3.5" />
+              {isSending ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{buddyUiCopy.sendingBtn}</span>
+                </>
+              ) : (
+                <>
+                  <span>{t.chat.sendBtn}</span>
+                  <Send className="w-3.5 h-3.5" />
+                </>
+              )}
             </button>
           </div>
         </div>

@@ -150,6 +150,9 @@ export interface ChatMessage {
   deliveryStatus?: 'sent' | 'queued_offline' | 'failed_offline';
   origin?: RecordOrigin;
   retrievedSources?: BuddyContextSourceRef[];
+  isError?: boolean;
+  errorReason?: string;
+  retryPromptText?: string;
 }
 
 export interface ChatFolder {
@@ -202,6 +205,7 @@ export interface ArchiveMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   speakerName?: string;
+  modelName?: string;
   content: string;
   timestamp: number;
   attachmentNames?: string[];
@@ -248,6 +252,51 @@ export interface ArchiveTag {
 
 export type PreviewMediaDisplayMode = 'album' | 'captions';
 
+export type BeautifyProvenance = 'structured_source' | 'reconstructed_plaintext';
+
+export interface ArchiveBeautifiedTurn {
+  key: string;
+  sourceMessageId: string;
+  isPrimaryTurnForSource: boolean;
+  turnNumber: number;
+  role: 'user' | 'assistant' | 'system';
+  speakerName: string;
+  modelName?: string;
+  timestamp: number;
+  content: string;
+  attachmentNames?: string[];
+  recoveredHeadingCount?: number;
+  recoveredListCount?: number;
+  recoveredQuoteCount?: number;
+  recoveredTableCount?: number;
+  recoveredCodeCount?: number;
+  ambiguousParagraphCount?: number;
+  ambiguousTableCount?: number;
+  isUncertain?: boolean;
+}
+
+export interface ArchiveBeautifiedStats {
+  turnCount: number;
+  headingsCount: number;
+  listsCount: number;
+  quotesCount: number;
+  tablesCount: number;
+  codeBlocksCount: number;
+  ambiguousParagraphsPreserved: number;
+  ambiguousTablesPreserved: number;
+}
+
+export interface ArchiveBeautifiedData {
+  version: 1;
+  createdAt: number;
+  provenance: BeautifyProvenance;
+  sourceFormat: 'json' | 'txt' | 'seed';
+  sourceVersionUsed: 'raw' | 'edited';
+  hasUncertainFormatting: boolean;
+  stats: ArchiveBeautifiedStats;
+  turns: ArchiveBeautifiedTurn[];
+}
+
 export interface ArchiveRecord {
   id: string;
   schemaVersion: number;
@@ -291,6 +340,11 @@ export interface ArchiveRecord {
    */
   editedTitle?: string;
   editedMessages?: ArchiveMessage[];
+  /**
+   * Optional separately stored beautified reading representation.
+   * Never overwrites rawMessages, editedMessages, raw_json, or permissions.
+   */
+  beautifiedData?: ArchiveBeautifiedData;
   /**
    * Legacy connection-level permission flags preserved for backward compatibility.
    */

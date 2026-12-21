@@ -56,6 +56,10 @@ import {
 } from './db';
 import { getTranslations } from '../i18n/I18nContext';
 import { getIntlLocale } from '../utils/formatters';
+import {
+  resolveReadableArchiveTranscript,
+  unescapeLiteralNewlines,
+} from '../utils/conversationFormatter';
 import { resolveAndAssignArchiveProjects } from './archiveProjectResolver';
 
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -234,11 +238,19 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       sections.push(`\n\n[${t.nav.chatWithBuddies}]`);
       filteredThreads.forEach((th) => {
         const archivedTag = th.isArchived ? t.chat.archivedSuffix : '';
-        sections.push(`\n## ${th.title}${archivedTag}`);
-        th.messages.forEach((m) => {
+        sections.push(`\n${'='.repeat(48)}`);
+        sections.push(`${th.title}${archivedTag}`);
+        sections.push(
+          `${t.chat.messageCount(th.messages.length)} · ${new Date(th.updatedAt).toLocaleString(locale)}`
+        );
+        sections.push(`${'-'.repeat(48)}`);
+        th.messages.forEach((m, idx) => {
           const speaker =
             m.role === 'user' ? t.chat.senderUser : t.chat.headerTitle;
-          sections.push(`[${speaker}] ${m.content}`);
+          const timeLabel = new Date(m.createdAt).toLocaleString(locale);
+          const modelMeta = m.role === 'assistant' && m.modelLabel ? ` · ${m.modelLabel}` : '';
+          sections.push(`\n### ${speaker} (#${idx + 1}) · ${timeLabel}${modelMeta}`);
+          sections.push(unescapeLiteralNewlines(m.content).trim());
         });
       });
     }
@@ -246,12 +258,40 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     if (filteredArchive.length > 0) {
       sections.push(`\n\n[${t.archive.title}]`);
       filteredArchive.forEach((a) => {
-        sections.push(`\n## ${a.title} (${a.sourcePlatform ?? 'other'})`);
-        if (a.userNotes) {
-          sections.push(`${t.archive.detail.personalNotesHeading}: ${a.userNotes}`);
+        const sourceMessages = a.editedMessages ?? a.rawMessages;
+        const resolved = resolveReadableArchiveTranscript(a, sourceMessages, {
+          userLabel: t.archive.detail.speakerUser,
+          assistantLabel: a.providerMeta?.providerName || t.archive.detail.speakerAi,
+          systemLabel: t.archive.detail.speakerSystem,
+        });
+        const displayTitle = a.editedTitle || a.title;
+        sections.push(`\n${'='.repeat(48)}`);
+        sections.push(`${displayTitle}`);
+        sections.push(
+          `${t.archive.detail.platformMeta(a.sourcePlatform ?? 'other')} · ${t.archive.detail.formatMeta(
+            resolved.detectedFormat.toUpperCase()
+          )} · ${new Date(a.importedAt ?? a.createdAt).toLocaleString(locale)}`
+        );
+        if (a.userNotes?.trim()) {
+          sections.push(`\n${t.archive.detail.personalNotesHeading}:\n${a.userNotes.trim()}`);
         }
-        a.rawMessages.forEach((m) => {
-          sections.push(`[${m.speakerName || m.role}] ${m.content}`);
+        sections.push(`${'-'.repeat(48)}`);
+        resolved.turns.forEach((turn) => {
+          const roleLabel =
+            turn.role === 'user'
+              ? 'User'
+              : turn.role === 'system'
+                ? 'System'
+                : 'Assistant';
+          const metaParts = [
+            turn.speakerName || roleLabel,
+            `#${turn.turnNumber}`,
+            new Date(turn.timestamp).toLocaleString(locale),
+            turn.modelName,
+          ].filter(Boolean);
+          sections.push(`\n${metaParts.join(' · ')}`);
+          sections.push(turn.content.trim());
+          sections.push('');
         });
       });
     }

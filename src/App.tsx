@@ -287,6 +287,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [highlightedJournalId, setHighlightedJournalId] = useState<string | null>(null);
   const [archiveJumpNonce, setArchiveJumpNonce] = useState(0);
   const [chatPrefill, setChatPrefill] = useState<string>('');
+  const [pendingBuddyThreads, setPendingBuddyThreads] = useState<Record<string, boolean>>({});
+  const pendingBuddyThreadsRef = useRef<Record<string, boolean>>({});
 
   const quickImageInputRef = useRef<HTMLInputElement>(null);
   const quickDocInputRef = useRef<HTMLInputElement>(null);
@@ -1328,6 +1330,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const handleSendMessage = useCallback(
     (threadId: string, text: string, attachments: ChatAttachment[]) => {
+      if (pendingBuddyThreadsRef.current[threadId]) return;
+      pendingBuddyThreadsRef.current[threadId] = true;
+      setPendingBuddyThreads((prev) => ({ ...prev, [threadId]: true }));
+
       const now = Date.now();
       const userMsg: ChatMessage = {
         id: `msg_${now}_u`,
@@ -1362,59 +1368,97 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       );
 
       void (async () => {
-        const result = await generateBuddyResponse({
-          userText: text,
-          attachments,
-          history: historySnapshot,
-          archiveRecords,
-          messySpaces,
-          canvasItems,
-          creativeCanvases,
-          chatThreads,
-          messageAnnotations,
-          activeThreadId: threadId,
-          routing: aiFeatureRouting,
-          profiles: aiConnections,
-          language,
-        });
+        try {
+          const result = await generateBuddyResponse({
+            userText: text,
+            attachments,
+            history: historySnapshot,
+            archiveRecords,
+            messySpaces,
+            canvasItems,
+            creativeCanvases,
+            chatThreads,
+            messageAnnotations,
+            activeThreadId: threadId,
+            routing: aiFeatureRouting,
+            profiles: aiConnections,
+            language,
+          });
 
-        setChatThreads((prev) =>
-          prev.map((thread) => {
-            if (thread.id !== threadId) return thread;
-            const updatedMessages = thread.messages.map((m) =>
-              m.id === userMsg.id
-                ? {
-                    ...m,
-                    deliveryStatus:
-                      result.deliveryStatus === 'queued_offline'
-                        ? ('queued_offline' as const)
-                        : ('sent' as const),
-                  }
-                : m
-            );
-            const aiMsg: ChatMessage = {
-              id: `msg_${Date.now()}_a`,
-              origin: 'user',
-              role: 'assistant',
-              content: result.content,
-              createdAt: Date.now(),
-              isSimulated: result.responseMode === 'mock',
-              responseMode: result.responseMode,
-              modelLabel: result.modelLabel,
-              retrievedSources:
-                result.retrievedSources.length > 0
-                  ? result.retrievedSources
-                  : undefined,
-            };
-            const updatedThread: ChatThread = {
-              ...thread,
-              messages: [...updatedMessages, aiMsg],
-              updatedAt: Date.now(),
-            };
-            void saveChatThread(updatedThread);
-            return updatedThread;
-          })
-        );
+          setChatThreads((prev) =>
+            prev.map((thread) => {
+              if (thread.id !== threadId) return thread;
+              const updatedMessages = thread.messages.map((m) =>
+                m.id === userMsg.id
+                  ? {
+                      ...m,
+                      deliveryStatus: result.deliveryStatus,
+                    }
+                  : m
+              );
+              const aiMsg: ChatMessage = {
+                id: `msg_${Date.now()}_a`,
+                origin: 'user',
+                role: 'assistant',
+                content: result.content,
+                createdAt: Date.now(),
+                isSimulated: result.responseMode === 'mock',
+                responseMode: result.responseMode,
+                modelLabel: result.modelLabel,
+                deliveryStatus: result.deliveryStatus,
+                isError: result.isError,
+                errorReason: result.errorReason,
+                retryPromptText: result.isError ? text : undefined,
+                retrievedSources:
+                  result.retrievedSources.length > 0
+                    ? result.retrievedSources
+                    : undefined,
+              };
+              const updatedThread: ChatThread = {
+                ...thread,
+                messages: [...updatedMessages, aiMsg],
+                updatedAt: Date.now(),
+              };
+              void saveChatThread(updatedThread);
+              return updatedThread;
+            })
+          );
+        } catch (err) {
+          const fallbackErr =
+            err instanceof Error ? err.message : 'Unexpected error';
+          setChatThreads((prev) =>
+            prev.map((thread) => {
+              if (thread.id !== threadId) return thread;
+              const aiMsg: ChatMessage = {
+                id: `msg_${Date.now()}_err`,
+                origin: 'user',
+                role: 'assistant',
+                content: fallbackErr,
+                createdAt: Date.now(),
+                responseMode: 'connected',
+                deliveryStatus: 'failed_offline',
+                isError: true,
+                errorReason: fallbackErr,
+                retryPromptText: text,
+              };
+              const updatedThread: ChatThread = {
+                ...thread,
+                messages: [...thread.messages, aiMsg],
+                updatedAt: Date.now(),
+              };
+              void saveChatThread(updatedThread);
+              return updatedThread;
+            })
+          );
+        } finally {
+          delete pendingBuddyThreadsRef.current[threadId];
+          setPendingBuddyThreads((prev) => {
+            if (!prev[threadId]) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+        }
       })();
     },
     [
@@ -1432,66 +1476,93 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const handleRetryOfflineMessage = useCallback(
     (threadId: string, messageId: string) => {
+      if (pendingBuddyThreadsRef.current[threadId]) return;
       const targetThread = chatThreads.find((th) => th.id === threadId);
       const idx = targetThread?.messages.findIndex((m) => m.id === messageId) ?? -1;
       if (!targetThread || idx < 0) return;
       const targetMsg = targetThread.messages[idx];
-      const historySnapshot = targetThread.messages.slice(0, idx);
+      const promptText =
+        targetMsg.role === 'assistant'
+          ? targetMsg.retryPromptText ?? ''
+          : targetMsg.content;
+      if (!promptText && (!targetMsg.attachments || targetMsg.attachments.length === 0)) {
+        return;
+      }
+      const historySnapshot = targetThread.messages
+        .slice(0, idx)
+        .filter((m) => !m.isError);
+
+      pendingBuddyThreadsRef.current[threadId] = true;
+      setPendingBuddyThreads((prev) => ({ ...prev, [threadId]: true }));
 
       void (async () => {
-        const result = await generateBuddyResponse({
-          userText: targetMsg.content,
-          attachments: targetMsg.attachments ?? [],
-          history: historySnapshot,
-          archiveRecords,
-          messySpaces,
-          canvasItems,
-          creativeCanvases,
-          chatThreads,
-          messageAnnotations,
-          activeThreadId: threadId,
-          routing: aiFeatureRouting,
-          profiles: aiConnections,
-          language,
-        });
+        try {
+          const result = await generateBuddyResponse({
+            userText: promptText,
+            attachments: targetMsg.attachments ?? [],
+            history: historySnapshot,
+            archiveRecords,
+            messySpaces,
+            canvasItems,
+            creativeCanvases,
+            chatThreads,
+            messageAnnotations,
+            activeThreadId: threadId,
+            routing: aiFeatureRouting,
+            profiles: aiConnections,
+            language,
+          });
 
-        setChatThreads((prev) =>
-          prev.map((thread) => {
-            if (thread.id !== threadId) return thread;
-            const updatedMsgs = thread.messages.map((m) =>
-              m.id === messageId
-                ? {
-                    ...m,
-                    deliveryStatus:
-                      result.deliveryStatus === 'queued_offline'
-                        ? ('queued_offline' as const)
-                        : ('sent' as const),
-                  }
-                : m
-            );
-            const aiMsg: ChatMessage = {
-              id: `msg_${Date.now()}_retry`,
-              origin: 'user',
-              role: 'assistant',
-              content: result.content,
-              createdAt: Date.now(),
-              isSimulated: result.responseMode === 'mock',
-              responseMode: result.responseMode,
-              modelLabel: result.modelLabel,
-              retrievedSources:
-                result.retrievedSources.length > 0
-                  ? result.retrievedSources
-                  : undefined,
-            };
-            const updatedThread: ChatThread = {
-              ...thread,
-              messages: [...updatedMsgs, aiMsg],
-              updatedAt: Date.now(),
-            };
-            void saveChatThread(updatedThread);
-            return updatedThread;
-          })
-        );
+          setChatThreads((prev) =>
+            prev.map((thread) => {
+              if (thread.id !== threadId) return thread;
+              const baseMessages =
+                targetMsg.role === 'assistant' && targetMsg.isError
+                  ? thread.messages.filter((m) => m.id !== messageId)
+                  : thread.messages.map((m) =>
+                      m.id === messageId
+                        ? {
+                            ...m,
+                            deliveryStatus: result.deliveryStatus,
+                          }
+                        : m
+                    );
+              const aiMsg: ChatMessage = {
+                id: `msg_${Date.now()}_retry`,
+                origin: 'user',
+                role: 'assistant',
+                content: result.content,
+                createdAt: Date.now(),
+                isSimulated: result.responseMode === 'mock',
+                responseMode: result.responseMode,
+                modelLabel: result.modelLabel,
+                deliveryStatus: result.deliveryStatus,
+                isError: result.isError,
+                errorReason: result.errorReason,
+                retryPromptText: result.isError ? promptText : undefined,
+                retrievedSources:
+                  result.retrievedSources.length > 0
+                    ? result.retrievedSources
+                    : undefined,
+              };
+              const updatedThread: ChatThread = {
+                ...thread,
+                messages: [...baseMessages, aiMsg],
+                updatedAt: Date.now(),
+              };
+              void saveChatThread(updatedThread);
+              return updatedThread;
+            })
+          );
+        } finally {
+          delete pendingBuddyThreadsRef.current[threadId];
+          setPendingBuddyThreads((prev) => {
+            if (!prev[threadId]) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+        }
       })();
     },
     [
@@ -2947,6 +3018,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   onSendMessage={handleSendMessage}
                   onClearThreadMessages={handleClearThreadMessages}
                   onRetryOfflineMessage={handleRetryOfflineMessage}
+                  isSending={Boolean(pendingBuddyThreads[activeThreadId])}
                   connectionMode={buddyConnectionStatus.mode}
                   connectedModelLabel={
                     buddyConnectionStatus.profile?.modelIdentifier ||
@@ -3181,6 +3253,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onSendMessage={handleSendMessage}
               onClearThreadMessages={handleClearThreadMessages}
               onRetryOfflineMessage={handleRetryOfflineMessage}
+              isSending={Boolean(pendingBuddyThreads[activeThreadId])}
               connectionMode={buddyConnectionStatus.mode}
               connectedModelLabel={
                 buddyConnectionStatus.profile?.modelIdentifier ||

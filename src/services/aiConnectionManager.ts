@@ -276,16 +276,86 @@ export function createEmptyConnectionProfile(
   };
 }
 
-export async function testAiConnectionEndpoint(
-  profile: AiConnectionProfile,
-  language: AppLanguage = 'zh-TW'
-): Promise<{ success: boolean; message: string }> {
-  assertAiModeAllowed();
+export interface EndpointModelDiscoveryResult {
+  success: boolean;
+  models: string[];
+  source?: 'openai_models' | 'ollama_tags';
+  status?: number;
+  message?: string;
+}
+
+function extractModelIdsFromPayload(payload: unknown): string[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const obj = payload as Record<string, unknown>;
+  const collected: string[] = [];
+
+  // OpenAI-compatible: { data: [{ id: "model-name" }] }
+  if (Array.isArray(obj.data)) {
+    obj.data.forEach((entry) => {
+      if (typeof entry === 'string' && entry.trim()) {
+        collected.push(entry.trim());
+      } else if (entry && typeof entry === 'object') {
+        const rec = entry as Record<string, unknown>;
+        const id = rec.id ?? rec.name ?? rec.model;
+        if (typeof id === 'string' && id.trim()) {
+          collected.push(id.trim());
+        }
+      }
+    });
+  }
+
+  // Ollama native /api/tags: { models: [{ name: "phi4-mini:latest", model: "..." }] }
+  if (Array.isArray(obj.models)) {
+    obj.models.forEach((entry) => {
+      if (typeof entry === 'string' && entry.trim()) {
+        collected.push(entry.trim());
+      } else if (entry && typeof entry === 'object') {
+        const rec = entry as Record<string, unknown>;
+        const name = rec.name ?? rec.model ?? rec.id;
+        if (typeof name === 'string' && name.trim()) {
+          collected.push(name.trim());
+        }
+      }
+    });
+  }
+
+  return Array.from(new Set(collected));
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 5000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+/**
+ * Discovers real model IDs from an OpenAI-compatible `/v1/models` endpoint
+ * (LM Studio, Ollama, vLLM, etc.) with automatic fallback to Ollama's `/api/tags`.
+ * Never invents or hardcodes model names.
+ */
+export async function fetchEndpointModels(
+  profile: Pick<AiConnectionProfile, 'endpointUrl' | 'apiKeySecret'>,
+  language: AppLanguage = 'zh-TW',
+  timeoutMs = 5000
+): Promise<EndpointModelDiscoveryResult> {
   const t = getTranslations(language).services;
   const base = profile.endpointUrl.trim().replace(/\/+$/, '');
   if (!base) {
     return {
       success: false,
+      models: [],
       message: t.connectionTestNoUrl,
     };
   }
@@ -296,6 +366,7 @@ export async function testAiConnectionEndpoint(
   } catch {
     return {
       success: false,
+      models: [],
       message: t.connectionTestInvalidUrl,
     };
   }
@@ -305,33 +376,125 @@ export async function testAiConnectionEndpoint(
     headers.Authorization = `Bearer ${profile.apiKeySecret}`;
   }
 
-  const probeUrl = base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`;
+  const openaiModelsUrl = base.endsWith('/chat/completions')
+    ? base.replace(/\/chat\/completions$/, '/models')
+    : base.endsWith('/models')
+      ? base
+      : base.endsWith('/v1')
+        ? `${base}/models`
+        : `${base}/v1/models`;
+
+  const ollamaTagsUrl = `${parsedUrl.origin}/api/tags`;
+
+  let lastHttpStatus: number | undefined;
 
   try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(probeUrl, {
-      method: 'GET',
-      headers,
-      signal: controller.signal,
-    });
-    window.clearTimeout(timer);
-
+    const res = await fetchJsonWithTimeout(openaiModelsUrl, headers, timeoutMs);
+    lastHttpStatus = res.status;
     if (res.ok) {
+      let models: string[] = [];
+      try {
+        const json = (await res.json()) as unknown;
+        models = extractModelIdsFromPayload(json);
+      } catch {
+        models = [];
+      }
+      if (models.length > 0) {
+        return {
+          success: true,
+          models,
+          source: 'openai_models',
+          status: res.status,
+          message: t.connectionTestSuccess(res.status, parsedUrl.origin),
+        };
+      }
+      // If /v1/models responded 200 with empty list, also probe Ollama's /api/tags
+      try {
+        const ollamaRes = await fetchJsonWithTimeout(ollamaTagsUrl, headers, timeoutMs);
+        if (ollamaRes.ok) {
+          const ollamaJson = (await ollamaRes.json()) as unknown;
+          const ollamaModels = extractModelIdsFromPayload(ollamaJson);
+          if (ollamaModels.length > 0) {
+            return {
+              success: true,
+              models: ollamaModels,
+              source: 'ollama_tags',
+              status: ollamaRes.status,
+              message: t.connectionTestSuccess(ollamaRes.status, parsedUrl.origin),
+            };
+          }
+        }
+      } catch {
+        // Keep the valid 200 response from openaiModelsUrl with empty model list
+      }
       return {
         success: true,
+        models: [],
+        source: 'openai_models',
+        status: res.status,
         message: t.connectionTestSuccess(res.status, parsedUrl.origin),
       };
     }
-
-    return {
-      success: false,
-      message: t.connectionTestHttpError(res.status),
-    };
   } catch {
+    // Fall through to Ollama native tags check before returning network error
+  }
+
+  // Fallback for native Ollama servers when /v1/models fails or returns non-200
+  try {
+    const ollamaRes = await fetchJsonWithTimeout(ollamaTagsUrl, headers, timeoutMs);
+    lastHttpStatus = ollamaRes.status;
+    if (ollamaRes.ok) {
+      let ollamaModels: string[] = [];
+      try {
+        const ollamaJson = (await ollamaRes.json()) as unknown;
+        ollamaModels = extractModelIdsFromPayload(ollamaJson);
+      } catch {
+        ollamaModels = [];
+      }
+      return {
+        success: true,
+        models: ollamaModels,
+        source: 'ollama_tags',
+        status: ollamaRes.status,
+        message: t.connectionTestSuccess(ollamaRes.status, parsedUrl.origin),
+      };
+    }
+  } catch {
+    // Handled below
+  }
+
+  if (typeof lastHttpStatus === 'number') {
     return {
       success: false,
-      message: t.connectionTestNetworkError,
+      models: [],
+      status: lastHttpStatus,
+      message: t.connectionTestHttpError(lastHttpStatus),
     };
   }
+
+  return {
+    success: false,
+    models: [],
+    message: t.connectionTestNetworkError,
+  };
 }
+
+export async function testAiConnectionEndpoint(
+  profile: AiConnectionProfile,
+  language: AppLanguage = 'zh-TW'
+): Promise<{
+  success: boolean;
+  message: string;
+  models?: string[];
+  source?: 'openai_models' | 'ollama_tags';
+}> {
+  assertAiModeAllowed();
+  const result = await fetchEndpointModels(profile, language, 5000);
+  return {
+    success: result.success,
+    message: result.message ?? '',
+    models: result.models,
+    source: result.source,
+  };
+}
+

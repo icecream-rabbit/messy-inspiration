@@ -102,20 +102,87 @@ export function parseFlexibleTimestamp(val: unknown, fallback: number): number {
  */
 export function unescapeLiteralNewlines(text: string): string {
   if (!text) return '';
-  if (!text.includes('\\n') && !text.includes('\\r\\n') && !text.includes('\\t')) {
-    return text.replace(/\r\n/g, '\n');
+  const normalized = text.replace(/\r\n/g, '\n');
+  if (
+    !normalized.includes('\\n') &&
+    !normalized.includes('\\r\\n') &&
+    !normalized.includes('\\t')
+  ) {
+    return normalized;
   }
-  // Only decode if literal escaped newlines appear outside explicit code fences
-  return text
-    .replace(/\r\n/g, '\n')
-    .replace(/\\r\\n/g, '\n')
-    .replace(/\\n/g, '\n')
-    .replace(/\\t/g, '\t');
+  // Keep literal escape sequences untouched inside explicit fenced code blocks
+  const segments = normalized.split(/(```[\s\S]*?```)/g);
+  return segments
+    .map((seg) => {
+      if (seg.startsWith('```') && seg.endsWith('```')) return seg;
+      return seg
+        .replace(/\\r\\n/g, '\n')
+        .replace(/\\n/g, '\n')
+        .replace(/\\t/g, '\t');
+    })
+    .join('');
+}
+
+function structuredTableObjectToMarkdown(obj: Record<string, unknown>): string | null {
+  const rawHeaders = Array.isArray(obj.headers)
+    ? obj.headers
+    : Array.isArray(obj.columns)
+      ? obj.columns
+      : null;
+  const rawRows = Array.isArray(obj.rows) ? obj.rows : null;
+  if (!rawHeaders || !rawRows || rawHeaders.length === 0) return null;
+  const headers = rawHeaders.map((h) => String(h ?? '').trim().replace(/(?<!\\)\|/g, '\\|'));
+  const colCount = headers.length;
+  const lines = [
+    `| ${headers.join(' | ')} |`,
+    `| ${headers.map(() => '---').join(' | ')} |`,
+  ];
+  for (const row of rawRows) {
+    if (Array.isArray(row)) {
+      const cells = Array.from({ length: colCount }, (_, idx) =>
+        String(row[idx] ?? '').trim().replace(/(?<!\\)\|/g, '\\|')
+      );
+      lines.push(`| ${cells.join(' | ')} |`);
+    } else if (row && typeof row === 'object') {
+      const rowObj = row as Record<string, unknown>;
+      const cells = headers.map((h) =>
+        String(rowObj[h] ?? '').trim().replace(/(?<!\\)\|/g, '\\|')
+      );
+      lines.push(`| ${cells.join(' | ')} |`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function extractRichPartText(part: unknown): string {
+  if (typeof part === 'string') return part;
+  if (!part || typeof part !== 'object') return '';
+  const pObj = part as Record<string, unknown>;
+  const partType = typeof pObj.type === 'string' ? pObj.type.toLowerCase() : '';
+
+  if (partType === 'table' || (Array.isArray(pObj.headers) && Array.isArray(pObj.rows))) {
+    const tbl = structuredTableObjectToMarkdown(pObj);
+    if (tbl) return tbl;
+  }
+  if (partType === 'code' || (typeof pObj.code === 'string' && !pObj.text)) {
+    const lang = typeof pObj.language === 'string' ? pObj.language.trim() : '';
+    const code = typeof pObj.code === 'string' ? pObj.code : typeof pObj.text === 'string' ? pObj.text : '';
+    if (code) return `\`\`\`${lang}\n${code}\n\`\`\``;
+  }
+  if (typeof pObj.markdown === 'string') return pObj.markdown;
+  if (typeof pObj.text === 'string') return pObj.text;
+  if (typeof pObj.content === 'string') return pObj.content;
+  if (Array.isArray(pObj.content)) {
+    return pObj.content.map(extractRichPartText).filter(Boolean).join('\n\n');
+  }
+  if (typeof pObj.value === 'string') return pObj.value;
+  return '';
 }
 
 function extractTurnText(item: Record<string, unknown>): string {
   const candidates = [
     item.say,
+    item.markdown,
     item.text,
     item.content,
     item.parts,
@@ -123,31 +190,25 @@ function extractTurnText(item: Record<string, unknown>): string {
     item.body,
   ];
   for (const val of candidates) {
-    if (typeof val === 'string') return val;
+    if (typeof val === 'string' && val.length > 0) return val;
     if (Array.isArray(val)) {
-      const joined = val
-        .map((part) => {
-          if (typeof part === 'string') return part;
-          if (part && typeof part === 'object') {
-            const pObj = part as Record<string, unknown>;
-            if (typeof pObj.text === 'string') return pObj.text;
-            if (typeof pObj.content === 'string') return pObj.content;
-          }
-          return '';
-        })
-        .filter(Boolean)
-        .join('\n');
+      const joined = val.map(extractRichPartText).filter(Boolean).join('\n\n');
       if (joined) return joined;
     }
     if (val && typeof val === 'object') {
       const obj = val as Record<string, unknown>;
+      const tbl = structuredTableObjectToMarkdown(obj);
+      if (tbl) return tbl;
       if (Array.isArray(obj.parts)) {
-        const partsText = obj.parts
-          .filter((p): p is string => typeof p === 'string')
-          .join('\n');
+        const partsText = obj.parts.map(extractRichPartText).filter(Boolean).join('\n\n');
         if (partsText) return partsText;
       }
+      if (typeof obj.markdown === 'string') return obj.markdown;
       if (typeof obj.text === 'string') return obj.text;
+      if (typeof obj.code === 'string') {
+        const lang = typeof obj.language === 'string' ? obj.language.trim() : '';
+        return `\`\`\`${lang}\n${obj.code}\n\`\`\``;
+      }
     }
   }
   return '';
@@ -505,9 +566,11 @@ export function resolveReadableArchiveTranscript(
       }
     }
 
-    // 3. Normal already-structured message (still decode literal \n\n if double-escaped from JSON)
+    // 3. Normal already-structured message (decode literal \n or \t when exported from JSON strings)
+    const hasEscapedNewlines =
+      rawContent.includes('\\n') || rawContent.includes('\\r\\n');
     const decodedBody =
-      detectedFormat === 'json' && rawContent.includes('\\n\\n')
+      detectedFormat === 'json' && hasEscapedNewlines
         ? unescapeLiteralNewlines(rawContent)
         : rawContent.replace(/\r\n/g, '\n');
 

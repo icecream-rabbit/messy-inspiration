@@ -4,6 +4,8 @@ import {
   ArchiveBeautifiedTurn,
   ArchiveMessage,
   ArchiveRecord,
+  ArchiveTableSourceMap,
+  ArchiveWordingAudit,
   BeautifyProvenance,
 } from '../types/models';
 import {
@@ -44,12 +46,71 @@ const CJK_MIDDOT_BULLET_RE = /^(・)([^\s・].*)$/;
 const ORDERED_MARKER_RE = /^([0-9０-９]{1,3})([.)、．])\s*(.*)$/;
 const PAREN_ORDERED_MARKER_RE = /^\(([0-9０-９]{1,3})\)\s+(.*)$/;
 const QUOTE_MARKER_RE = /^(?:([>])\s+|([｜])\s*)(.+)$/;
-const EXISTING_HEADING_RE = /^(#{1,4})\s+(.+)$/;
+const EXISTING_HEADING_RE = /^(#{1,6})\s+(.+)$/;
 const EXPLICIT_SECTION_HEADING_RE =
   /^(第[一二三四五六七八九十百千0-9０-９]+[章節回部篇條項](\s+.*|[:：].*)?|(Part|Chapter|Section|Step|Phase)\s+[0-9IVX]+(\s*[:：\-—].*)?)$/i;
 const SENTENCE_END_RE = /[。！？.!?;；,，]$/;
 const GREETING_OR_SHORT_REPLY_RE =
   /^(hi|hello|hey|thanks|thank you|ok|okay|yes|no|sure|好的|好|可以|是的|不是|沒問題|謝謝|來|嗨|你好|哈囉|嗯|對|對啊|當然)[!！。.~～?？]*$/i;
+
+// ASCII / Unicode box-drawing border lines (e.g. +---+---+, ┌───┬───┐, ├───┼───┤, └───┴───┘)
+const ASCII_BOX_BORDER_RE = /^([+\-=_|┌┐└┘├┤┬┴┼─═╔╗╚╝╠╣╦╩╬]+)$/;
+const ASCII_BOX_HAS_INTERSECTION_RE = /[+┬┴┼╦╩╬┌┐└┘├┤╔╗╚╝╠╣]/;
+const ASCII_BOX_HAS_HORIZONTAL_RE = /[-=─═]/;
+
+function isAsciiBoxBorderLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (trimmed.length < 5) return false;
+  if (!ASCII_BOX_BORDER_RE.test(trimmed)) return false;
+  return (
+    ASCII_BOX_HAS_INTERSECTION_RE.test(trimmed) &&
+    ASCII_BOX_HAS_HORIZONTAL_RE.test(trimmed)
+  );
+}
+
+function isUnicodeBoxDataRow(line: string): boolean {
+  const trimmed = line.trim();
+  return (
+    (trimmed.startsWith('│') && trimmed.endsWith('│') && trimmed.length >= 3) ||
+    (trimmed.startsWith('║') && trimmed.endsWith('║') && trimmed.length >= 3)
+  );
+}
+
+function isAnyBoxTableDataRow(line: string): boolean {
+  const trimmed = line.trim();
+  if (isUnicodeBoxDataRow(trimmed)) return true;
+  return trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.length >= 3;
+}
+
+function splitBoxCells(rawLine: string): string[] {
+  const trimmed = rawLine.trim();
+  const sepChar =
+    trimmed.startsWith('│') ? '│' : trimmed.startsWith('║') ? '║' : '|';
+  if (sepChar === '|') {
+    return splitPipeCells(trimmed);
+  }
+  const inner = trimmed.slice(1, trimmed.endsWith(sepChar) ? -1 : undefined);
+  return inner.split(sepChar).map((c) => c.trim());
+}
+
+/**
+ * Normalizes leading indentation of a line (tabs -> 2 spaces) so nested list
+ * hierarchy is preserved faithfully instead of being flattened.
+ */
+function extractNormalizedIndent(line: string): string {
+  const m = line.match(/^([ \t]*)/);
+  if (!m || !m[1]) return '';
+  return m[1].replace(/\t/g, '  ');
+}
+
+function isListMarkerLine(trimmed: string): boolean {
+  return (
+    BULLET_MARKER_RE.test(trimmed) ||
+    CJK_MIDDOT_BULLET_RE.test(trimmed) ||
+    ORDERED_MARKER_RE.test(trimmed) ||
+    PAREN_ORDERED_MARKER_RE.test(trimmed)
+  );
+}
 
 /**
  * Conservative heuristic for code-like lines when plain text lacks explicit ``` fences.
@@ -59,6 +120,10 @@ function isStronglyCodeLikeLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed) return false;
   if (/^```/.test(trimmed)) return false;
+
+  // Never misclassify list items or box borders as code
+  if (isListMarkerLine(trimmed)) return false;
+  if (isAsciiBoxBorderLine(trimmed) || isUnicodeBoxDataRow(trimmed)) return false;
 
   // Strongly typed / keyword-led code declarations
   if (
@@ -98,14 +163,16 @@ function isLikelyPlainTextHeading(
   nextLine: string | undefined,
   nextNonEmptyLine: string | undefined
 ): boolean {
+  // Never promote indented lines into headings
+  if (/^(\t| {2,})\S/.test(line)) return false;
   const trimmed = line.trim();
   if (!trimmed) return false;
   if (trimmed.length < 2 || trimmed.length > 42) return false;
   if (EXISTING_HEADING_RE.test(trimmed)) return false;
-  if (BULLET_MARKER_RE.test(trimmed) || CJK_MIDDOT_BULLET_RE.test(trimmed)) return false;
-  if (ORDERED_MARKER_RE.test(trimmed) || PAREN_ORDERED_MARKER_RE.test(trimmed)) return false;
+  if (isListMarkerLine(trimmed)) return false;
   if (QUOTE_MARKER_RE.test(trimmed)) return false;
   if (isStronglyCodeLikeLine(line)) return false;
+  if (isAsciiBoxBorderLine(trimmed) || isUnicodeBoxDataRow(trimmed)) return false;
   if (GREETING_OR_SHORT_REPLY_RE.test(trimmed)) return false;
 
   // Must actually introduce following content (never turn the final line into a heading)
@@ -122,12 +189,7 @@ function isLikelyPlainTextHeading(
   // Short label ending with colon followed immediately or after blank line by content/list
   if (/[:：]$/.test(trimmed) && trimmed.length <= 32 && prevLineBlankOrStart) {
     const nextTrim = nextNonEmptyLine.trim();
-    const nextIsStructured =
-      BULLET_MARKER_RE.test(nextTrim) ||
-      CJK_MIDDOT_BULLET_RE.test(nextTrim) ||
-      ORDERED_MARKER_RE.test(nextTrim) ||
-      PAREN_ORDERED_MARKER_RE.test(nextTrim) ||
-      nextTrim.length >= 8;
+    const nextIsStructured = isListMarkerLine(nextTrim) || nextTrim.length >= 8;
     if (nextIsStructured) return true;
   }
 
@@ -142,9 +204,7 @@ function isLikelyPlainTextHeading(
     const nextTrim = nextNonEmptyLine.trim();
     const introducesLongerBody =
       nextTrim.length >= trimmed.length + 12 ||
-      BULLET_MARKER_RE.test(nextTrim) ||
-      ORDERED_MARKER_RE.test(nextTrim) ||
-      PAREN_ORDERED_MARKER_RE.test(nextTrim) ||
+      isListMarkerLine(nextTrim) ||
       nextTrim.length >= 24;
     if (introducesLongerBody) return true;
   }
@@ -224,15 +284,15 @@ function formatAsMarkdownTable(rows: string[][]): string[] {
 function splitMultiSpaceAlignedLine(
   line: string
 ): { cells: string[]; offsets: number[] } | null {
-  if (!line.trim() || !/ {2,}/.test(line)) return null;
-  if (BULLET_MARKER_RE.test(line.trim()) || CJK_MIDDOT_BULLET_RE.test(line.trim())) return null;
-  if (ORDERED_MARKER_RE.test(line.trim()) || PAREN_ORDERED_MARKER_RE.test(line.trim())) return null;
-  if (QUOTE_MARKER_RE.test(line.trim())) return null;
+  const trimmed = line.trim();
+  if (!trimmed || !/ {2,}/.test(line)) return null;
+  if (isListMarkerLine(trimmed)) return null;
+  if (QUOTE_MARKER_RE.test(trimmed)) return null;
   if (isStronglyCodeLikeLine(line)) return null;
+  if (isAsciiBoxBorderLine(trimmed) || isUnicodeBoxDataRow(trimmed)) return null;
 
   const cells: string[] = [];
   const offsets: number[] = [];
-  // Walk manually so single spaces stay inside cells while 2+ spaces split columns
   let i = 0;
   while (i < line.length && line[i] === ' ') i++;
   while (i < line.length) {
@@ -255,27 +315,64 @@ function splitMultiSpaceAlignedLine(
   return cells.length >= 2 ? { cells, offsets } : null;
 }
 
+function buildSourceMap(
+  tableIndex: number,
+  method: ArchiveTableSourceMap['method'],
+  confidence: 'high' | 'medium',
+  headerCells: string[],
+  dataRows: Array<{ cells: string[]; lineIndex: number; rawLine: string }>
+): ArchiveTableSourceMap {
+  return {
+    tableIndex,
+    headers: headerCells,
+    rows: dataRows.map((r) => ({
+      cells: r.cells,
+      sourceLineIndices: [r.lineIndex],
+      sourceExcerpt: r.rawLine.trim(),
+    })),
+    confidence,
+    method,
+  };
+}
+
 type TableAttemptResult =
-  | { kind: 'table'; linesConsumed: number; outputLines: string[] }
+  | {
+      kind: 'table';
+      linesConsumed: number;
+      outputLines: string[];
+      sourceMap: ArchiveTableSourceMap;
+    }
   | { kind: 'ambiguous'; linesConsumed: number; outputLines: string[] }
   | { kind: 'none' };
 
 /**
  * Strictly conservative table detector for plain-text TXT turns.
- * - Preserves existing GFM Markdown tables verbatim.
+ * - Preserves existing GFM Markdown tables (with or without outer pipes).
+ * - Reconstructs ASCII/Unicode box tables (`+---+` / `┌─┬─┐` / `│ a │ b │`).
  * - Reconstructs pipe, tab, or strictly aligned multi-space tables ONLY when
  *   there are >= 3 consecutive rows with consistent column count >= 2.
- * - Marks inconsistent pipe/tab/multi-space blocks as `ambiguous` and retains
- *   original lines verbatim instead of guessing structure.
+ * - Marks inconsistent blocks as `ambiguous` and retains original lines verbatim.
  */
 function tryReconstructPlainTextTable(
   lines: string[],
-  startIdx: number
+  startIdx: number,
+  lineOffset: number,
+  nextTableIndex: number
 ): TableAttemptResult {
-  // Case A: Existing GFM Markdown table — preserve verbatim
+  const firstLine = lines[startIdx];
+  const firstTrim = firstLine.trim();
+
+  // Never swallow indented or top-level list items into table heuristics
+  if (isListMarkerLine(firstTrim)) {
+    return { kind: 'none' };
+  }
+
+  // Case A: Existing GFM Markdown table — preserve verbatim (supports with or without outer pipes)
   if (isExistingMarkdownTableStart(lines, startIdx)) {
-    const colCount = splitPipeCells(lines[startIdx]).length;
+    const headerCells = splitPipeCells(lines[startIdx]);
+    const colCount = headerCells.length;
     const rawTableLines = [lines[startIdx], lines[startIdx + 1]];
+    const dataRows: Array<{ cells: string[]; lineIndex: number; rawLine: string }> = [];
     let j = startIdx + 2;
     while (j < lines.length) {
       const cur = lines[j].trim();
@@ -283,34 +380,69 @@ function tryReconstructPlainTextTable(
       const cells = splitPipeCells(cur);
       if (cells.length !== colCount && cells.length < 2) break;
       rawTableLines.push(lines[j]);
+      dataRows.push({
+        cells: Array.from({ length: colCount }, (_, idx) => cells[idx] ?? ''),
+        lineIndex: lineOffset + j,
+        rawLine: lines[j],
+      });
       j++;
     }
-    return { kind: 'table', linesConsumed: j - startIdx, outputLines: rawTableLines };
+    return {
+      kind: 'table',
+      linesConsumed: j - startIdx,
+      outputLines: rawTableLines,
+      sourceMap: buildSourceMap(nextTableIndex, 'markdown', 'high', headerCells, dataRows),
+    };
   }
 
-  // Case B: Consistent pipe-delimited block without separator row
-  const firstTrim = lines[startIdx].trim();
-  if (firstTrim.includes('|') && !firstTrim.startsWith('> ')) {
+  // Case A2: ASCII / Unicode box-drawing table (`+---+` / `┌───┬───┐` / `│ col │ col │`)
+  if (isAsciiBoxBorderLine(firstTrim) || isUnicodeBoxDataRow(firstTrim)) {
     let j = startIdx;
     const blockLines: string[] = [];
+    const dataEntries: Array<{ cells: string[]; lineIndex: number; rawLine: string }> = [];
+    let sawBorder = false;
+
     while (j < lines.length) {
       const curTrim = lines[j].trim();
-      if (!curTrim || !curTrim.includes('|') || curTrim.startsWith('> ')) break;
-      blockLines.push(lines[j]);
-      j++;
+      if (!curTrim) break;
+      if (isAsciiBoxBorderLine(curTrim)) {
+        sawBorder = true;
+        blockLines.push(lines[j]);
+        j++;
+        continue;
+      }
+      if (isAnyBoxTableDataRow(curTrim)) {
+        blockLines.push(lines[j]);
+        dataEntries.push({
+          cells: splitBoxCells(lines[j]),
+          lineIndex: lineOffset + j,
+          rawLine: lines[j],
+        });
+        j++;
+        continue;
+      }
+      break;
     }
-    if (blockLines.length >= 2) {
-      const rowCells = blockLines.map(splitPipeCells);
-      const colCounts = rowCells.map((r) => r.length);
+
+    if (dataEntries.length >= 2 && (sawBorder || isUnicodeBoxDataRow(firstTrim))) {
+      const colCounts = dataEntries.map((r) => r.cells.length);
       const allSameCount = colCounts.every((c) => c === colCounts[0] && c >= 2);
-      if (blockLines.length >= 3 && allSameCount) {
+      if (allSameCount) {
+        const headerRow = dataEntries[0];
+        const bodyRows = dataEntries.slice(1);
         return {
           kind: 'table',
           linesConsumed: blockLines.length,
-          outputLines: formatAsMarkdownTable(rowCells),
+          outputLines: formatAsMarkdownTable(dataEntries.map((e) => e.cells)),
+          sourceMap: buildSourceMap(
+            nextTableIndex,
+            'ascii_box',
+            'high',
+            headerRow.cells,
+            bodyRows
+          ),
         };
       }
-      // Inconsistent pipe columns or only 2 rows -> keep verbatim, flag ambiguity
       return {
         kind: 'ambiguous',
         linesConsumed: blockLines.length,
@@ -319,29 +451,83 @@ function tryReconstructPlainTextTable(
     }
   }
 
-  // Case C: Consistent tab-delimited block
-  if (lines[startIdx].includes('\t') && !/^\t+\S[^ \t]*$/.test(lines[startIdx])) {
+  // Case B: Consistent pipe-delimited block without separator row
+  if (firstTrim.includes('|') && !firstTrim.startsWith('> ')) {
+    let j = startIdx;
+    const blockLines: string[] = [];
+    const dataEntries: Array<{ cells: string[]; lineIndex: number; rawLine: string }> = [];
+    while (j < lines.length) {
+      const curTrim = lines[j].trim();
+      if (!curTrim || !curTrim.includes('|') || curTrim.startsWith('> ')) break;
+      blockLines.push(lines[j]);
+      dataEntries.push({
+        cells: splitPipeCells(lines[j]),
+        lineIndex: lineOffset + j,
+        rawLine: lines[j],
+      });
+      j++;
+    }
+    if (blockLines.length >= 2) {
+      const colCounts = dataEntries.map((r) => r.cells.length);
+      const allSameCount = colCounts.every((c) => c === colCounts[0] && c >= 2);
+      if (blockLines.length >= 3 && allSameCount) {
+        return {
+          kind: 'table',
+          linesConsumed: blockLines.length,
+          outputLines: formatAsMarkdownTable(dataEntries.map((r) => r.cells)),
+          sourceMap: buildSourceMap(
+            nextTableIndex,
+            'pipe',
+            'high',
+            dataEntries[0].cells,
+            dataEntries.slice(1)
+          ),
+        };
+      }
+      return {
+        kind: 'ambiguous',
+        linesConsumed: blockLines.length,
+        outputLines: blockLines,
+      };
+    }
+  }
+
+  // Case C: Consistent tab-delimited block (skip leading-tab-only list or code lines)
+  if (firstLine.includes('\t') && !/^\t+\S[^ \t]*$/.test(firstLine)) {
     let j = startIdx;
     const blockLines: string[] = [];
     while (j < lines.length) {
       const cur = lines[j];
-      if (!cur.trim() || !cur.includes('\t')) break;
+      const curTrim = cur.trim();
+      if (!curTrim || !cur.includes('\t') || isListMarkerLine(curTrim)) break;
       blockLines.push(cur);
       j++;
     }
     if (blockLines.length >= 2) {
-      const rowCells = blockLines.map((l) => l.split('\t').map((c) => c.trim()));
-      const colCounts = rowCells.map((r) => r.length);
+      const dataEntries = blockLines.map((l, idx) => ({
+        cells: l.split('\t').map((c) => c.trim()),
+        lineIndex: lineOffset + startIdx + idx,
+        rawLine: l,
+      }));
+      const colCounts = dataEntries.map((r) => r.cells.length);
       const hasMultipleCols = colCounts.every((c) => c >= 2);
       const allSameCount = hasMultipleCols && colCounts.every((c) => c === colCounts[0]);
-      // Reject lines that are all single-value leading-tab indents
-      const looksLikeIndentedCode = blockLines.every((l) => /^\t+/.test(l) && l.trim().split('\t').length === 1);
+      const looksLikeIndentedCode = blockLines.every(
+        (l) => /^\t+/.test(l) && l.trim().split('\t').length === 1
+      );
       if (!looksLikeIndentedCode) {
         if (blockLines.length >= 3 && allSameCount) {
           return {
             kind: 'table',
             linesConsumed: blockLines.length,
-            outputLines: formatAsMarkdownTable(rowCells),
+            outputLines: formatAsMarkdownTable(dataEntries.map((r) => r.cells)),
+            sourceMap: buildSourceMap(
+              nextTableIndex,
+              'tab',
+              'high',
+              dataEntries[0].cells,
+              dataEntries.slice(1)
+            ),
           };
         }
         return {
@@ -354,32 +540,39 @@ function tryReconstructPlainTextTable(
   }
 
   // Case D: Strictly aligned multi-space columns (>= 3 rows, exact col count, aligned offsets)
-  const firstParsed = splitMultiSpaceAlignedLine(lines[startIdx]);
+  const firstParsed = splitMultiSpaceAlignedLine(firstLine);
   if (firstParsed) {
     let j = startIdx;
     const blockLines: string[] = [];
-    const parsedRows: Array<{ cells: string[]; offsets: number[] }> = [];
+    const parsedRows: Array<{
+      cells: string[];
+      offsets: number[];
+      lineIndex: number;
+      rawLine: string;
+    }> = [];
     while (j < lines.length) {
       const cur = lines[j];
       if (!cur.trim()) break;
       const p = splitMultiSpaceAlignedLine(cur);
       if (!p) break;
       blockLines.push(cur);
-      parsedRows.push(p);
+      parsedRows.push({ ...p, lineIndex: lineOffset + j, rawLine: cur });
       j++;
     }
     if (blockLines.length >= 2) {
       const targetCols = parsedRows[0].cells.length;
-      const allSameCount = parsedRows.every((r) => r.cells.length === targetCols && targetCols >= 2);
+      const allSameCount = parsedRows.every(
+        (r) => r.cells.length === targetCols && targetCols >= 2
+      );
       const offsetsConsistent =
         allSameCount &&
         Array.from({ length: targetCols - 1 }, (_, idx) => idx + 1).every((colIdx) => {
           const vals = parsedRows.map((r) => r.offsets[colIdx]);
           return Math.max(...vals) - Math.min(...vals) <= 2;
         });
+      const flatCells = parsedRows.flatMap((r) => r.cells);
       const avgCellLen =
-        parsedRows.flatMap((r) => r.cells).reduce((acc, c) => acc + c.length, 0) /
-        Math.max(1, parsedRows.flatMap((r) => r.cells).length);
+        flatCells.reduce((acc, c) => acc + c.length, 0) / Math.max(1, flatCells.length);
       const looksLikeProse =
         avgCellLen > 45 ||
         parsedRows.some((r) => r.cells.some((c) => /[。！？]$/.test(c)));
@@ -389,16 +582,24 @@ function tryReconstructPlainTextTable(
           kind: 'table',
           linesConsumed: blockLines.length,
           outputLines: formatAsMarkdownTable(parsedRows.map((r) => r.cells)),
+          sourceMap: buildSourceMap(
+            nextTableIndex,
+            'aligned_columns',
+            'medium',
+            parsedRows[0].cells,
+            parsedRows.slice(1).map((r) => ({
+              cells: r.cells,
+              lineIndex: r.lineIndex,
+              rawLine: r.rawLine,
+            }))
+          ),
         };
       }
-      // Inconsistent alignment/spacing -> retain original lines verbatim & flag ambiguity
-      if (blockLines.length >= 2) {
-        return {
-          kind: 'ambiguous',
-          linesConsumed: blockLines.length,
-          outputLines: blockLines,
-        };
-      }
+      return {
+        kind: 'ambiguous',
+        linesConsumed: blockLines.length,
+        outputLines: blockLines,
+      };
     }
   }
 
@@ -406,22 +607,30 @@ function tryReconstructPlainTextTable(
 }
 
 /**
- * Counts existing Markdown structural blocks without rewriting a single word.
- * Used for structured JSON imports so we preserve original source structure honestly.
+ * Counts existing Markdown structural blocks and collects source maps for existing
+ * Markdown tables without rewriting a single word.
  */
-function countStructuredMarkdownBlocks(content: string): FormatBlockStats {
+function inspectStructuredMarkdownBlocks(content: string): {
+  stats: FormatBlockStats;
+  tableSourceMaps: ArchiveTableSourceMap[];
+} {
   const normalized = (content ?? '').replace(/\r\n/g, '\n');
   let headingsCount = 0;
   let listsCount = 0;
   let quotesCount = 0;
   let tablesCount = 0;
   let codeBlocksCount = 0;
+  const tableSourceMaps: ArchiveTableSourceMap[] = [];
 
   const segments = normalized.split(/(```[\s\S]*?```)/g);
+  let globalLineOffset = 0;
+
   for (const seg of segments) {
     if (!seg) continue;
+    const segLineCount = seg.split('\n').length - 1;
     if (seg.startsWith('```') && seg.endsWith('```')) {
       codeBlocksCount += 1;
+      globalLineOffset += segLineCount;
       continue;
     }
     const lines = seg.split('\n');
@@ -439,6 +648,9 @@ function countStructuredMarkdownBlocks(content: string): FormatBlockStats {
         continue;
       }
       if (isExistingMarkdownTableStart(lines, i)) {
+        const headerCells = splitPipeCells(lines[i]);
+        const colCount = headerCells.length;
+        const dataRows: Array<{ cells: string[]; lineIndex: number; rawLine: string }> = [];
         tablesCount += 1;
         inBullet = false;
         inOrdered = false;
@@ -450,8 +662,23 @@ function countStructuredMarkdownBlocks(content: string): FormatBlockStats {
           lines[i].trim().includes('|') &&
           !isPipeSeparatorLine(lines[i].trim())
         ) {
+          const cells = splitPipeCells(lines[i]);
+          dataRows.push({
+            cells: Array.from({ length: colCount }, (_, idx) => cells[idx] ?? ''),
+            lineIndex: globalLineOffset + i,
+            rawLine: lines[i],
+          });
           i += 1;
         }
+        tableSourceMaps.push(
+          buildSourceMap(
+            tableSourceMaps.length,
+            'markdown',
+            'high',
+            headerCells,
+            dataRows
+          )
+        );
         continue;
       }
       if (EXISTING_HEADING_RE.test(trimmed)) {
@@ -481,28 +708,34 @@ function countStructuredMarkdownBlocks(content: string): FormatBlockStats {
       }
       i += 1;
     }
+    globalLineOffset += segLineCount;
   }
 
   return {
-    headingsCount,
-    listsCount,
-    quotesCount,
-    tablesCount,
-    codeBlocksCount,
-    ambiguousParagraphsPreserved: 0,
-    ambiguousTablesPreserved: 0,
+    stats: {
+      headingsCount,
+      listsCount,
+      quotesCount,
+      tablesCount,
+      codeBlocksCount,
+      ambiguousParagraphsPreserved: 0,
+      ambiguousTablesPreserved: 0,
+    },
+    tableSourceMaps,
   };
 }
 
 /**
  * Conservatively recovers formatting clues from plain-text TXT turns.
  * - Never summarizes, deletes, reorders, or paraphrases words.
+ * - Preserves leading indentation for nested bullet & ordered lists.
  * - Never touches text inside existing ``` code fences.
  * - Keeps ambiguous lines and ambiguous table-like blocks as ordinary text.
  */
 export function conservativelyFormatPlainText(rawContent: string): {
   formatted: string;
   stats: FormatBlockStats;
+  tableSourceMaps: ArchiveTableSourceMap[];
 } {
   const normalized = (rawContent ?? '').replace(/\r\n/g, '\n');
   if (!normalized.trim()) {
@@ -517,6 +750,7 @@ export function conservativelyFormatPlainText(rawContent: string): {
         ambiguousParagraphsPreserved: 0,
         ambiguousTablesPreserved: 0,
       },
+      tableSourceMaps: [],
     };
   }
 
@@ -529,16 +763,20 @@ export function conservativelyFormatPlainText(rawContent: string): {
     ambiguousParagraphsPreserved: 0,
     ambiguousTablesPreserved: 0,
   };
+  const tableSourceMaps: ArchiveTableSourceMap[] = [];
 
   // Preserve fenced code blocks untouched
   const segments = normalized.split(/(```[\s\S]*?```)/g);
   const outSegments: string[] = [];
+  let globalLineOffset = 0;
 
   for (const seg of segments) {
     if (!seg) continue;
+    const segLineCount = seg.split('\n').length - 1;
     if (seg.startsWith('```') && seg.endsWith('```')) {
       stats.codeBlocksCount += 1;
       outSegments.push(seg);
+      globalLineOffset += segLineCount;
       continue;
     }
 
@@ -559,6 +797,7 @@ export function conservativelyFormatPlainText(rawContent: string): {
     while (i < lines.length) {
       const line = lines[i];
       const trimmed = line.trim();
+      const leadingIndent = extractNormalizedIndent(line);
 
       if (!trimmed) {
         outLines.push('');
@@ -589,7 +828,6 @@ export function conservativelyFormatPlainText(rawContent: string): {
           const cur = lines[j];
           const curTrim = cur.trim();
           if (!curTrim) {
-            // Allow a single blank line only if immediately followed by another code line
             if (j + 1 < lines.length && isStronglyCodeLikeLine(lines[j + 1])) {
               blockLines.push('');
               j += 1;
@@ -619,9 +857,15 @@ export function conservativelyFormatPlainText(rawContent: string): {
       }
 
       // 2.5 Conservative table detection (runs before quote check so `| a | b |` isn't treated as a quote)
-      const tableAttempt = tryReconstructPlainTextTable(lines, i);
+      const tableAttempt = tryReconstructPlainTextTable(
+        lines,
+        i,
+        globalLineOffset,
+        tableSourceMaps.length
+      );
       if (tableAttempt.kind === 'table') {
         stats.tablesCount += 1;
+        tableSourceMaps.push(tableAttempt.sourceMap);
         outLines.push(...tableAttempt.outputLines);
         inBulletRun = false;
         inOrderedRun = false;
@@ -652,15 +896,19 @@ export function conservativelyFormatPlainText(rawContent: string): {
         continue;
       }
 
-      // 4. Obvious bullet list line
+      // 4. Obvious bullet list line (preserves leading indentation for nested lists!)
       const bulletMatch = trimmed.match(BULLET_MARKER_RE);
       const cjkBulletMatch = !bulletMatch
         ? trimmed.match(CJK_MIDDOT_BULLET_RE)
         : null;
       if (bulletMatch || cjkBulletMatch) {
         const body = bulletMatch ? bulletMatch[2] : cjkBulletMatch![2];
-        if (!inBulletRun) stats.listsCount += 1;
-        outLines.push(`- ${body}`);
+        if (!inBulletRun && leadingIndent.length === 0) {
+          stats.listsCount += 1;
+        } else if (!inBulletRun && !inOrderedRun) {
+          stats.listsCount += 1;
+        }
+        outLines.push(`${leadingIndent}- ${body}`);
         inBulletRun = true;
         inOrderedRun = false;
         inQuoteRun = false;
@@ -668,7 +916,7 @@ export function conservativelyFormatPlainText(rawContent: string): {
         continue;
       }
 
-      // 5. Obvious numbered list line (e.g., `1. `, `1) `, `1、`, `１．`, `(1) `)
+      // 5. Obvious numbered list line (preserves leading indentation for nested lists!)
       const ordMatch = trimmed.match(ORDERED_MARKER_RE);
       const parenOrdMatch = !ordMatch
         ? trimmed.match(PAREN_ORDERED_MARKER_RE)
@@ -677,8 +925,12 @@ export function conservativelyFormatPlainText(rawContent: string): {
         const num = normalizeDigits((ordMatch ?? parenOrdMatch)![1]);
         const body = ordMatch ? ordMatch[3] : parenOrdMatch![2];
         if (body.trim().length > 0) {
-          if (!inOrderedRun) stats.listsCount += 1;
-          outLines.push(`${num}. ${body}`);
+          if (!inOrderedRun && leadingIndent.length === 0) {
+            stats.listsCount += 1;
+          } else if (!inOrderedRun && !inBulletRun) {
+            stats.listsCount += 1;
+          }
+          outLines.push(`${leadingIndent}${num}. ${body}`);
           inOrderedRun = true;
           inBulletRun = false;
           inQuoteRun = false;
@@ -704,6 +956,7 @@ export function conservativelyFormatPlainText(rawContent: string): {
       // 7. Ambiguous short standalone line? Keep as ordinary paragraph and record uncertainty
       if (
         prevBlankOrStart &&
+        leadingIndent.length === 0 &&
         trimmed.length >= 2 &&
         trimmed.length <= 36 &&
         !SENTENCE_END_RE.test(trimmed) &&
@@ -722,11 +975,13 @@ export function conservativelyFormatPlainText(rawContent: string): {
     }
 
     outSegments.push(outLines.join('\n'));
+    globalLineOffset += segLineCount;
   }
 
   return {
     formatted: outSegments.join(''),
     stats,
+    tableSourceMaps,
   };
 }
 
@@ -740,21 +995,22 @@ export function stripFormattingMarkersForAudit(text: string): string {
     .split('\n')
     .filter((line) => {
       const t = line.trim();
-      if (t === '```') return false;
+      if (t === '```' || /^```[a-zA-Z0-9_+-]*$/.test(t)) return false;
       if (isPipeSeparatorLine(t)) return false;
+      if (isAsciiBoxBorderLine(t)) return false;
       return true;
     })
     .map((line) => {
       let cleaned = line.trim();
-      cleaned = cleaned.replace(/^#{1,4}\s+/, '');
+      cleaned = cleaned.replace(/^#{1,6}\s+/, '');
       cleaned = cleaned.replace(/^>\s+/, '');
       cleaned = cleaned.replace(/^[｜]\s*/, '');
       cleaned = cleaned.replace(/^([•・–▪◦●]|[-*])\s+/, '');
       cleaned = cleaned.replace(/^・([^\s・])/, '$1');
       cleaned = cleaned.replace(/^\(([0-9０-９]{1,3})\)\s+/, '');
       cleaned = cleaned.replace(/^([0-9０-９]{1,3})([.)、．])\s*/, '');
-      // Strip table cell separators/pipes purely for wording-preservation comparison
-      cleaned = cleaned.replace(/\\\|/g, ' ').replace(/[|\t]/g, ' ');
+      // Strip table cell separators/pipes/box-drawing walls purely for wording-preservation comparison
+      cleaned = cleaned.replace(/\\\|/g, ' ').replace(/[|\t│║]/g, ' ');
       return cleaned.trim();
     })
     .filter(Boolean)
@@ -771,6 +1027,34 @@ export function verifyWordingPreserved(
     stripFormattingMarkersForAudit(originalText) ===
     stripFormattingMarkersForAudit(beautifiedText)
   );
+}
+
+function buildDeterministicWordingAudit(
+  originalText: string,
+  beautifiedText: string
+): ArchiveWordingAudit {
+  const a = stripFormattingMarkersForAudit(originalText);
+  const b = stripFormattingMarkersForAudit(beautifiedText);
+  if (a === b) {
+    return { preserved: true, similarity: 1 };
+  }
+  const maxLen = Math.max(a.length, b.length, 1);
+  let matches = 0;
+  const freqA = new Map<string, number>();
+  for (const ch of a) freqA.set(ch, (freqA.get(ch) ?? 0) + 1);
+  for (const ch of b) {
+    const count = freqA.get(ch) ?? 0;
+    if (count > 0) {
+      matches += 1;
+      freqA.set(ch, count - 1);
+    }
+  }
+  const similarity = Number((matches / maxLen).toFixed(3));
+  return {
+    preserved: false,
+    similarity,
+    note: 'Detected formatting normalization difference from source text.',
+  };
 }
 
 /**
@@ -793,7 +1077,11 @@ function detectProvenance(
       Array.isArray(raw.chat_messages) ||
       Array.isArray(raw.conversation) ||
       Array.isArray(raw.turns) ||
-      Array.isArray(raw.contents)
+      Array.isArray(raw.contents) ||
+      Array.isArray(raw.history) ||
+      Array.isArray(raw.dialogue) ||
+      Array.isArray(raw.entries) ||
+      Array.isArray(raw.records)
     ) {
       return 'structured_source';
     }
@@ -811,11 +1099,21 @@ function tryRecoverFromRawJson(
   defaults?: { userLabel?: string; assistantLabel?: string }
 ) {
   if (sourceMessages.length !== 1 || !record.raw_json) return null;
+  const raw = record.raw_json as Record<string, unknown>;
+  const dataObj =
+    raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
+      ? (raw.data as Record<string, unknown>)
+      : null;
   const candidate =
-    record.raw_json.messages ??
-    record.raw_json.turns ??
-    record.raw_json.chat_messages ??
-    record.raw_json.conversation;
+    raw.messages ??
+    raw.turns ??
+    raw.chat_messages ??
+    raw.conversation ??
+    raw.history ??
+    raw.dialogue ??
+    raw.entries ??
+    raw.records ??
+    dataObj?.messages;
   if (!Array.isArray(candidate) || candidate.length < 2) return null;
   const parsed = parseTurnArray(candidate, sourceMessages[0].timestamp, defaults);
   if (!parsed || parsed.length < 2) return null;
@@ -906,13 +1204,13 @@ export function beautifyArchiveRecord(
 
   const turns: ArchiveBeautifiedTurn[] = baseTurns.map((turn, idx) => {
     if (provenance === 'structured_source') {
-      // Preserve structured source content verbatim; only normalize CRLF and literal double-escaped newlines
-      const preservedContent =
-        turn.content.includes('\\n\\n') && !turn.content.includes('```')
-          ? unescapeLiteralNewlines(turn.content)
-          : turn.content.replace(/\r\n/g, '\n');
+      // Preserve structured source content verbatim; decode literal escaped \n / \r\n / \t outside code fences
+      const preservedContent = /\\r?\\n/.test(turn.content)
+        ? unescapeLiteralNewlines(turn.content)
+        : turn.content.replace(/\r\n/g, '\n');
 
-      const st = countStructuredMarkdownBlocks(preservedContent);
+      const { stats: st, tableSourceMaps } =
+        inspectStructuredMarkdownBlocks(preservedContent);
       totalStats.headingsCount += st.headingsCount;
       totalStats.listsCount += st.listsCount;
       totalStats.quotesCount += st.quotesCount;
@@ -937,12 +1235,16 @@ export function beautifyArchiveRecord(
         recoveredCodeCount: st.codeBlocksCount,
         ambiguousParagraphCount: 0,
         ambiguousTableCount: 0,
+        tableSourceMaps: tableSourceMaps.length > 0 ? tableSourceMaps : undefined,
+        wordingAudit: { preserved: true, similarity: 1 },
         isUncertain: false,
       };
     }
 
     // Reconstructed plain-text path (TXT imports): conservative, zero-loss formatting recovery
-    const { formatted, stats } = conservativelyFormatPlainText(turn.content);
+    const { formatted, stats, tableSourceMaps } = conservativelyFormatPlainText(
+      turn.content
+    );
     const hasMultiLines = turn.content.replace(/\r\n/g, '\n').split('\n').length >= 4;
     const noHintsFound =
       stats.headingsCount === 0 &&
@@ -950,9 +1252,13 @@ export function beautifyArchiveRecord(
       stats.quotesCount === 0 &&
       stats.tablesCount === 0 &&
       stats.codeBlocksCount === 0;
+    const hasMediumConfidenceTable = tableSourceMaps.some(
+      (m) => m.confidence === 'medium'
+    );
     const isTurnUncertain =
       stats.ambiguousParagraphsPreserved > 0 ||
       stats.ambiguousTablesPreserved > 0 ||
+      hasMediumConfidenceTable ||
       (hasMultiLines && noHintsFound);
 
     if (isTurnUncertain) {
@@ -985,6 +1291,8 @@ export function beautifyArchiveRecord(
       recoveredCodeCount: stats.codeBlocksCount,
       ambiguousParagraphCount: stats.ambiguousParagraphsPreserved,
       ambiguousTableCount: stats.ambiguousTablesPreserved,
+      tableSourceMaps: tableSourceMaps.length > 0 ? tableSourceMaps : undefined,
+      wordingAudit: buildDeterministicWordingAudit(turn.content, formatted),
       isUncertain: isTurnUncertain,
     };
   });
@@ -992,6 +1300,7 @@ export function beautifyArchiveRecord(
   return {
     version: 1,
     createdAt: Date.now(),
+    mode: 'deterministic',
     provenance,
     sourceFormat: recoveredFromRawJson ? 'json' : resolved.detectedFormat,
     sourceVersionUsed,

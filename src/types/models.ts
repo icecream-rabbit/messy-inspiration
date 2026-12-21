@@ -252,7 +252,37 @@ export interface ArchiveTag {
 
 export type PreviewMediaDisplayMode = 'album' | 'captions';
 
-export type BeautifyProvenance = 'structured_source' | 'reconstructed_plaintext';
+export type BeautifyProvenance =
+  | 'structured_source'
+  | 'reconstructed_plaintext'
+  | 'ai_assisted';
+
+export interface ArchiveTableSourceRowMap {
+  cells: string[];
+  sourceLineIndices?: number[];
+  sourceExcerpt?: string;
+}
+
+export interface ArchiveTableSourceMap {
+  tableIndex: number;
+  headers: string[];
+  rows: ArchiveTableSourceRowMap[];
+  confidence: 'high' | 'medium';
+  method: 'markdown' | 'pipe' | 'tab' | 'ascii_box' | 'aligned_columns' | 'ai_inferred';
+}
+
+export interface ArchiveBeautifiedAiMeta {
+  profileId: string;
+  providerName: string;
+  modelIdentifier: string;
+  isLocalModel: boolean;
+}
+
+export interface ArchiveWordingAudit {
+  preserved: boolean;
+  similarity: number;
+  note?: string;
+}
 
 export interface ArchiveBeautifiedTurn {
   key: string;
@@ -272,6 +302,9 @@ export interface ArchiveBeautifiedTurn {
   recoveredCodeCount?: number;
   ambiguousParagraphCount?: number;
   ambiguousTableCount?: number;
+  tableSourceMaps?: ArchiveTableSourceMap[];
+  aiNotes?: string;
+  wordingAudit?: ArchiveWordingAudit;
   isUncertain?: boolean;
 }
 
@@ -289,10 +322,13 @@ export interface ArchiveBeautifiedStats {
 export interface ArchiveBeautifiedData {
   version: 1;
   createdAt: number;
+  mode?: 'deterministic' | 'ai_assisted';
   provenance: BeautifyProvenance;
   sourceFormat: 'json' | 'txt' | 'seed';
   sourceVersionUsed: 'raw' | 'edited';
   hasUncertainFormatting: boolean;
+  aiModelMeta?: ArchiveBeautifiedAiMeta;
+  warnings?: string[];
   stats: ArchiveBeautifiedStats;
   turns: ArchiveBeautifiedTurn[];
 }

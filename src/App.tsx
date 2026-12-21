@@ -3052,6 +3052,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               tags={archiveTags}
               messageAnnotations={messageAnnotations}
               aiConnections={aiConnections}
+              aiFeatureRouting={aiFeatureRouting}
               selectedRecordId={selectedArchiveId}
               onSelectRecord={setSelectedArchiveId}
               onImportRecords={handleImportExternalArchiveRecords}

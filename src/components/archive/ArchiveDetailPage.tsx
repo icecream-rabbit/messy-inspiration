@@ -13,8 +13,10 @@ import {
   FileText,
   Folder,
   FolderKanban,
+  History,
   Pencil,
   Plus,
+  Replace,
   RotateCcw,
   Search,
   Shield,
@@ -24,6 +26,7 @@ import {
   StickyNote,
   Tag,
   Trash2,
+  Undo2,
   User,
   Wand2,
   X,
@@ -31,17 +34,25 @@ import {
 import { useI18n } from '../../i18n/I18nContext';
 import {
   AiConnectionProfile,
+  AiFeatureRouting,
   AppLanguage,
+  ArchiveBeautifiedData,
   ArchiveFolder,
   ArchiveMessage,
   ArchiveProject,
   ArchiveRecord,
+  ArchiveTableSourceMap,
   ArchiveTag,
   ContentStatus,
   MessageAnnotation,
 } from '../../types/models';
+import {
+  listEligibleBeautifyProfiles,
+  runAiAssistedBeautification,
+} from '../../services/aiBeautifierService';
 import { beautifyArchiveRecord } from '../../services/archiveBeautifier';
 import { getExternalPlatformLabels } from '../../services/archiveImporter';
+import { isAiModeRuntimeAllowed } from '../../services/workspaceMode';
 import {
   DEFAULT_BUDDY_ID,
   isArchiveMessageAuthorisedForBuddy,
@@ -51,6 +62,16 @@ import {
   normalizeSearchQuery,
   stepSearchMatchIndex,
 } from '../../utils/archiveSearch';
+import {
+  ArchiveReplaceScope,
+  ReplaceHistoryEntry,
+  buildReplaceAllPreview,
+  findReplaceMatchesInScope,
+  getScopedTextItems,
+  replaceAllMatchesInScope,
+  replaceSingleMatchInScope,
+  restoreReplaceHistoryEntry,
+} from '../../utils/archiveReplace';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import {
   formatArchiveRecordAsJson,
@@ -103,7 +124,86 @@ function getReaderEnhanceLabels(lang: AppLanguage) {
           .join(' · '),
       uncertainBadge: '含不確定段落',
       localOnlyBadge: '本機運算・未上傳 AI',
+      aiAssistedTitle: 'AI 輔助結構化排版（已預覽確認）',
+      aiAssistedDesc:
+        '此美化檢視經由使用者主動選擇的模型輔助還原結構，並通過預覽確認後儲存。原始訊息、順序與權限皆未改動。',
+      originalNotice: '顯示解碼後的純文字原文（未套用美化排版結構，方便與「美化排版」對照差異）。',
+      modeDeterministicTitle: '確定性排版（推薦・零 AI）',
+      modeDeterministicDesc: '100% 本機即時還原標題、巢狀清單、引用、程式碼與表格（含 ASCII 框線表），絕不上傳資料。',
+      modeAiTitle: 'AI 輔助排版（需預覽確認）',
+      modeAiDesc: '優先使用本機模型（Ollama / LM Studio）協助辨識混亂純文字結構。禁止改寫或刪減文字，完成後先預覽再決定是否套用。',
+      localModelBadge: '本機模型',
+      externalModelBadge: '外部端點',
+      selectModelLabel: '選擇模型端點',
+      runAiBtn: '開始分析並預覽',
+      noAiConfigured: '尚未設定可用的本機或外部模型端點。不會自動切換至外部服務，請前往「設定 → AI 連線設定」新增 Ollama / LM Studio，或改用確定性排版。',
+      antiAiBlocked: '目前已啟用反 AI 模式，請改用「確定性排版」。',
+      aiRunningText: (cur: number, total: number) => `正在分析對話結構（${cur} / ${total}）…`,
+      cancelBtn: '取消',
+      previewTitle: 'AI 輔助排版預覽',
+      previewSubtitle: '請核對以下結構化排版結果。只有點擊「接受並套用」後才會更新美化檢視；原始資料永遠不會被改寫。',
+      previewProposedTab: '預覽美化結果',
+      previewOriginalTab: '對照原文',
+      previewAcceptBtn: '接受並套用',
+      previewRejectBtn: '捨棄並保留原狀',
+      previewRerunBtn: '重新執行',
+      previewWarningsTitle: '注意事項與待確認項目',
+      wordingPassBadge: '文字完整度檢核通過',
+      wordingWarnBadge: (sim: number) => `偵測到文字差異（相似度 ${Math.round(sim * 100)}%）請核對原文`,
+      sourceMapToggle: (count: number) => `檢視表格來源對應（${count} 個表格）`,
+      methodLabels: {
+        markdown: 'Markdown 表格',
+        pipe: '管線分隔',
+        tab: 'Tab 分隔',
+        ascii_box: 'ASCII 框線表',
+        aligned_columns: '空白對齊欄位',
+        ai_inferred: 'AI 推測結構',
+      } as Record<ArchiveTableSourceMap['method'], string>,
+      tableSourceRowLabel: (idx: number) => `表格 #${idx + 1}`,
+      confidenceHigh: '高信心',
+      confidenceMedium: '中信心（請核對）',
       copyFailed: '複製失敗',
+      caseSensitiveLabel: 'Aa',
+      caseSensitiveTitle: '區分大小寫',
+      replaceToggle: '取代',
+      replaceToggleTitle: '展開搜尋與取代',
+      replacePlaceholder: '取代為…（純文字，非正規表達式）',
+      replaceAria: '取代文字',
+      findNextBtn: '下一個',
+      findPrevBtn: '上一個',
+      replaceBtn: '取代',
+      replaceAllBtn: '全部取代',
+      closeReplace: '收合取代',
+      scopeLabel: '套用範圍',
+      scopeConversation: '對話工作副本',
+      scopeBeautified: '美化排版檢視',
+      scopeNotes: '個人筆記與註記',
+      scopeNoticeConversation: '僅修改工作副本，原始匯入訊息與 raw_json 永久保留不變，可隨時檢視或還原。',
+      scopeNoticeBeautified: '僅修改美化排版顯示文字，不影響原始訊息、工作副本或個人筆記。',
+      scopeNoticeNotes: '僅修改此對話的個人筆記與訊息註記，絕不影響其他對話。',
+      undoBtn: '復原',
+      historyBtn: '變更紀錄',
+      historyEmpty: '本次檢視尚無取代紀錄。',
+      confirmReplaceTitle: (count: number, affected: number) =>
+        `確認全部取代：將取代 ${count} 處（影響 ${affected} 個項目）`,
+      confirmReplaceDesc: '此操作將以純文字執行，不觸發 AI，完成後可一鍵復原。',
+      confirmReplaceBtn: '確認取代',
+      cancelReplaceBtn: '取消',
+      replacedSingleMsg: (count: number) => `已取代 ${count} 處。`,
+      replacedAllMsg: (count: number, affected: number) =>
+        `已全部取代 ${count} 處（影響 ${affected} 個項目），可隨時復原。`,
+      skippedSepMsg: (skipped: number) =>
+        `已跳過 ${skipped} 處 Markdown 表格分隔列（| --- |）以保護排版。`,
+      escapedPipesMsg: '已自動將表格儲存格中的 | 轉義為 \\|，確保欄位對齊。',
+      undoneMsg: '已復原上一次取代變更。',
+      restoredOriginalMsg: '已將工作副本還原為原始匯入內容（可復原）。',
+      restoreOriginalBtn: '還原為原始內容',
+      noNotesTargetMsg: '此對話目前沒有可取代的個人筆記或訊息註記。',
+      samplePreviewTitle: '變更預覽（前幾筆）',
+      matchesInScope: (count: number) => `範圍內 ${count} 處`,
+      beautifiedRequiredHint: '請先執行美化排版',
+      clearBtnLabel: '清除',
+      undoCountLabel: (count: number) => `復原（${count}）`,
     };
   }
   if (lang === 'zh-CN') {
@@ -143,7 +243,86 @@ function getReaderEnhanceLabels(lang: AppLanguage) {
           .join(' · '),
       uncertainBadge: '含不确定段落',
       localOnlyBadge: '本地处理・未上传 AI',
+      aiAssistedTitle: 'AI 辅助结构化排版（已预览确认）',
+      aiAssistedDesc:
+        '此美化视图由用户主动选择的模型辅助还原结构，并经预览确认后保存。原始消息、顺序与权限均未改动。',
+      originalNotice: '显示解码后的纯文本原文（未套用美化排版结构，便于与“美化排版”对照差异）。',
+      modeDeterministicTitle: '确定性排版（推荐・零 AI）',
+      modeDeterministicDesc: '100% 本地即时还原标题、嵌套列表、引用、代码与表格（含 ASCII 框线表），绝不上传数据。',
+      modeAiTitle: 'AI 辅助排版（需预览确认）',
+      modeAiDesc: '优先使用本地模型（Ollama / LM Studio）协助识别混乱纯文本结构。禁止改写或删减文字，完成后先预览再决定是否应用。',
+      localModelBadge: '本地模型',
+      externalModelBadge: '外部端点',
+      selectModelLabel: '选择模型端点',
+      runAiBtn: '开始分析并预览',
+      noAiConfigured: '尚未配置可用的本地或外部模型端点。不会自动切换至外部服务，请前往“设置 → AI 连接设置”配置 Ollama / LM Studio，或使用确定性排版。',
+      antiAiBlocked: '当前已启用反 AI 模式，请改用“确定性排版”。',
+      aiRunningText: (cur: number, total: number) => `正在分析对话结构（${cur} / ${total}）…`,
+      cancelBtn: '取消',
+      previewTitle: 'AI 辅助排版预览',
+      previewSubtitle: '请核对以下结构化排版结果。只有点击“接受并应用”后才会更新美化视图；原始数据不会被改写。',
+      previewProposedTab: '预览美化结果',
+      previewOriginalTab: '对照原文',
+      previewAcceptBtn: '接受并应用',
+      previewRejectBtn: '舍弃并保留原状',
+      previewRerunBtn: '重新执行',
+      previewWarningsTitle: '注意事项与待确认项',
+      wordingPassBadge: '文字完整度校验通过',
+      wordingWarnBadge: (sim: number) => `检测到文字差异（相似度 ${Math.round(sim * 100)}%）请核对原文`,
+      sourceMapToggle: (count: number) => `查看表格来源映射（${count} 个表格）`,
+      methodLabels: {
+        markdown: 'Markdown 表格',
+        pipe: '管道分隔',
+        tab: 'Tab 分隔',
+        ascii_box: 'ASCII 框线表',
+        aligned_columns: '空格对齐列',
+        ai_inferred: 'AI 推测结构',
+      } as Record<ArchiveTableSourceMap['method'], string>,
+      tableSourceRowLabel: (idx: number) => `表格 #${idx + 1}`,
+      confidenceHigh: '高信心',
+      confidenceMedium: '中信心（请核对）',
       copyFailed: '复制失败',
+      caseSensitiveLabel: 'Aa',
+      caseSensitiveTitle: '区分大小写',
+      replaceToggle: '替换',
+      replaceToggleTitle: '展开查找与替换',
+      replacePlaceholder: '替换为…（纯文本，非正则表达式）',
+      replaceAria: '替换文本',
+      findNextBtn: '下一个',
+      findPrevBtn: '上一个',
+      replaceBtn: '替换',
+      replaceAllBtn: '全部替换',
+      closeReplace: '收起替换',
+      scopeLabel: '作用范围',
+      scopeConversation: '对话工作副本',
+      scopeBeautified: '美化排版视图',
+      scopeNotes: '个人笔记与批注',
+      scopeNoticeConversation: '仅修改工作副本，原始导入消息与 raw_json 永久保留不变，可随时查看或恢复。',
+      scopeNoticeBeautified: '仅修改美化排版显示文本，不影响原始消息、工作副本或个人笔记。',
+      scopeNoticeNotes: '仅修改此对话的个人笔记与消息批注，绝不影响其他对话。',
+      undoBtn: '撤销',
+      historyBtn: '变更记录',
+      historyEmpty: '本次查看尚无替换记录。',
+      confirmReplaceTitle: (count: number, affected: number) =>
+        `确认全部替换：将替换 ${count} 处（影响 ${affected} 个项目）`,
+      confirmReplaceDesc: '此操作按纯文本执行，不调用 AI，完成后可一键撤销。',
+      confirmReplaceBtn: '确认替换',
+      cancelReplaceBtn: '取消',
+      replacedSingleMsg: (count: number) => `已替换 ${count} 处。`,
+      replacedAllMsg: (count: number, affected: number) =>
+        `已全部替换 ${count} 处（影响 ${affected} 个项目），可随时撤销。`,
+      skippedSepMsg: (skipped: number) =>
+        `已跳过 ${skipped} 处 Markdown 表格分隔行（| --- |）以保护排版。`,
+      escapedPipesMsg: '已自动将表格单元格中的 | 转义为 \\|，确保列对齐。',
+      undoneMsg: '已撤销上一次替换变更。',
+      restoredOriginalMsg: '已将工作副本恢复为原始导入内容（可撤销）。',
+      restoreOriginalBtn: '恢复原始内容',
+      noNotesTargetMsg: '此对话目前没有可替换的个人笔记或消息批注。',
+      samplePreviewTitle: '变更预览（前几条）',
+      matchesInScope: (count: number) => `范围内 ${count} 处`,
+      beautifiedRequiredHint: '请先执行美化排版',
+      clearBtnLabel: '清除',
+      undoCountLabel: (count: number) => `撤销（${count}）`,
     };
   }
   if (lang === 'ja') {
@@ -183,7 +362,86 @@ function getReaderEnhanceLabels(lang: AppLanguage) {
           .join(' · '),
       uncertainBadge: '要確認箇所あり',
       localOnlyBadge: 'ローカル処理・AI送信なし',
+      aiAssistedTitle: 'AI 補助による構造整形（プレビュー確認済み）',
+      aiAssistedDesc:
+        '選択したモデルで構造のみを復元し、プレビュー確認後に保存されました。原文・順序・権限は変更されていません。',
+      originalNotice: '構造化整形を適用していないプレーンテキストを表示中（「整形表示」と比較できます）。',
+      modeDeterministicTitle: '決定論的整形（推奨・AIなし）',
+      modeDeterministicDesc: '100% ローカル処理で見出し・入れ子リスト・引用・コード・表（ASCII 罫線表含む）を即座に復元します。',
+      modeAiTitle: 'AI 補助整形（適用前プレビュー）',
+      modeAiDesc: 'ローカルモデル（Ollama / LM Studio）を優先使用して乱れたテキストの構造を復元します。言い換え禁止・確認後に適用。',
+      localModelBadge: 'ローカルモデル',
+      externalModelBadge: '外部エンドポイント',
+      selectModelLabel: 'モデルを選択',
+      runAiBtn: '解析してプレビュー',
+      noAiConfigured: '利用可能なローカル／外部モデルがありません。外部サービスへ自動フォールバックしません。「設定 → AI 接続設定」で構成してください。',
+      antiAiBlocked: '反 AI モードが有効です。「決定論的整形」をご利用ください。',
+      aiRunningText: (cur: number, total: number) => `構造を解析中（${cur} / ${total}）…`,
+      cancelBtn: 'キャンセル',
+      previewTitle: 'AI 補助整形プレビュー',
+      previewSubtitle: '適用前に結果を確認してください。「承認して適用」を押すまで元データは変更されません。',
+      previewProposedTab: '整形プレビュー',
+      previewOriginalTab: '原文と比較',
+      previewAcceptBtn: '承認して適用',
+      previewRejectBtn: '破棄して維持',
+      previewRerunBtn: '再実行',
+      previewWarningsTitle: '確認が必要な項目',
+      wordingPassBadge: '本文保持チェック通過',
+      wordingWarnBadge: (sim: number) => `文章差異を検出（類似度 ${Math.round(sim * 100)}%）原文を確認してください`,
+      sourceMapToggle: (count: number) => `表のソース対応を表示（${count} 件）`,
+      methodLabels: {
+        markdown: 'Markdown 表',
+        pipe: 'パイプ区切り',
+        tab: 'タブ区切り',
+        ascii_box: 'ASCII 罫線表',
+        aligned_columns: 'スペース整列列',
+        ai_inferred: 'AI 推定構造',
+      } as Record<ArchiveTableSourceMap['method'], string>,
+      tableSourceRowLabel: (idx: number) => `表 #${idx + 1}`,
+      confidenceHigh: '高信頼',
+      confidenceMedium: '中信頼（要確認）',
       copyFailed: 'コピー失敗',
+      caseSensitiveLabel: 'Aa',
+      caseSensitiveTitle: '大文字・小文字を区別',
+      replaceToggle: '置換',
+      replaceToggleTitle: '検索と置換を開く',
+      replacePlaceholder: '置換後…（リテラル文字列）',
+      replaceAria: '置換後のテキスト',
+      findNextBtn: '次へ',
+      findPrevBtn: '前へ',
+      replaceBtn: '置換',
+      replaceAllBtn: 'すべて置換',
+      closeReplace: '置換を閉じる',
+      scopeLabel: '編集対象',
+      scopeConversation: '作業用コピー',
+      scopeBeautified: '整形表示',
+      scopeNotes: 'メモと注釈',
+      scopeNoticeConversation: '作業用コピーのみ更新します。原本メッセージと raw_json は変更されません。',
+      scopeNoticeBeautified: '整形表示のテキストのみ更新します。原本・作業用コピー・メモは変更されません。',
+      scopeNoticeNotes: 'この会話の個人メモとメッセージ注釈のみ更新します。',
+      undoBtn: '元に戻す',
+      historyBtn: '変更履歴',
+      historyEmpty: 'この表示中の置換履歴はありません。',
+      confirmReplaceTitle: (count: number, affected: number) =>
+        `一括置換の確認：${count} 件（${affected} 項目）を置換`,
+      confirmReplaceDesc: 'AI を使わずローカルでリテラル置換を実行します。後で元に戻せます。',
+      confirmReplaceBtn: '置換を実行',
+      cancelReplaceBtn: 'キャンセル',
+      replacedSingleMsg: (count: number) => `${count} 件置換しました。`,
+      replacedAllMsg: (count: number, affected: number) =>
+        `${count} 件（${affected} 項目）を一括置換しました。いつでも元に戻せます。`,
+      skippedSepMsg: (skipped: number) =>
+        `Markdown 表の区切り行（| --- |）内の ${skipped} 件はスキップしました。`,
+      escapedPipesMsg: '表セル内の | は \\| に自動エスケープされました。',
+      undoneMsg: '直前の置換を元に戻しました。',
+      restoredOriginalMsg: '作業用コピーを原本に戻しました（元に戻す可能）。',
+      restoreOriginalBtn: '原本に戻す',
+      noNotesTargetMsg: 'この会話には置換対象のメモや注釈がありません。',
+      samplePreviewTitle: '変更プレビュー（一部）',
+      matchesInScope: (count: number) => `対象内 ${count} 件`,
+      beautifiedRequiredHint: '先に整形表示を作成してください',
+      clearBtnLabel: 'クリア',
+      undoCountLabel: (count: number) => `戻す (${count})`,
     };
   }
   if (lang === 'ko') {
@@ -223,7 +481,86 @@ function getReaderEnhanceLabels(lang: AppLanguage) {
           .join(' · '),
       uncertainBadge: '확인 필요',
       localOnlyBadge: '로컬 처리・AI 전송 없음',
+      aiAssistedTitle: 'AI 보조 구조 정리 (미리보기 확인 완료)',
+      aiAssistedDesc:
+        '선택한 모델로 구조만 복원한 뒤 미리보기에서 승인하여 저장했습니다. 원문, 순서, 권한은 변경되지 않았습니다.',
+      originalNotice: '서식 정리가 적용되지 않은 일반 텍스트 원문을 표시합니다 (서식 정리 보기와 비교 가능).',
+      modeDeterministicTitle: '결정론적 정리 (권장 · AI 없음)',
+      modeDeterministicDesc: '100% 로컬에서 제목, 중첩 목록, 인용, 코드, 표(ASCII 박스 표 포함)를 즉시 복원합니다.',
+      modeAiTitle: 'AI 보조 정리 (적용 전 미리보기)',
+      modeAiDesc: '로컬 모델(Ollama / LM Studio)을 우선 사용하여 복잡한 텍스트 구조를 복원합니다. 원문 변형 금지 · 확인 후 적용.',
+      localModelBadge: '로컬 모델',
+      externalModelBadge: '외부 엔드포인트',
+      selectModelLabel: '모델 선택',
+      runAiBtn: '분석 및 미리보기',
+      noAiConfigured: '사용 가능한 로컬 또는 외부 모델이 없습니다. 외부 서비스로 자동 전환하지 않습니다. 설정 → AI 연결 설정에서 구성해 주세요.',
+      antiAiBlocked: '반 AI 모드가 활성화되어 있습니다. 결정론적 정리를 사용해 주세요.',
+      aiRunningText: (cur: number, total: number) => `대화 구조 분석 중 (${cur} / ${total})…`,
+      cancelBtn: '취소',
+      previewTitle: 'AI 보조 서식 정리 미리보기',
+      previewSubtitle: '적용 전 결과를 확인하세요. "수락 및 적용"을 누르기 전까지 원본 데이터는 변경되지 않습니다.',
+      previewProposedTab: '정리 결과 미리보기',
+      previewOriginalTab: '원문 비교',
+      previewAcceptBtn: '수락 및 적용',
+      previewRejectBtn: '버리고 유지',
+      previewRerunBtn: '다시 실행',
+      previewWarningsTitle: '확인 필요 항목',
+      wordingPassBadge: '원문 보존 검증 통과',
+      wordingWarnBadge: (sim: number) => `문구 차이 감지 (유사도 ${Math.round(sim * 100)}%) 원문을 확인하세요`,
+      sourceMapToggle: (count: number) => `표 원본 매핑 보기 (${count}개)`,
+      methodLabels: {
+        markdown: 'Markdown 표',
+        pipe: '파이프 구분',
+        tab: '탭 구분',
+        ascii_box: 'ASCII 박스 표',
+        aligned_columns: '공백 정렬 열',
+        ai_inferred: 'AI 추정 구조',
+      } as Record<ArchiveTableSourceMap['method'], string>,
+      tableSourceRowLabel: (idx: number) => `표 #${idx + 1}`,
+      confidenceHigh: '높은 신뢰도',
+      confidenceMedium: '중간 신뢰도(확인 필요)',
       copyFailed: '복사 실패',
+      caseSensitiveLabel: 'Aa',
+      caseSensitiveTitle: '대소문자 구분',
+      replaceToggle: '바꾸기',
+      replaceToggleTitle: '찾기 및 바꾸기 열기',
+      replacePlaceholder: '바꿀 내용… (일반 텍스트)',
+      replaceAria: '바꿀 텍스트',
+      findNextBtn: '다음',
+      findPrevBtn: '이전',
+      replaceBtn: '바꾸기',
+      replaceAllBtn: '모두 바꾸기',
+      closeReplace: '바꾸기 닫기',
+      scopeLabel: '편집 범위',
+      scopeConversation: '작업 사본',
+      scopeBeautified: '서식 정리 보기',
+      scopeNotes: '개인 메모 및 주석',
+      scopeNoticeConversation: '작업 사본만 수정됩니다. 원본 메시지와 raw_json은 변경되지 않으며 언제든 복원할 수 있습니다.',
+      scopeNoticeBeautified: '서식 정리 보기 텍스트만 수정됩니다. 원본, 작업 사본, 메모는 유지됩니다.',
+      scopeNoticeNotes: '이 대화의 개인 메모와 메시지 주석만 수정됩니다.',
+      undoBtn: '실행 취소',
+      historyBtn: '변경 기록',
+      historyEmpty: '아직 바꾸기 기록이 없습니다.',
+      confirmReplaceTitle: (count: number, affected: number) =>
+        `모두 바꾸기 확인: ${count}개 항목 변경 (${affected}개 영역)`,
+      confirmReplaceDesc: 'AI 없이 로컬에서 일반 텍스트로 실행되며, 실행 취소할 수 있습니다.',
+      confirmReplaceBtn: '바꾸기 확인',
+      cancelReplaceBtn: '취소',
+      replacedSingleMsg: (count: number) => `${count}개를 바꿨습니다.`,
+      replacedAllMsg: (count: number, affected: number) =>
+        `${count}개(${affected}개 영역)를 모두 바꿨습니다. 언제든 실행 취소할 수 있습니다.`,
+      skippedSepMsg: (skipped: number) =>
+        `Markdown 표 구분선(| --- |)의 ${skipped}개 항목은 건너뛰었습니다.`,
+      escapedPipesMsg: '표 셀 안의 | 문자는 \\| 로 자동 이스케이프되었습니다.',
+      undoneMsg: '이전 바꾸기 작업을 실행 취소했습니다.',
+      restoredOriginalMsg: '작업 사본을 원본으로 복원했습니다(실행 취소 가능).',
+      restoreOriginalBtn: '원본으로 복원',
+      noNotesTargetMsg: '이 대화에는 바꿀 수 있는 메모나 주석이 없습니다.',
+      samplePreviewTitle: '변경 미리보기',
+      matchesInScope: (count: number) => `범위 내 ${count}개`,
+      beautifiedRequiredHint: '먼저 서식 정리 보기를 생성하세요',
+      clearBtnLabel: '지우기',
+      undoCountLabel: (count: number) => `취소 (${count})`,
     };
   }
   return {
@@ -263,7 +600,95 @@ function getReaderEnhanceLabels(lang: AppLanguage) {
         .join(' · '),
     uncertainBadge: 'Review uncertain parts',
     localOnlyBadge: 'Local-only · No AI sent',
+    aiAssistedTitle: 'AI-assisted structure recovery (previewed & approved)',
+    aiAssistedDesc:
+      'Recovered structure using your selected model and applied only after your review. Original wording, order, metadata, and permissions remain untouched.',
+    originalNotice:
+      'Showing decoded plain-text original wording without structural formatting (compare with Beautified to inspect improvements).',
+    modeDeterministicTitle: 'Deterministic (Local · Instant · Zero AI)',
+    modeDeterministicDesc:
+      '100% offline formatting recovery for headings, nested lists, quotes, code blocks, and tables (pipe, tab, ASCII box, aligned columns).',
+    modeAiTitle: 'AI-Assisted (Preview before applying)',
+    modeAiDesc:
+      'Prioritizes local models (Ollama / LM Studio) to recover structure in messy plain text. Never rewrites wording; preview before applying.',
+    localModelBadge: 'Local Model',
+    externalModelBadge: 'External Endpoint',
+    selectModelLabel: 'Model endpoint',
+    runAiBtn: 'Analyze & Preview',
+    noAiConfigured:
+      'No configured local or external AI endpoint is available. No silent fallback will occur. Add Ollama / LM Studio in Settings → AI Connections, or use Deterministic mode.',
+    antiAiBlocked:
+      'Anti-AI Mode is active. Use Deterministic (Local) mode instead.',
+    aiRunningText: (cur: number, total: number) =>
+      `Recovering structure (${cur} / ${total})…`,
+    cancelBtn: 'Cancel',
+    previewTitle: 'AI-Assisted Beautification Preview',
+    previewSubtitle:
+      'Review the proposed structure before applying. Your original conversation is never modified unless you click Accept & Apply.',
+    previewProposedTab: 'Proposed Beautified Preview',
+    previewOriginalTab: 'Original',
+    previewAcceptBtn: 'Accept & Apply',
+    previewRejectBtn: 'Reject & Keep Original',
+    previewRerunBtn: 'Re-run',
+    previewWarningsTitle: 'Warnings & review notes',
+    wordingPassBadge: 'Wording preservation check passed',
+    wordingWarnBadge: (sim: number) =>
+      `Wording difference detected (${Math.round(sim * 100)}% similarity) — verify against Original`,
+    sourceMapToggle: (count: number) =>
+      `View table source mappings (${count} table${count === 1 ? '' : 's'})`,
+    methodLabels: {
+      markdown: 'Markdown table',
+      pipe: 'Pipe-delimited',
+      tab: 'Tab-delimited',
+      ascii_box: 'ASCII box table',
+      aligned_columns: 'Aligned columns',
+      ai_inferred: 'AI-inferred structure',
+    } as Record<ArchiveTableSourceMap['method'], string>,
+    tableSourceRowLabel: (idx: number) => `Table #${idx + 1}`,
+    confidenceHigh: 'High confidence',
+    confidenceMedium: 'Medium confidence (verify)',
     copyFailed: 'Copy failed',
+    caseSensitiveLabel: 'Aa',
+    caseSensitiveTitle: 'Match case',
+    replaceToggle: 'Replace',
+    replaceToggleTitle: 'Open Find & Replace',
+    replacePlaceholder: 'Replace with… (literal text)',
+    replaceAria: 'Replacement text',
+    findNextBtn: 'Next',
+    findPrevBtn: 'Previous',
+    replaceBtn: 'Replace',
+    replaceAllBtn: 'Replace All',
+    closeReplace: 'Close Replace',
+    scopeLabel: 'Scope',
+    scopeConversation: 'Working Copy',
+    scopeBeautified: 'Beautified View',
+    scopeNotes: 'Notes & Annotations',
+    scopeNoticeConversation: 'Edits the working copy only. Original imported messages and raw_json remain untouched and restorable.',
+    scopeNoticeBeautified: 'Edits beautified presentation text only. Original messages, working copy, and notes remain untouched.',
+    scopeNoticeNotes: 'Edits personal notes and message annotations belonging strictly to this conversation.',
+    undoBtn: 'Undo',
+    historyBtn: 'History',
+    historyEmpty: 'No replacement changes in this session yet.',
+    confirmReplaceTitle: (count: number, affected: number) =>
+      `Confirm Replace All: ${count} match${count === 1 ? '' : 'es'} across ${affected} item${affected === 1 ? '' : 's'}`,
+    confirmReplaceDesc: 'Runs 100% locally with literal matching (no AI). Fully undoable.',
+    confirmReplaceBtn: 'Confirm Replace All',
+    cancelReplaceBtn: 'Cancel',
+    replacedSingleMsg: (count: number) => `Replaced ${count} match.`,
+    replacedAllMsg: (count: number, affected: number) =>
+      `Replaced ${count} match${count === 1 ? '' : 'es'} across ${affected} item${affected === 1 ? '' : 's'}. You can undo anytime.`,
+    skippedSepMsg: (skipped: number) =>
+      `Skipped ${skipped} match${skipped === 1 ? '' : 'es'} inside Markdown table separator rows (| --- |).`,
+    escapedPipesMsg: 'Pipes inside table cells were escaped as \\| to keep columns aligned.',
+    undoneMsg: 'Undid the last replacement.',
+    restoredOriginalMsg: 'Restored working copy to original imported messages (undoable).',
+    restoreOriginalBtn: 'Restore Original',
+    noNotesTargetMsg: 'This conversation has no notes or annotations to replace in.',
+    samplePreviewTitle: 'Sample changes',
+    matchesInScope: (count: number) => `${count} in scope`,
+    beautifiedRequiredHint: 'Beautify conversation first',
+    clearBtnLabel: 'Clear',
+    undoCountLabel: (count: number) => `Undo (${count})`,
   };
 }
 
@@ -274,6 +699,7 @@ interface ArchiveDetailPageProps {
   tags: ArchiveTag[];
   messageAnnotations?: MessageAnnotation[];
   aiConnections?: AiConnectionProfile[];
+  aiFeatureRouting?: AiFeatureRouting[];
   initialSearchQuery?: string;
   onCreateTag: (name: string) => ArchiveTag | null;
   onEnterEditMode: () => void;
@@ -290,6 +716,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   tags,
   messageAnnotations = [],
   aiConnections = [],
+  aiFeatureRouting = [],
   initialSearchQuery = '',
   onCreateTag,
   onEnterEditMode,
@@ -315,15 +742,52 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
   );
   const [beautifyNotice, setBeautifyNotice] = useState(false);
 
-  // In-conversation Search & Highlight state
+  // Beautify mode picker & optional AI-assisted beautification state
+  const [beautifyMenuOpen, setBeautifyMenuOpen] = useState(false);
+  const eligibleAiProfiles = useMemo(
+    () => listEligibleBeautifyProfiles(aiConnections, aiFeatureRouting),
+    [aiConnections, aiFeatureRouting]
+  );
+  const [selectedAiProfileId, setSelectedAiProfileId] = useState<string>('');
+  const effectiveSelectedAiProfile = useMemo(() => {
+    if (eligibleAiProfiles.length === 0) return null;
+    return (
+      eligibleAiProfiles.find((item) => item.profile.id === selectedAiProfileId) ??
+      eligibleAiProfiles[0]
+    );
+  }, [eligibleAiProfiles, selectedAiProfileId]);
+  const [aiRunning, setAiRunning] = useState(false);
+  const [aiProgress, setAiProgress] = useState<{ current: number; total: number } | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiPreviewData, setAiPreviewData] = useState<ArchiveBeautifiedData | null>(null);
+  const [previewTab, setPreviewTab] = useState<'proposed' | 'original'>('proposed');
+  const [showSourceMaps, setShowSourceMaps] = useState(false);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const aiAllowedRuntime = isAiModeRuntimeAllowed();
+
+  // In-conversation Search & Highlight + Find & Replace state
   const [searchQuery, setSearchQuery] = useState<string>(() =>
     normalizeSearchQuery(initialSearchQuery)
   );
+  const [caseSensitive, setCaseSensitive] = useState<boolean>(false);
+  const [replaceOpen, setReplaceOpen] = useState<boolean>(false);
+  const [replaceText, setReplaceText] = useState<string>('');
+  const [replaceScope, setReplaceScope] = useState<ArchiveReplaceScope>(
+    record.beautifiedData ? 'beautified' : 'conversation'
+  );
+  const [replaceConfirmOpen, setReplaceConfirmOpen] = useState<boolean>(false);
+  const [replaceFeedback, setReplaceFeedback] = useState<string | null>(null);
+  const [replaceHistory, setReplaceHistory] = useState<ReplaceHistoryEntry[]>([]);
+  const [showReplaceHistory, setShowReplaceHistory] = useState<boolean>(false);
+  const pendingActiveMatchIndexRef = useRef<number | null>(null);
+
   const lastInitialSearchRef = useRef<string>(normalizeSearchQuery(initialSearchQuery));
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(-1);
   const [domMatchCount, setDomMatchCount] = useState<number>(0);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
-  const prevQueryForResetRef = useRef<string>(normalizeSearchQuery(initialSearchQuery));
+  const prevQueryForResetRef = useRef<string>(
+    `${normalizeSearchQuery(initialSearchQuery)}\x000`
+  );
 
   useEffect(() => {
     const incoming = normalizeSearchQuery(initialSearchQuery);
@@ -334,6 +798,17 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
       }
     }
   }, [initialSearchQuery]);
+
+  // Reset per-record Find & Replace transient state when switching conversations
+  useEffect(() => {
+    setReplaceConfirmOpen(false);
+    setReplaceFeedback(null);
+    setReplaceHistory([]);
+    setShowReplaceHistory(false);
+    setReplaceScope((prev) =>
+      prev === 'beautified' && !record.beautifiedData ? 'conversation' : prev
+    );
+  }, [record.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [copiedTurnKey, setCopiedTurnKey] = useState<string | null>(null);
@@ -477,6 +952,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
       setDomMatchCount(0);
       setActiveMatchIndex(-1);
       prevQueryForResetRef.current = '';
+      pendingActiveMatchIndexRef.current = null;
       return;
     }
     const container = transcriptContainerRef.current;
@@ -485,10 +961,19 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
       : null;
     const count = nodes ? nodes.length : 0;
     setDomMatchCount(count);
-    const queryChanged = prevQueryForResetRef.current !== effectiveSearchQuery;
-    prevQueryForResetRef.current = effectiveSearchQuery;
+    const searchKey = `${effectiveSearchQuery}\x00${caseSensitive ? '1' : '0'}`;
+    const queryChanged = prevQueryForResetRef.current !== searchKey;
+    prevQueryForResetRef.current = searchKey;
+
     if (count === 0) {
+      pendingActiveMatchIndexRef.current = null;
       setActiveMatchIndex(-1);
+    } else if (pendingActiveMatchIndexRef.current !== null) {
+      const targetIdx = pendingActiveMatchIndexRef.current;
+      pendingActiveMatchIndexRef.current = null;
+      setActiveMatchIndex(
+        targetIdx >= 0 && targetIdx < count ? targetIdx : 0
+      );
     } else if (queryChanged) {
       setActiveMatchIndex(0);
     } else {
@@ -496,7 +981,18 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
         prev < 0 || prev >= count ? 0 : prev
       );
     }
-  }, [effectiveSearchQuery, effectiveReadingMode, viewVersion, record.id, record.beautifiedData, displayMessages.length]);
+  }, [
+    effectiveSearchQuery,
+    caseSensitive,
+    effectiveReadingMode,
+    viewVersion,
+    record.id,
+    record.beautifiedData,
+    record.editedMessages,
+    record.userNotes,
+    displayMessages.length,
+    messageAnnotations,
+  ]);
 
   // Smoothly scroll the active highlighted occurrence into view
   useEffect(() => {
@@ -520,7 +1016,227 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
     );
   };
 
-  const handleBeautifyConversation = () => {
+  // Safe effective scope for Find & Replace (never targets missing beautified data)
+  const effectiveReplaceScope: ArchiveReplaceScope =
+    replaceScope === 'beautified' && !record.beautifiedData
+      ? 'conversation'
+      : replaceScope;
+
+  const replaceScopeItems = useMemo(() => {
+    if (!replaceOpen) return [];
+    return getScopedTextItems(record, effectiveReplaceScope, messageAnnotations);
+  }, [replaceOpen, record, effectiveReplaceScope, messageAnnotations]);
+
+  const replaceScopeMatches = useMemo(() => {
+    if (!replaceOpen || !effectiveSearchQuery) return [];
+    return findReplaceMatchesInScope(replaceScopeItems, effectiveSearchQuery, {
+      caseSensitive,
+    });
+  }, [replaceOpen, effectiveSearchQuery, replaceScopeItems, caseSensitive]);
+
+  const replaceAllPreview = useMemo(() => {
+    if (!replaceOpen || !effectiveSearchQuery) return null;
+    return buildReplaceAllPreview(
+      record,
+      effectiveReplaceScope,
+      effectiveSearchQuery,
+      replaceText,
+      { caseSensitive, annotations: messageAnnotations }
+    );
+  }, [
+    replaceOpen,
+    record,
+    effectiveReplaceScope,
+    effectiveSearchQuery,
+    replaceText,
+    caseSensitive,
+    messageAnnotations,
+  ]);
+
+  const handleToggleReplacePanel = () => {
+    setReplaceOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setReplaceScope(
+          effectiveReadingMode === 'beautified' && record.beautifiedData
+            ? 'beautified'
+            : 'conversation'
+        );
+        setReplaceConfirmOpen(false);
+        setReplaceFeedback(null);
+      } else {
+        setReplaceConfirmOpen(false);
+      }
+      return next;
+    });
+  };
+
+  const formatReplaceFeedback = (
+    baseMsg: string,
+    skippedSeparators: number,
+    escapedTablePipes: boolean
+  ) => {
+    const parts = [baseMsg];
+    if (skippedSeparators > 0) parts.push(rx.skippedSepMsg(skippedSeparators));
+    if (escapedTablePipes) parts.push(rx.escapedPipesMsg);
+    return parts.join(' ');
+  };
+
+  const handleReplaceSingle = () => {
+    if (!effectiveSearchQuery || replaceScopeMatches.length === 0) return;
+    setReplaceConfirmOpen(false);
+    const targetIdx =
+      activeMatchIndex >= 0 && activeMatchIndex < replaceScopeMatches.length
+        ? activeMatchIndex
+        : 0;
+    const res = replaceSingleMatchInScope({
+      record,
+      annotations: messageAnnotations,
+      scope: effectiveReplaceScope,
+      findText: effectiveSearchQuery,
+      replaceText,
+      matchIndex: targetIdx,
+      caseSensitive,
+    });
+
+    if (res.replacementsCount === 0 && res.skippedSeparators > 0) {
+      pendingActiveMatchIndexRef.current = res.nextActiveMatchIndex;
+      setActiveMatchIndex(res.nextActiveMatchIndex);
+      setReplaceFeedback(rx.skippedSepMsg(res.skippedSeparators));
+      return;
+    }
+
+    if (res.replacementsCount === 0 || !res.historyEntry) return;
+
+    pendingActiveMatchIndexRef.current = res.nextActiveMatchIndex;
+    onUpdateRecord(res.updatedRecord);
+    if (res.updatedAnnotations.length > 0 && onSaveAnnotation) {
+      res.updatedAnnotations.forEach((ann) => onSaveAnnotation(ann));
+    }
+    setReplaceHistory((prev) => [res.historyEntry!, ...prev].slice(0, 20));
+
+    if (effectiveReplaceScope === 'conversation') {
+      setViewVersion('working');
+      if (effectiveReadingMode === 'beautified') setReadingMode('readable');
+    } else if (effectiveReplaceScope === 'beautified') {
+      setReadingMode('beautified');
+    } else if (
+      effectiveReplaceScope === 'notes' &&
+      res.affectedIds.includes('__user_notes__')
+    ) {
+      setShowNotePanel(true);
+    }
+
+    setReplaceFeedback(
+      formatReplaceFeedback(
+        rx.replacedSingleMsg(res.replacementsCount),
+        res.skippedSeparators,
+        res.escapedTablePipes
+      )
+    );
+  };
+
+  const handleRequestReplaceAll = () => {
+    if (!replaceAllPreview || replaceAllPreview.replaceableCount === 0) return;
+    setReplaceConfirmOpen(true);
+    setReplaceFeedback(null);
+  };
+
+  const handleConfirmReplaceAll = () => {
+    if (!effectiveSearchQuery) return;
+    const res = replaceAllMatchesInScope({
+      record,
+      annotations: messageAnnotations,
+      scope: effectiveReplaceScope,
+      findText: effectiveSearchQuery,
+      replaceText,
+      caseSensitive,
+    });
+    setReplaceConfirmOpen(false);
+    if (res.replacementsCount === 0 || !res.historyEntry) {
+      if (res.skippedSeparators > 0) {
+        setReplaceFeedback(rx.skippedSepMsg(res.skippedSeparators));
+      }
+      return;
+    }
+
+    onUpdateRecord(res.updatedRecord);
+    if (res.updatedAnnotations.length > 0 && onSaveAnnotation) {
+      res.updatedAnnotations.forEach((ann) => onSaveAnnotation(ann));
+    }
+    setReplaceHistory((prev) => [res.historyEntry!, ...prev].slice(0, 20));
+
+    if (effectiveReplaceScope === 'conversation') {
+      setViewVersion('working');
+      if (effectiveReadingMode === 'beautified') setReadingMode('readable');
+    } else if (effectiveReplaceScope === 'beautified') {
+      setReadingMode('beautified');
+    } else if (
+      effectiveReplaceScope === 'notes' &&
+      res.affectedIds.includes('__user_notes__')
+    ) {
+      setShowNotePanel(true);
+    }
+
+    setReplaceFeedback(
+      formatReplaceFeedback(
+        rx.replacedAllMsg(res.replacementsCount, res.affectedIds.length),
+        res.skippedSeparators,
+        res.escapedTablePipes
+      )
+    );
+  };
+
+  const handleUndoLastReplace = () => {
+    if (replaceHistory.length === 0) return;
+    const [latest, ...rest] = replaceHistory;
+    const { restoredRecord, annotationsToRestore } = restoreReplaceHistoryEntry(
+      record,
+      latest
+    );
+    onUpdateRecord(restoredRecord);
+    if (annotationsToRestore.length > 0 && onSaveAnnotation) {
+      annotationsToRestore.forEach((ann) => onSaveAnnotation(ann));
+    }
+    if (latest.scope === 'conversation') {
+      setViewVersion(restoredRecord.editedMessages ? 'working' : 'original');
+    } else if (latest.scope === 'beautified' && restoredRecord.beautifiedData) {
+      setReadingMode('beautified');
+    }
+    setReplaceHistory(rest);
+    setReplaceConfirmOpen(false);
+    setReplaceFeedback(rx.undoneMsg);
+  };
+
+  const handleRestoreOriginalWorkingCopy = () => {
+    if (!record.editedMessages) return;
+    const snapshot: ReplaceHistoryEntry = {
+      id: `rpl_restore_${Date.now()}`,
+      timestamp: Date.now(),
+      scope: 'conversation',
+      findText: '[Working Copy]',
+      replaceText: '[Original]',
+      caseSensitive: false,
+      replacementsCount: record.editedMessages.length,
+      affectedIds: record.editedMessages.map((m) => m.id),
+      hadEditedMessages: true,
+      prevEditedMessages: record.editedMessages.map((m) => ({
+        ...m,
+        attachmentNames: m.attachmentNames ? [...m.attachmentNames] : undefined,
+      })),
+    };
+    const nextRecord: ArchiveRecord = { ...record, updatedAt: Date.now() };
+    delete nextRecord.editedMessages;
+    onUpdateRecord(nextRecord);
+    setReplaceHistory((prev) => [snapshot, ...prev].slice(0, 20));
+    setViewVersion('original');
+    setReplaceConfirmOpen(false);
+    setReplaceFeedback(rx.restoredOriginalMsg);
+  };
+
+  const handleBeautifyDeterministic = () => {
+    setBeautifyMenuOpen(false);
+    setAiError(null);
     const platLabel = platformLabels[record.sourcePlatform ?? 'other'] || d.speakerAi;
     const nextBeautified = beautifyArchiveRecord(record, {
       sourceVersion:
@@ -540,12 +1256,68 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
     window.setTimeout(() => setBeautifyNotice(false), 3200);
   };
 
+  const handleRunAiBeautification = async () => {
+    setBeautifyMenuOpen(false);
+    setAiError(null);
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    setAiRunning(true);
+    setAiProgress({ current: 0, total: resolvedTranscript.turns.length });
+
+    const platLabel = platformLabels[record.sourcePlatform ?? 'other'] || d.speakerAi;
+    try {
+      const result = await runAiAssistedBeautification({
+        record,
+        profile: effectiveSelectedAiProfile?.profile ?? null,
+        sourceVersion:
+          viewVersion === 'working' && record.editedMessages ? 'edited' : 'raw',
+        userLabel: d.speakerUser,
+        assistantLabel: platLabel,
+        systemLabel: d.speakerSystem,
+        language,
+        signal: controller.signal,
+        onProgress: (prog) => setAiProgress(prog),
+      });
+      if (!result.ok || !result.data) {
+        setAiError(result.error ?? 'AI beautification failed.');
+        return;
+      }
+      setAiPreviewData(result.data);
+      setPreviewTab('proposed');
+    } finally {
+      aiAbortRef.current = null;
+      setAiRunning(false);
+      setAiProgress(null);
+    }
+  };
+
+  const handleCancelAiBeautification = () => {
+    aiAbortRef.current?.abort();
+  };
+
+  const handleAcceptAiPreview = () => {
+    if (!aiPreviewData) return;
+    onUpdateRecord({
+      ...record,
+      beautifiedData: aiPreviewData,
+    });
+    setAiPreviewData(null);
+    setReadingMode('beautified');
+    setBeautifyNotice(true);
+    window.setTimeout(() => setBeautifyNotice(false), 3200);
+  };
+
+  const handleRejectAiPreview = () => {
+    setAiPreviewData(null);
+  };
+
   const handleClearBeautifiedView = () => {
     if (!record.beautifiedData) return;
     const next = { ...record };
     delete next.beautifiedData;
     onUpdateRecord(next);
     setReadingMode('readable');
+    setShowSourceMaps(false);
   };
 
   const buddyAccess = record.buddyAccess ?? {
@@ -846,13 +1618,14 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
 
   return (
     <div className="max-w-4xl mx-auto space-y-5 min-w-0">
-      {/* Horizontal Toolbar (static on mobile to prevent wrapping overlap, sticky on md+) */}
+      {/* Persistent Horizontal Action + Search & Replace Toolbar (all viewports) */}
       <div
         role="toolbar"
         aria-label={d.toolbarAria}
-        className="md:sticky md:top-0 z-20 rounded-xl bg-white/95 dark:bg-[#232421]/95 backdrop-blur-xs border border-[#1E1F1C]/12 dark:border-white/12 px-3 py-2 shadow-xs flex flex-wrap items-center justify-between gap-2 max-w-full"
+        className="sticky top-0 z-20 rounded-xl bg-white/95 dark:bg-[#232421]/95 backdrop-blur-xs border border-[#1E1F1C]/12 dark:border-white/12 px-2.5 sm:px-3 py-2 shadow-xs space-y-2 max-w-full"
       >
-        <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 max-w-full">
+        <div className="flex flex-wrap items-center gap-0.5 sm:gap-1 min-w-0 max-w-full">
           <button
             type="button"
             onClick={onEnterEditMode}
@@ -952,18 +1725,88 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             <span>{d.addNote}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleBeautifyConversation}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
-              record.beautifiedData && effectiveReadingMode === 'beautified'
-                ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E]/35 text-[#2F5E4E] dark:text-[#88C7B0]'
-                : 'bg-[#FAF9F5] dark:bg-[#1C1D1B] border-[#2F5E4E]/30 dark:border-[#6BAF96]/35 text-[#2F5E4E] dark:text-[#78C4A8] hover:bg-[#EBF2EF] dark:hover:bg-[#22352E]/60'
-            }`}
-          >
-            <Wand2 className="w-3.5 h-3.5 shrink-0" />
-            <span>{record.beautifiedData ? rx.rebeautifyBtn : rx.beautifyBtn}</span>
-          </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setBeautifyMenuOpen((prev) => !prev)}
+              aria-expanded={beautifyMenuOpen}
+              disabled={aiRunning}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer disabled:opacity-55 ${
+                record.beautifiedData && effectiveReadingMode === 'beautified'
+                  ? 'bg-[#EBF2EF] dark:bg-[#22352E] border-[#2F5E4E]/35 text-[#2F5E4E] dark:text-[#88C7B0]'
+                  : 'bg-[#FAF9F5] dark:bg-[#1C1D1B] border-[#2F5E4E]/30 dark:border-[#6BAF96]/35 text-[#2F5E4E] dark:text-[#78C4A8] hover:bg-[#EBF2EF] dark:hover:bg-[#22352E]/60'
+              }`}
+            >
+              <Wand2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{record.beautifiedData ? rx.rebeautifyBtn : rx.beautifyBtn}</span>
+              <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
+            </button>
+
+            {beautifyMenuOpen && (
+              <div className="absolute left-0 top-full mt-1.5 z-40 w-[min(92vw,340px)] rounded-xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 shadow-xl p-3 space-y-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={handleBeautifyDeterministic}
+                  className="w-full text-left rounded-lg border border-[#2F5E4E]/25 bg-[#EBF2EF]/60 dark:bg-[#1E2E28] hover:bg-[#EBF2EF] dark:hover:bg-[#243830] p-2.5 transition-colors cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    <Wand2 className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] shrink-0" />
+                    <span>{rx.modeDeterministicTitle}</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[#4F4D47] dark:text-[#B5B1A8]">
+                    {rx.modeDeterministicDesc}
+                  </p>
+                </button>
+
+                <div className="rounded-lg border border-[#1E1F1C]/12 dark:border-white/12 bg-[#FAF9F5] dark:bg-[#181917] p-2.5 space-y-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    <Sparkles className="w-3.5 h-3.5 text-[#8C6D3F] dark:text-[#E4B865] shrink-0" />
+                    <span>{rx.modeAiTitle}</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[#5D5B55] dark:text-[#A8A49B]">
+                    {rx.modeAiDesc}
+                  </p>
+
+                  {!aiAllowedRuntime ? (
+                    <div className="rounded-md bg-[#EFECE5] dark:bg-[#232421] px-2.5 py-2 text-[11px] text-[#5D5B55] dark:text-[#B5B1A8]">
+                      {rx.antiAiBlocked}
+                    </div>
+                  ) : eligibleAiProfiles.length === 0 ? (
+                    <div className="rounded-md bg-[#FAF4E8] dark:bg-[#2B251B] border border-[#C9A66B]/30 px-2.5 py-2 text-[11px] text-[#664A1E] dark:text-[#E8CC95] leading-relaxed">
+                      {rx.noAiConfigured}
+                    </div>
+                  ) : (
+                    <div className="space-y-2 pt-0.5">
+                      <label className="block space-y-1">
+                        <span className="text-[10.5px] font-medium text-[#6E6C66] dark:text-[#9D9A93]">
+                          {rx.selectModelLabel}
+                        </span>
+                        <select
+                          value={effectiveSelectedAiProfile?.profile.id ?? ''}
+                          onChange={(e) => setSelectedAiProfileId(e.target.value)}
+                          className="w-full rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 px-2 py-1.5 text-[11.5px] text-[#1E1F1C] dark:text-[#ECEAE4] focus:outline-none focus:border-[#2F5E4E] cursor-pointer"
+                        >
+                          {eligibleAiProfiles.map((item) => (
+                            <option key={item.profile.id} value={item.profile.id}>
+                              [{item.isLocalModel ? rx.localModelBadge : rx.externalModelBadge}] {item.profile.displayName} — {item.profile.modelIdentifier}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => void handleRunAiBeautification()}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-[#2F5E4E] text-white text-[11.5px] font-medium hover:bg-[#264D40] transition-colors cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        <span>{rx.runAiBtn}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -1019,6 +1862,454 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
             <span>{record.isStarred ? d.starred : d.star}</span>
           </button>
         </div>
+        </div>
+
+        {/* Integrated Persistent Search Row */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[#1E1F1C]/8 dark:border-white/10 min-w-0 max-w-full">
+          <div className="flex items-center gap-1.5 flex-1 min-w-[140px] rounded-md bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/12 dark:border-white/12 px-2 py-1">
+            <Search className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setReplaceConfirmOpen(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleStepMatch(e.shiftKey ? 'prev' : 'next');
+                } else if (e.key === 'Escape') {
+                  if (replaceConfirmOpen) {
+                    setReplaceConfirmOpen(false);
+                  } else if (searchQuery) {
+                    setSearchQuery('');
+                  } else if (replaceOpen) {
+                    setReplaceOpen(false);
+                  }
+                }
+              }}
+              placeholder={rx.searchPlaceholder}
+              aria-label={rx.searchAria}
+              data-testid="archive-search-input"
+              className="w-full min-w-0 bg-transparent text-xs text-[#1E1F1C] dark:text-[#ECEAE4] placeholder:text-[#8C8981] dark:placeholder:text-[#7D7A73] focus:outline-none"
+            />
+            {effectiveSearchQuery && (
+              <span
+                data-testid="archive-search-counter"
+                className={`px-1.5 py-0.5 rounded text-[10.5px] font-tabular font-medium whitespace-nowrap shrink-0 ${
+                  domMatchCount > 0
+                    ? 'bg-amber-200/80 dark:bg-amber-500/25 text-[#1E1F1C] dark:text-amber-200'
+                    : 'bg-[#EFECE5] dark:bg-[#232421] text-[#6E6C66] dark:text-[#9D9A93]'
+                }`}
+              >
+                {domMatchCount > 0
+                  ? `${activeMatchIndex + 1} / ${domMatchCount}`
+                  : rx.noMatches}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setCaseSensitive((prev) => !prev);
+                setReplaceConfirmOpen(false);
+              }}
+              aria-pressed={caseSensitive}
+              aria-label={rx.caseSensitiveTitle}
+              title={rx.caseSensitiveTitle}
+              data-testid="archive-search-case-toggle"
+              className={`px-2 py-1 rounded-md border text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                caseSensitive
+                  ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                  : 'bg-white dark:bg-[#1C1D1B] border-[#1E1F1C]/12 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10'
+              }`}
+            >
+              {rx.caseSensitiveLabel}
+            </button>
+            <button
+              type="button"
+              disabled={domMatchCount <= 0}
+              onClick={() => handleStepMatch('prev')}
+              aria-label={rx.prevMatch}
+              title={rx.prevMatch}
+              className="p-1 rounded-md border border-[#1E1F1C]/12 dark:border-white/12 bg-white dark:bg-[#1C1D1B] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={domMatchCount <= 0}
+              onClick={() => handleStepMatch('next')}
+              aria-label={rx.nextMatch}
+              title={rx.nextMatch}
+              className="p-1 rounded-md border border-[#1E1F1C]/12 dark:border-white/12 bg-white dark:bg-[#1C1D1B] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setReplaceConfirmOpen(false);
+                }}
+                aria-label={rx.clearSearch}
+                title={rx.clearSearch}
+                className="p-1 rounded-md border border-[#1E1F1C]/12 dark:border-white/12 bg-white dark:bg-[#1C1D1B] text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleToggleReplacePanel}
+              aria-expanded={replaceOpen}
+              title={rx.replaceToggleTitle}
+              data-testid="archive-replace-toggle"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                replaceOpen
+                  ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                  : 'bg-white dark:bg-[#1C1D1B] border-[#1E1F1C]/12 dark:border-white/15 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10'
+              }`}
+            >
+              <Replace className="w-3.5 h-3.5 shrink-0" />
+              <span>{rx.replaceToggle}</span>
+            </button>
+            {replaceHistory.length > 0 && !replaceOpen && (
+              <button
+                type="button"
+                onClick={handleUndoLastReplace}
+                title={rx.undoBtn}
+                data-testid="archive-replace-undo-quick"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#8C6D3F]/35 bg-[#FAF4E8] dark:bg-[#2B251B] text-[#6E4F1D] dark:text-[#E8CC95] text-[11px] font-medium hover:bg-[#F3E8D1] dark:hover:bg-[#383022] cursor-pointer"
+              >
+                <Undo2 className="w-3 h-3 shrink-0" />
+                <span>{rx.undoCountLabel(replaceHistory.length)}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Expandable Compact Find & Replace Panel */}
+        {replaceOpen && (
+          <div
+            data-testid="archive-replace-panel"
+            className="rounded-lg bg-[#FAF9F5] dark:bg-[#181917] border border-[#1E1F1C]/12 dark:border-white/12 p-2.5 space-y-2 max-h-[45dvh] overflow-y-auto min-w-0 max-w-full"
+          >
+            {/* Row 1: Replace input + actions */}
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 flex-1 min-w-[150px] rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/15 px-2 py-1">
+                <Replace className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] shrink-0" />
+                <input
+                  type="text"
+                  value={replaceText}
+                  onChange={(e) => {
+                    setReplaceText(e.target.value);
+                    setReplaceConfirmOpen(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleReplaceSingle();
+                    } else if (e.key === 'Escape') {
+                      if (replaceConfirmOpen) {
+                        setReplaceConfirmOpen(false);
+                      } else {
+                        setReplaceOpen(false);
+                      }
+                    }
+                  }}
+                  placeholder={rx.replacePlaceholder}
+                  aria-label={rx.replaceAria}
+                  data-testid="archive-replace-input"
+                  className="w-full min-w-0 bg-transparent text-xs text-[#1E1F1C] dark:text-[#ECEAE4] placeholder:text-[#8C8981] dark:placeholder:text-[#7D7A73] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={!effectiveSearchQuery || replaceScopeMatches.length === 0}
+                  onClick={handleReplaceSingle}
+                  data-testid="archive-replace-one-btn"
+                  className="px-2.5 py-1 rounded-md bg-[#2F5E4E] text-white text-[11.5px] font-medium hover:bg-[#264D40] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {rx.replaceBtn}
+                </button>
+                <button
+                  type="button"
+                  disabled={!replaceAllPreview || replaceAllPreview.replaceableCount === 0}
+                  onClick={handleRequestReplaceAll}
+                  data-testid="archive-replace-all-btn"
+                  className="px-2.5 py-1 rounded-md border border-[#2F5E4E]/40 bg-white dark:bg-[#232421] text-[#2F5E4E] dark:text-[#88C7B0] text-[11.5px] font-medium hover:bg-[#EBF2EF] dark:hover:bg-[#22352E] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {rx.replaceAllBtn}
+                </button>
+                <button
+                  type="button"
+                  disabled={replaceHistory.length === 0}
+                  onClick={handleUndoLastReplace}
+                  data-testid="archive-replace-undo-btn"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#1E1F1C]/12 dark:border-white/15 bg-white dark:bg-[#232421] text-[#4F4D47] dark:text-[#C2BEB5] text-[11px] font-medium hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Undo2 className="w-3 h-3 shrink-0" />
+                  <span>{replaceHistory.length > 0 ? rx.undoCountLabel(replaceHistory.length) : rx.undoBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowReplaceHistory((prev) => !prev)}
+                  aria-expanded={showReplaceHistory}
+                  title={rx.historyBtn}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                    showReplaceHistory
+                      ? 'bg-[#EFECE5] dark:bg-white/15 border-[#1E1F1C]/20 dark:border-white/25 text-[#1E1F1C] dark:text-white'
+                      : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/15 text-[#5D5B55] dark:text-[#A8A49B] hover:bg-[#EFECE5] dark:hover:bg-white/10'
+                  }`}
+                >
+                  <History className="w-3 h-3 shrink-0" />
+                  <span className="hidden sm:inline">{rx.historyBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplaceOpen(false);
+                    setReplaceConfirmOpen(false);
+                  }}
+                  aria-label={rx.closeReplace}
+                  title={rx.closeReplace}
+                  className="p-1 rounded-md border border-[#1E1F1C]/12 dark:border-white/12 bg-white dark:bg-[#232421] text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Row 2: Scope Selector & Data-Protection Notice */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="text-[#6E6C66] dark:text-[#9D9A93] font-medium shrink-0">
+                  {rx.scopeLabel}:
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplaceScope('conversation');
+                      setReplaceConfirmOpen(false);
+                    }}
+                    data-testid="archive-replace-scope-conversation"
+                    className={`px-2 py-0.5 rounded border font-medium transition-colors cursor-pointer ${
+                      effectiveReplaceScope === 'conversation'
+                        ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                        : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5]'
+                    }`}
+                  >
+                    {rx.scopeConversation}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!record.beautifiedData}
+                    title={!record.beautifiedData ? rx.beautifiedRequiredHint : undefined}
+                    onClick={() => {
+                      setReplaceScope('beautified');
+                      setReplaceConfirmOpen(false);
+                    }}
+                    data-testid="archive-replace-scope-beautified"
+                    className={`px-2 py-0.5 rounded border font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      effectiveReplaceScope === 'beautified'
+                        ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                        : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5]'
+                    }`}
+                  >
+                    {rx.scopeBeautified}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplaceScope('notes');
+                      setReplaceConfirmOpen(false);
+                    }}
+                    data-testid="archive-replace-scope-notes"
+                    className={`px-2 py-0.5 rounded border font-medium transition-colors cursor-pointer ${
+                      effectiveReplaceScope === 'notes'
+                        ? 'bg-[#2F5E4E] text-white border-[#2F5E4E]'
+                        : 'bg-white dark:bg-[#232421] border-[#1E1F1C]/12 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5]'
+                    }`}
+                  >
+                    {rx.scopeNotes}
+                  </button>
+                </div>
+                {effectiveSearchQuery && (
+                  <span className="font-tabular text-[#5D5B55] dark:text-[#A8A49B]">
+                    {rx.matchesInScope(replaceScopeMatches.length)}
+                  </span>
+                )}
+              </div>
+
+              {effectiveReplaceScope === 'conversation' && record.editedMessages && (
+                <button
+                  type="button"
+                  onClick={handleRestoreOriginalWorkingCopy}
+                  data-testid="archive-restore-original-btn"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#232421] text-[#5D5B55] dark:text-[#B5B1A8] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer shrink-0"
+                >
+                  <RotateCcw className="w-3 h-3 shrink-0" />
+                  <span>{rx.restoreOriginalBtn}</span>
+                </button>
+              )}
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-[#5D5B55] dark:text-[#A8A49B] wrap-anywhere">
+              {effectiveReplaceScope === 'conversation'
+                ? rx.scopeNoticeConversation
+                : effectiveReplaceScope === 'beautified'
+                  ? rx.scopeNoticeBeautified
+                  : replaceScopeItems.length === 0
+                    ? rx.noNotesTargetMsg
+                    : rx.scopeNoticeNotes}
+            </p>
+
+            {/* Feedback Banner */}
+            {replaceFeedback && (
+              <div
+                data-testid="archive-replace-feedback"
+                className="rounded-md bg-[#EBF2EF] dark:bg-[#1E2E28] border border-[#2F5E4E]/25 px-2.5 py-1.5 text-[11px] text-[#22463A] dark:text-[#9ED4BF] flex items-center justify-between gap-2"
+              >
+                <span className="min-w-0 flex-1 wrap-anywhere">{replaceFeedback}</span>
+                <button
+                  type="button"
+                  onClick={() => setReplaceFeedback(null)}
+                  className="shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {/* Inline Replace All Preview & Confirmation (No window.confirm) */}
+            {replaceConfirmOpen && replaceAllPreview && (
+              <div
+                data-testid="archive-replace-confirm"
+                className="rounded-md bg-[#FAF4E8] dark:bg-[#2B251B] border border-[#C9A66B]/45 px-3 py-2.5 space-y-2 text-[11.5px]"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-[#5C4115] dark:text-[#F0D59E] font-tabular wrap-anywhere">
+                    {rx.confirmReplaceTitle(
+                      replaceAllPreview.replaceableCount,
+                      replaceAllPreview.affectedIds.length
+                    )}
+                  </p>
+                  <p className="text-[11px] text-[#6E5225] dark:text-[#DEC38C] wrap-anywhere">
+                    {rx.confirmReplaceDesc}
+                  </p>
+                </div>
+
+                {replaceAllPreview.safety.warnings.length > 0 && (
+                  <ul className="space-y-1 text-[11px] text-[#7A3E12] dark:text-[#F5B787] bg-white/60 dark:bg-[#1E1A13] rounded px-2 py-1.5 border border-[#C9A66B]/30">
+                    {replaceAllPreview.safety.warnings.map((w, idx) => (
+                      <li key={idx} className="flex items-start gap-1.5 wrap-anywhere">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{w}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {replaceAllPreview.sampleSnippets.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[10.5px] font-medium text-[#6E5225] dark:text-[#DEC38C]">
+                      {rx.samplePreviewTitle}
+                    </p>
+                    <div className="space-y-1 max-h-28 overflow-y-auto">
+                      {replaceAllPreview.sampleSnippets.map((snip, i) => (
+                        <div
+                          key={`${snip.targetId}_${i}`}
+                          className="rounded bg-white/75 dark:bg-[#1A1A18] border border-[#1E1F1C]/10 dark:border-white/10 px-2 py-1 font-mono text-[10.5px] space-y-0.5"
+                        >
+                          <div className="text-[#8C3B2B] dark:text-[#F09A8C] line-through break-all">
+                            {snip.before}
+                          </div>
+                          <div className="text-[#22543D] dark:text-[#86D1B1] break-all">
+                            {snip.after}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setReplaceConfirmOpen(false)}
+                    className="px-2.5 py-1 rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5] text-[11px] font-medium cursor-pointer"
+                  >
+                    {rx.cancelReplaceBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmReplaceAll}
+                    data-testid="archive-replace-confirm-btn"
+                    className="px-3 py-1 rounded bg-[#2F5E4E] text-white text-[11px] font-medium hover:bg-[#264D40] cursor-pointer"
+                  >
+                    {rx.confirmReplaceBtn}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Lightweight Replace History */}
+            {showReplaceHistory && (
+              <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 px-2.5 py-2 space-y-1.5 text-[11px]">
+                <div className="font-semibold text-[#4F4D47] dark:text-[#C2BEB5]">
+                  {rx.historyBtn}
+                </div>
+                {replaceHistory.length === 0 ? (
+                  <p className="text-[#6E6C66] dark:text-[#9D9A93]">{rx.historyEmpty}</p>
+                ) : (
+                  <ul className="space-y-1 max-h-28 overflow-y-auto">
+                    {replaceHistory.map((entry, idx) => (
+                      <li
+                        key={entry.id}
+                        className="flex flex-wrap items-center justify-between gap-2 border-b last:border-b-0 border-[#1E1F1C]/8 dark:border-white/8 pb-1 last:pb-0"
+                      >
+                        <span className="min-w-0 flex-1 wrap-anywhere text-[#2C2D2A] dark:text-[#DDD9D0]">
+                          <code className="px-1 rounded bg-[#EFECE5] dark:bg-[#171816] text-[10.5px]">
+                            {entry.findText}
+                          </code>
+                          {' → '}
+                          <code className="px-1 rounded bg-[#EBF2EF] dark:bg-[#1E2E28] text-[10.5px]">
+                            {entry.replaceText || '∅'}
+                          </code>
+                          <span className="ml-1.5 text-[#6E6C66] dark:text-[#9D9A93] font-tabular">
+                            ×{entry.replacementsCount} · {entry.affectedIds.length} id ·{' '}
+                            {entry.scope === 'conversation'
+                              ? rx.scopeConversation
+                              : entry.scope === 'beautified'
+                                ? rx.scopeBeautified
+                                : rx.scopeNotes}
+                          </span>
+                        </span>
+                        {idx === 0 && (
+                          <button
+                            type="button"
+                            onClick={handleUndoLastReplace}
+                            className="text-[#2F5E4E] dark:text-[#78C4A8] font-medium hover:underline cursor-pointer shrink-0"
+                          >
+                            {rx.undoBtn}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Reserved Summary Feature Notice */}
@@ -1042,6 +2333,45 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
           <button
             type="button"
             onClick={() => setBeautifyNotice(false)}
+            className="font-medium shrink-0 cursor-pointer"
+          >
+            {d.close}
+          </button>
+        </div>
+      )}
+
+      {/* AI-Assisted Beautification Progress Banner */}
+      {aiRunning && (
+        <div className="rounded-lg bg-[#EBF2EF] dark:bg-[#1E2E28] border border-[#2F5E4E]/30 px-4 py-2.5 text-xs text-[#22463A] dark:text-[#A9D7C5] flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-2 min-w-0 flex-1 font-tabular">
+            <Sparkles className="w-3.5 h-3.5 animate-pulse shrink-0" />
+            <span className="wrap-anywhere">
+              {rx.aiRunningText(
+                aiProgress?.current ?? 0,
+                aiProgress?.total ?? resolvedTranscript.turns.length
+              )}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={handleCancelAiBeautification}
+            className="px-2.5 py-1 rounded bg-white/85 dark:bg-[#171816] border border-current/25 text-[11px] font-medium cursor-pointer shrink-0"
+          >
+            {rx.cancelBtn}
+          </button>
+        </div>
+      )}
+
+      {/* AI-Assisted Beautification Error Banner */}
+      {aiError && (
+        <div className="rounded-lg bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-900 px-4 py-2.5 text-xs text-red-900 dark:text-red-200 flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="wrap-anywhere leading-relaxed">{aiError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAiError(null)}
             className="font-medium shrink-0 cursor-pointer"
           >
             {d.close}
@@ -1400,9 +2730,9 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
         </div>
       )}
 
-      {/* Individual Message Selection Mode Bar */}
+      {/* Individual Message Selection Mode Bar (non-sticky to avoid colliding with persistent Search toolbar) */}
       {selectionMode && (
-        <div className="md:sticky md:top-[56px] z-10 rounded-xl bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/30 px-4 py-3 space-y-2.5 max-w-full">
+        <div className="rounded-xl bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/30 px-4 py-3 space-y-2.5 max-w-full">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
               {d.selectionModeStatus(selectedMsgIds.length)}
@@ -1543,157 +2873,197 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
           </div>
         </div>
 
-        {/* In-Conversation Search & Highlight Bar */}
-        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/12 px-2.5 py-2 min-w-0 max-w-full">
-          <div className="flex items-center gap-2 flex-1 min-w-[160px]">
-            <Search className="w-3.5 h-3.5 text-[#6E6C66] dark:text-[#9D9A93] shrink-0" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleStepMatch(e.shiftKey ? 'prev' : 'next');
-                } else if (e.key === 'Escape') {
-                  setSearchQuery('');
-                }
-              }}
-              placeholder={rx.searchPlaceholder}
-              aria-label={rx.searchAria}
-              className="w-full min-w-0 bg-transparent text-xs text-[#1E1F1C] dark:text-[#ECEAE4] placeholder:text-[#8C8981] dark:placeholder:text-[#7D7A73] focus:outline-none"
-            />
-          </div>
+        {/* Beautification Provenance, Wording Audit & Table Source Mapping Banner */}
+        {effectiveReadingMode === 'beautified' && record.beautifiedData && (() => {
+          const bData = record.beautifiedData;
+          const allTableMaps = bData.turns.flatMap((turn) =>
+            (turn.tableSourceMaps ?? []).map((tm) => ({
+              turnNumber: turn.turnNumber,
+              map: tm,
+            }))
+          );
+          const isAiAssisted = bData.provenance === 'ai_assisted' || bData.mode === 'ai_assisted';
+          const isStructured = bData.provenance === 'structured_source';
+          const st = bData.stats;
+          const summary = rx.statsSummary(
+            st.headingsCount,
+            st.listsCount,
+            st.quotesCount,
+            st.tablesCount ?? 0,
+            st.codeBlocksCount,
+            st.ambiguousParagraphsPreserved,
+            st.ambiguousTablesPreserved ?? 0
+          );
+          const failedWordingTurns = bData.turns.filter(
+            (turn) => turn.wordingAudit && !turn.wordingAudit.preserved
+          );
 
-          <div className="flex items-center gap-1 shrink-0">
-            {effectiveSearchQuery && (
-              <span
-                data-testid="archive-search-counter"
-                className={`px-2 py-0.5 rounded text-[11px] font-tabular font-medium ${
-                  domMatchCount > 0
-                    ? 'bg-amber-200/80 dark:bg-amber-500/25 text-[#1E1F1C] dark:text-amber-200'
-                    : 'bg-[#EFECE5] dark:bg-[#232421] text-[#6E6C66] dark:text-[#9D9A93]'
-                }`}
-              >
-                {domMatchCount > 0
-                  ? `${activeMatchIndex + 1} / ${domMatchCount}`
-                  : rx.noMatches}
-              </span>
-            )}
-            <button
-              type="button"
-              disabled={domMatchCount <= 0}
-              onClick={() => handleStepMatch('prev')}
-              aria-label={rx.prevMatch}
-              title={rx.prevMatch}
-              className="p-1.5 rounded-md border border-[#1E1F1C]/10 dark:border-white/12 bg-white dark:bg-[#232421] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          return (
+            <div
+              className={`rounded-lg border px-3.5 py-2.5 text-xs space-y-2.5 min-w-0 ${
+                isStructured
+                  ? 'bg-[#EBF2EF]/75 dark:bg-[#1E2E28] border-[#2F5E4E]/25 text-[#22463A] dark:text-[#A9D7C5]'
+                  : isAiAssisted
+                    ? 'bg-[#EEF2F6] dark:bg-[#1E252D] border-[#4C6473]/30 text-[#263844] dark:text-[#B9D0DE]'
+                    : 'bg-[#FAF4E8] dark:bg-[#2B251B] border-[#C9A66B]/35 text-[#664A1E] dark:text-[#E8CC95]'
+              }`}
             >
-              <ChevronUp className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={domMatchCount <= 0}
-              onClick={() => handleStepMatch('next')}
-              aria-label={rx.nextMatch}
-              title={rx.nextMatch}
-              className="p-1.5 rounded-md border border-[#1E1F1C]/10 dark:border-white/12 bg-white dark:bg-[#232421] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <ChevronDown className="w-3.5 h-3.5" />
-            </button>
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label={rx.clearSearch}
-                title={rx.clearSearch}
-                className="p-1.5 rounded-md border border-[#1E1F1C]/10 dark:border-white/12 bg-white dark:bg-[#232421] text-[#5D5B55] dark:text-[#A8A49B] hover:text-[#1E1F1C] dark:hover:text-white hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+              <div className="flex flex-wrap items-start justify-between gap-2.5 min-w-0">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  {isStructured ? (
+                    <Check className="w-4 h-4 shrink-0 mt-0.5 text-[#2F5E4E] dark:text-[#78C4A8]" />
+                  ) : isAiAssisted ? (
+                    <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-[#4C6473] dark:text-[#8FB4C7]" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9C6F25] dark:text-[#E4B865]" />
+                  )}
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold">
+                      <span>
+                        {isStructured
+                          ? rx.structuredTitle
+                          : isAiAssisted
+                            ? rx.aiAssistedTitle
+                            : rx.plaintextTitle}
+                      </span>
+                      {isAiAssisted && bData.aiModelMeta ? (
+                        <span className="text-[10.5px] font-normal px-1.5 py-0.5 rounded bg-white/70 dark:bg-black/25 border border-current/20">
+                          {bData.aiModelMeta.isLocalModel
+                            ? rx.localModelBadge
+                            : rx.externalModelBadge}{' '}
+                          · {bData.aiModelMeta.modelIdentifier}
+                        </span>
+                      ) : (
+                        <span className="text-[10.5px] font-normal opacity-80">
+                          {rx.localOnlyBadge}
+                        </span>
+                      )}
+                      {bData.hasUncertainFormatting && (
+                        <span className="text-[10.5px] font-medium underline underline-offset-2">
+                          {rx.uncertainBadge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11.5px] leading-relaxed opacity-90 wrap-anywhere">
+                      {isStructured
+                        ? rx.structuredDesc
+                        : isAiAssisted
+                          ? rx.aiAssistedDesc
+                          : rx.plaintextDesc}
+                    </p>
+                    {summary && (
+                      <div className="text-[11px] font-tabular opacity-85 wrap-anywhere">
+                        {summary}
+                      </div>
+                    )}
+                    {isAiAssisted && (
+                      <div className="text-[11px] font-medium">
+                        {failedWordingTurns.length === 0
+                          ? `✓ ${rx.wordingPassBadge}`
+                          : `⚠ ${rx.wordingWarnBadge(
+                              Math.min(
+                                ...failedWordingTurns.map(
+                                  (tItem) => tItem.wordingAudit?.similarity ?? 0
+                                )
+                              )
+                            )}`}
+                      </div>
+                    )}
+                  </div>
+                </div>
 
-        {/* Beautification Provenance & Confidence Banner */}
-        {effectiveReadingMode === 'beautified' && record.beautifiedData && (
-          <div
-            className={`rounded-lg border px-3.5 py-2.5 text-xs flex flex-wrap items-start justify-between gap-2.5 min-w-0 ${
-              record.beautifiedData.provenance === 'structured_source'
-                ? 'bg-[#EBF2EF]/75 dark:bg-[#1E2E28] border-[#2F5E4E]/25 text-[#22463A] dark:text-[#A9D7C5]'
-                : 'bg-[#FAF4E8] dark:bg-[#2B251B] border-[#C9A66B]/35 text-[#664A1E] dark:text-[#E8CC95]'
-            }`}
-          >
-            <div className="flex items-start gap-2 min-w-0 flex-1">
-              {record.beautifiedData.provenance === 'structured_source' ? (
-                <Check className="w-4 h-4 shrink-0 mt-0.5 text-[#2F5E4E] dark:text-[#78C4A8]" />
-              ) : (
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9C6F25] dark:text-[#E4B865]" />
-              )}
-              <div className="space-y-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold">
-                  <span>
-                    {record.beautifiedData.provenance === 'structured_source'
-                      ? rx.structuredTitle
-                      : rx.plaintextTitle}
-                  </span>
-                  <span className="text-[10.5px] font-normal opacity-80">
-                    {rx.localOnlyBadge}
-                  </span>
-                  {record.beautifiedData.hasUncertainFormatting && (
-                    <span className="text-[10.5px] font-medium underline underline-offset-2">
-                      {rx.uncertainBadge}
-                    </span>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setReadingMode('raw')}
+                    className="px-2 py-1 rounded text-[11px] font-medium bg-white/85 dark:bg-[#171816]/80 border border-current/20 hover:opacity-85 cursor-pointer"
+                  >
+                    {rx.inspectRawBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBeautifyMenuOpen(true)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-white/85 dark:bg-[#171816]/80 border border-current/20 hover:opacity-85 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{rx.rebeautifyBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearBeautifiedView}
+                    className="px-2 py-1 rounded text-[11px] opacity-80 hover:opacity-100 underline underline-offset-2 cursor-pointer"
+                  >
+                    {rx.clearBeautifyBtn}
+                  </button>
+                </div>
+              </div>
+
+              {allTableMaps.length > 0 && (
+                <div className="pt-2 border-t border-current/15 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSourceMaps((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium underline underline-offset-2 cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        showSourceMaps ? 'rotate-180' : ''
+                      }`}
+                    />
+                    <span>{rx.sourceMapToggle(allTableMaps.length)}</span>
+                  </button>
+
+                  {showSourceMaps && (
+                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      {allTableMaps.map(({ turnNumber, map }, idx) => (
+                        <div
+                          key={`tmap_${turnNumber}_${map.tableIndex}_${idx}`}
+                          className="rounded-md bg-white/80 dark:bg-[#171816]/80 border border-current/15 p-2.5 text-[11px] space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 font-semibold">
+                            <span>
+                              #{turnNumber} · {rx.tableSourceRowLabel(map.tableIndex)}
+                            </span>
+                            <span className="font-normal opacity-80">
+                              {rx.methodLabels[map.method] ?? map.method}
+                            </span>
+                            <span className="font-normal opacity-80">
+                              ·{' '}
+                              {map.confidence === 'high'
+                                ? rx.confidenceHigh
+                                : rx.confidenceMedium}
+                            </span>
+                          </div>
+                          <div className="opacity-85 wrap-anywhere font-mono text-[10.5px]">
+                            Headers: {map.headers.join(' | ')}
+                          </div>
+                          <ul className="space-y-0.5 pl-3 list-disc opacity-80">
+                            {map.rows.slice(0, 6).map((row, rIdx) => (
+                              <li key={rIdx} className="wrap-anywhere">
+                                {row.sourceLineIndices && row.sourceLineIndices.length > 0 && (
+                                  <span className="font-mono mr-1">
+                                    L{row.sourceLineIndices.map((n) => n + 1).join(',')}:
+                                  </span>
+                                )}
+                                <span className="font-mono text-[10.5px]">
+                                  {row.sourceExcerpt ?? row.cells.join(' | ')}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
-                <p className="text-[11.5px] leading-relaxed opacity-90 wrap-anywhere">
-                  {record.beautifiedData.provenance === 'structured_source'
-                    ? rx.structuredDesc
-                    : rx.plaintextDesc}
-                </p>
-                {(() => {
-                  const st = record.beautifiedData.stats;
-                  const summary = rx.statsSummary(
-                    st.headingsCount,
-                    st.listsCount,
-                    st.quotesCount,
-                    st.tablesCount ?? 0,
-                    st.codeBlocksCount,
-                    st.ambiguousParagraphsPreserved,
-                    st.ambiguousTablesPreserved ?? 0
-                  );
-                  return summary ? (
-                    <div className="text-[11px] font-tabular opacity-85 wrap-anywhere">
-                      {summary}
-                    </div>
-                  ) : null;
-                })()}
-              </div>
+              )}
             </div>
+          );
+        })()}
 
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setReadingMode('raw')}
-                className="px-2 py-1 rounded text-[11px] font-medium bg-white/85 dark:bg-[#171816]/80 border border-current/20 hover:opacity-85 cursor-pointer"
-              >
-                {rx.inspectRawBtn}
-              </button>
-              <button
-                type="button"
-                onClick={handleBeautifyConversation}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-white/85 dark:bg-[#171816]/80 border border-current/20 hover:opacity-85 cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>{rx.rebeautifyBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleClearBeautifiedView}
-                className="px-2 py-1 rounded text-[11px] opacity-80 hover:opacity-100 underline underline-offset-2 cursor-pointer"
-              >
-                {rx.clearBeautifyBtn}
-              </button>
-            </div>
+        {effectiveReadingMode === 'readable' && (
+          <div className="rounded-lg bg-[#F5F3EE] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/10 px-3.5 py-2 text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] wrap-anywhere">
+            {rx.originalNotice}
           </div>
         )}
 
@@ -1771,6 +3141,7 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                           highlightQuery={effectiveSearchQuery}
                           activeMatchGlobalIndex={activeMatchIndex}
                           matchCounterRef={renderMatchCounter}
+                          caseSensitive={caseSensitive}
                         />
                       </div>
                     </article>
@@ -1899,12 +3270,41 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
                         </div>
                       </div>
 
-                      <ReadableMessageBody
-                        content={turn.content}
-                        highlightQuery={effectiveSearchQuery}
-                        activeMatchGlobalIndex={activeMatchIndex}
-                        matchCounterRef={renderMatchCounter}
-                      />
+                      {effectiveReadingMode === 'beautified' ? (() => {
+                        const bTurn = turn as ArchiveBeautifiedData['turns'][number];
+                        return (
+                          <div className="space-y-2.5 min-w-0 max-w-full">
+                            <ReadableMessageBody
+                              content={turn.content}
+                              presentationMode="beautified"
+                              highlightQuery={effectiveSearchQuery}
+                              activeMatchGlobalIndex={activeMatchIndex}
+                              matchCounterRef={renderMatchCounter}
+                              caseSensitive={caseSensitive}
+                            />
+                            {bTurn.aiNotes && (
+                              <p className="text-[11px] italic text-[#5D5B55] dark:text-[#A8A49B] pt-1 border-t border-[#1E1F1C]/8 dark:border-white/8 wrap-anywhere">
+                                {bTurn.aiNotes}
+                              </p>
+                            )}
+                            {bTurn.wordingAudit && !bTurn.wordingAudit.preserved && (
+                              <div className="text-[11px] text-[#8C6D3F] dark:text-[#E4B865] bg-[#FAF4E8] dark:bg-[#2B251B] border border-[#C9A66B]/30 rounded-md px-2.5 py-1.5 wrap-anywhere">
+                                ⚠ {rx.wordingWarnBadge(bTurn.wordingAudit.similarity)}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })() : (
+                        <div className="text-[13.5px] leading-relaxed text-[#252622] dark:text-[#E2DFD7] min-w-0 max-w-full">
+                          <HighlightedPlainText
+                            text={turn.content}
+                            highlightQuery={effectiveSearchQuery}
+                            activeMatchGlobalIndex={activeMatchIndex}
+                            matchCounterRef={renderMatchCounter}
+                            caseSensitive={caseSensitive}
+                          />
+                        </div>
+                      )}
 
                       {turn.isPrimaryTurnForSource && onSaveAnnotation && onDeleteAnnotation && (
                         <MessageAnnotationsBlock
@@ -1926,6 +3326,218 @@ export const ArchiveDetailPage: React.FC<ArchiveDetailPageProps> = ({
           );
         })()}
       </div>
+
+      {/* AI-Assisted Beautification Preview Modal (Review before applying) */}
+      {aiPreviewData && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={rx.previewTitle}
+          className="fixed inset-0 z-50 h-[100dvh] w-full bg-black/55 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+        >
+          <div className="w-full max-w-4xl max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col rounded-2xl bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 shadow-2xl overflow-hidden">
+            {/* Pinned Header */}
+            <div className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-[#1E1F1C]/10 dark:border-white/10 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-sm sm:text-base font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                      {rx.previewTitle}
+                    </h4>
+                    {aiPreviewData.aiModelMeta && (
+                      <span className="px-2 py-0.5 rounded text-[10.5px] font-medium bg-[#EEF2F6] dark:bg-[#1E252D] text-[#263844] dark:text-[#B9D0DE]">
+                        {aiPreviewData.aiModelMeta.isLocalModel
+                          ? rx.localModelBadge
+                          : rx.externalModelBadge}{' '}
+                        · {aiPreviewData.aiModelMeta.modelIdentifier}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11.5px] text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed wrap-anywhere">
+                    {rx.previewSubtitle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRejectAiPreview}
+                  aria-label={rx.previewRejectBtn}
+                  className="p-1.5 rounded-lg text-[#5D5B55] dark:text-[#A8A49B] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#EFECE5] dark:bg-[#171816]">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTab('proposed')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                      previewTab === 'proposed'
+                        ? 'bg-white dark:bg-[#2A2C29] text-[#2F5E4E] dark:text-[#88C7B0] shadow-xs'
+                        : 'text-[#5D5B55] dark:text-[#9D9A93]'
+                    }`}
+                  >
+                    {rx.previewProposedTab}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTab('original')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                      previewTab === 'original'
+                        ? 'bg-white dark:bg-[#2A2C29] text-[#1E1F1C] dark:text-[#ECEAE4] shadow-xs'
+                        : 'text-[#5D5B55] dark:text-[#9D9A93]'
+                    }`}
+                  >
+                    {rx.previewOriginalTab}
+                  </button>
+                </div>
+
+                {(() => {
+                  const hasDrift = aiPreviewData.turns.some(
+                    (turn) => turn.wordingAudit && !turn.wordingAudit.preserved
+                  );
+                  return (
+                    <span
+                      className={`text-[11px] font-medium px-2 py-0.5 rounded ${
+                        hasDrift
+                          ? 'bg-[#FAF4E8] dark:bg-[#2B251B] text-[#8C6D3F] dark:text-[#E4B865]'
+                          : 'bg-[#EBF2EF] dark:bg-[#1E2E28] text-[#2F5E4E] dark:text-[#88C7B0]'
+                      }`}
+                    >
+                      {hasDrift
+                        ? rx.wordingWarnBadge(
+                            Math.min(
+                              ...aiPreviewData.turns
+                                .filter((turn) => turn.wordingAudit)
+                                .map((turn) => turn.wordingAudit?.similarity ?? 1)
+                            )
+                          )
+                        : `✓ ${rx.wordingPassBadge}`}
+                    </span>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+              {aiPreviewData.warnings && aiPreviewData.warnings.length > 0 && (
+                <div className="rounded-lg bg-[#FAF4E8] dark:bg-[#2B251B] border border-[#C9A66B]/35 p-3 text-xs text-[#664A1E] dark:text-[#E8CC95] space-y-1">
+                  <div className="font-semibold">{rx.previewWarningsTitle}</div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                    {aiPreviewData.warnings.map((w, idx) => (
+                      <li key={idx} className="wrap-anywhere">
+                        {w}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {previewTab === 'proposed' ? (
+                <div className="space-y-3.5">
+                  {aiPreviewData.turns.map((turn) => (
+                    <article
+                      key={`prev_${turn.key}`}
+                      className="rounded-xl border border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#181917] p-3.5 sm:p-4 space-y-2.5 min-w-0 max-w-full"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] pb-2 border-b border-[#1E1F1C]/8 dark:border-white/8">
+                        <span className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                          {turn.speakerName}
+                        </span>
+                        <span className="font-tabular">#{turn.turnNumber}</span>
+                        {turn.wordingAudit && (
+                          <span
+                            className={`ml-auto text-[10.5px] font-medium ${
+                              turn.wordingAudit.preserved
+                                ? 'text-[#2F5E4E] dark:text-[#78C4A8]'
+                                : 'text-[#8C6D3F] dark:text-[#E4B865]'
+                            }`}
+                          >
+                            {Math.round(turn.wordingAudit.similarity * 100)}%
+                          </span>
+                        )}
+                      </div>
+                      <ReadableMessageBody
+                        content={turn.content}
+                        presentationMode="beautified"
+                      />
+                      {turn.tableSourceMaps && turn.tableSourceMaps.length > 0 && (
+                        <div className="pt-2 border-t border-[#1E1F1C]/8 dark:border-white/8 space-y-1 text-[10.5px] text-[#5D5B55] dark:text-[#A8A49B]">
+                          {turn.tableSourceMaps.map((tm) => (
+                            <div key={tm.tableIndex} className="wrap-anywhere">
+                              <span className="font-semibold">
+                                {rx.tableSourceRowLabel(tm.tableIndex)}
+                              </span>{' '}
+                              ({tm.confidence === 'high' ? rx.confidenceHigh : rx.confidenceMedium}) —{' '}
+                              {tm.headers.join(' | ')}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {turn.aiNotes && (
+                        <p className="text-[11px] italic text-[#5D5B55] dark:text-[#A8A49B] wrap-anywhere">
+                          {turn.aiNotes}
+                        </p>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-3.5">
+                  {resolvedTranscript.turns.map((turn) => (
+                    <article
+                      key={`orig_${turn.key}`}
+                      className="rounded-xl border border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#181917] p-3.5 sm:p-4 space-y-2.5 min-w-0 max-w-full"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#6E6C66] dark:text-[#9D9A93] pb-2 border-b border-[#1E1F1C]/8 dark:border-white/8">
+                        <span className="font-semibold text-[#1E1F1C] dark:text-[#ECEAE4]">
+                          {turn.speakerName}
+                        </span>
+                        <span className="font-tabular">#{turn.turnNumber}</span>
+                      </div>
+                      <div className="text-[13.5px] leading-relaxed text-[#252622] dark:text-[#E2DFD7]">
+                        <HighlightedPlainText text={turn.content} />
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Pinned Footer */}
+            <div className="shrink-0 px-4 sm:px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[#1E1F1C]/10 dark:border-white/10 bg-[#FAF9F5] dark:bg-[#1A1B19] flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleRejectAiPreview}
+                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-white dark:bg-[#232421] border border-[#1E1F1C]/15 dark:border-white/15 text-[#4F4D47] dark:text-[#C2BEB5] hover:bg-[#EFECE5] dark:hover:bg-white/10 cursor-pointer"
+              >
+                {rx.previewRejectBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiPreviewData(null);
+                  void handleRunAiBeautification();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white dark:bg-[#232421] border border-[#2F5E4E]/30 text-[#2F5E4E] dark:text-[#88C7B0] hover:bg-[#EBF2EF] dark:hover:bg-[#22352E] cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{rx.previewRerunBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleAcceptAiPreview}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[#2F5E4E] text-white hover:bg-[#264D40] cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{rx.previewAcceptBtn}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

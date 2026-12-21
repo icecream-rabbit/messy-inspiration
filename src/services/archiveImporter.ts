@@ -58,30 +58,99 @@ function toTimestampMs(val: unknown, fallback: number): number {
   return parseFlexibleTimestamp(val, fallback);
 }
 
+function tableObjectToMarkdown(obj: Record<string, unknown>): string | null {
+  const rawHeaders = Array.isArray(obj.headers)
+    ? obj.headers
+    : Array.isArray(obj.columns)
+      ? obj.columns
+      : null;
+  const rawRows = Array.isArray(obj.rows) ? obj.rows : null;
+  if (!rawHeaders || !rawRows || rawHeaders.length === 0) return null;
+  const headers = rawHeaders.map((h) => String(h ?? '').trim().replace(/(?<!\\)\|/g, '\\|'));
+  const colCount = headers.length;
+  const lines = [
+    `| ${headers.join(' | ')} |`,
+    `| ${headers.map(() => '---').join(' | ')} |`,
+  ];
+  for (const row of rawRows) {
+    if (Array.isArray(row)) {
+      const cells = Array.from({ length: colCount }, (_, idx) =>
+        String(row[idx] ?? '').trim().replace(/(?<!\\)\|/g, '\\|')
+      );
+      lines.push(`| ${cells.join(' | ')} |`);
+    } else if (row && typeof row === 'object') {
+      const rObj = row as Record<string, unknown>;
+      const cells = headers.map((h) =>
+        String(rObj[h] ?? '').trim().replace(/(?<!\\)\|/g, '\\|')
+      );
+      lines.push(`| ${cells.join(' | ')} |`);
+    }
+  }
+  return lines.join('\n');
+}
+
 function extractTextFromContent(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content
-      .map((part) => {
-        if (typeof part === 'string') return part;
-        if (part && typeof part === 'object') {
-          const obj = part as Record<string, unknown>;
-          if (typeof obj.text === 'string') return obj.text;
-          if (typeof obj.content === 'string') return obj.content;
-        }
-        return '';
-      })
+      .map((part) => extractTextFromContent(part))
       .filter(Boolean)
-      .join('\n');
+      .join('\n\n');
   }
   if (content && typeof content === 'object') {
     const obj = content as Record<string, unknown>;
-    if (Array.isArray(obj.parts)) {
-      return extractTextFromContent(obj.parts);
+    const contentType =
+      typeof obj.content_type === 'string'
+        ? obj.content_type.toLowerCase()
+        : typeof obj.type === 'string'
+          ? obj.type.toLowerCase()
+          : '';
+    if (contentType === 'table' || (Array.isArray(obj.headers) && Array.isArray(obj.rows))) {
+      const tbl = tableObjectToMarkdown(obj);
+      if (tbl) return tbl;
     }
+    if (contentType === 'code' || (typeof obj.code === 'string' && !obj.text)) {
+      const lang = typeof obj.language === 'string' ? obj.language.trim() : '';
+      const code =
+        typeof obj.code === 'string'
+          ? obj.code
+          : typeof obj.text === 'string'
+            ? obj.text
+            : '';
+      if (code) return `\`\`\`${lang}\n${code}\n\`\`\``;
+    }
+    if (Array.isArray(obj.parts)) {
+      const partsJoined = extractTextFromContent(obj.parts);
+      if (partsJoined) return partsJoined;
+    }
+    if (typeof obj.markdown === 'string') return obj.markdown;
     if (typeof obj.text === 'string') return obj.text;
+    if (typeof obj.content === 'string') return obj.content;
+    if (typeof obj.value === 'string') return obj.value;
+    if (typeof obj.result === 'string') return obj.result;
   }
   return '';
+}
+
+function collectMappingNodesInOrder(
+  mapping: Record<string, Record<string, unknown>>,
+  currentNodeId?: unknown
+): Array<Record<string, unknown>> {
+  // Prefer walking the active branch backwards from current_node when available
+  if (typeof currentNodeId === 'string' && mapping[currentNodeId]) {
+    const ordered: Array<Record<string, unknown>> = [];
+    const visited = new Set<string>();
+    let cursor: string | undefined = currentNodeId;
+    while (cursor && mapping[cursor] && !visited.has(cursor)) {
+      visited.add(cursor);
+      const node: Record<string, unknown> = mapping[cursor];
+      ordered.push(node);
+      cursor = typeof node.parent === 'string' ? node.parent : undefined;
+    }
+    ordered.reverse();
+    if (ordered.length > 0) return ordered;
+  }
+  return Object.values(mapping);
 }
 
 function parseChatGptConversation(
@@ -94,7 +163,9 @@ function parseChatGptConversation(
   if (!mapping || typeof mapping !== 'object') return null;
 
   const platformLabels = getExternalPlatformLabels(language);
-  const nodes = Object.values(mapping);
+  const usedBranchOrder =
+    typeof conv.current_node === 'string' && Boolean(mapping[conv.current_node]);
+  const nodes = collectMappingNodesInOrder(mapping, conv.current_node);
   const messages: ArchiveMessage[] = [];
   const baseTime = toTimestampMs(conv.create_time, Date.now());
 
@@ -105,8 +176,17 @@ function parseChatGptConversation(
     const role = normalizeRole(author);
     if (role === 'system') return;
 
-    const text = extractTextFromContent(msg.content);
+    const rawText = extractTextFromContent(msg.content);
+    const text = unescapeLiteralNewlines(rawText);
     if (!text.trim()) return;
+
+    const meta = msg.metadata as Record<string, unknown> | undefined;
+    const modelName =
+      typeof meta?.model_slug === 'string' && meta.model_slug.trim()
+        ? meta.model_slug.trim()
+        : typeof msg.model === 'string' && msg.model.trim()
+          ? msg.model.trim()
+          : undefined;
 
     messages.push({
       id: typeof msg.id === 'string' ? msg.id : makeMessageId(idx),
@@ -115,12 +195,15 @@ function parseChatGptConversation(
         role === 'user'
           ? getTranslations(language).archive.detail.speakerUser
           : platformLabels[platformHint],
+      modelName,
       content: text,
       timestamp: toTimestampMs(msg.create_time, baseTime + idx * 1000),
     });
   });
 
-  messages.sort((a, b) => a.timestamp - b.timestamp);
+  if (!usedBranchOrder) {
+    messages.sort((a, b) => a.timestamp - b.timestamp);
+  }
   if (messages.length === 0) return null;
 
   const defaultChatGptTitles: Record<AppLanguage, string> = {
@@ -194,12 +277,22 @@ function parseGenericJsonConversation(
     return parseChatGptConversation(obj, platform, language, containerContext);
   }
 
+  const dataObj =
+    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+      ? (obj.data as Record<string, unknown>)
+      : undefined;
+
   const rawList =
     (Array.isArray(obj.chat_messages) && obj.chat_messages) ||
     (Array.isArray(obj.messages) && obj.messages) ||
     (Array.isArray(obj.conversation) && obj.conversation) ||
     (Array.isArray(obj.turns) && obj.turns) ||
     (Array.isArray(obj.contents) && obj.contents) ||
+    (Array.isArray(obj.history) && obj.history) ||
+    (Array.isArray(obj.dialogue) && obj.dialogue) ||
+    (Array.isArray(obj.entries) && obj.entries) ||
+    (Array.isArray(obj.records) && obj.records) ||
+    (dataObj && Array.isArray(dataObj.messages) && dataObj.messages) ||
     null;
 
   if (!rawList) return null;
@@ -218,7 +311,13 @@ function parseGenericJsonConversation(
     const role = normalizeRole(item.role ?? item.sender ?? item.author);
     const text = unescapeLiteralNewlines(
       extractTextFromContent(
-        item.say ?? item.text ?? item.content ?? item.parts ?? item.message ?? item.body
+        item.say ??
+          item.markdown ??
+          item.text ??
+          item.content ??
+          item.parts ??
+          item.message ??
+          item.body
       )
     );
     if (!text.trim()) return;
@@ -463,11 +562,17 @@ export function parseExternalAiImportText(
       } else if (parsed && typeof parsed === 'object') {
         const obj = parsed as Record<string, unknown>;
         const containerContext = extractContainerProjectContext(obj, platform);
+        const dataContainer =
+          obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+            ? (obj.data as Record<string, unknown>)
+            : undefined;
         const convList = Array.isArray(obj.conversations)
           ? obj.conversations
           : Array.isArray(obj.items)
             ? obj.items
-            : null;
+            : dataContainer && Array.isArray(dataContainer.conversations)
+              ? dataContainer.conversations
+              : null;
         if (convList) {
           convList.forEach((item, idx) => {
             if (item && typeof item === 'object') {

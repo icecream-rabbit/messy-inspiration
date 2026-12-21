@@ -1,19 +1,24 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import { splitTextBySearchQuery } from '../../utils/archiveSearch';
+import { copyTextToClipboard } from '../../utils/clipboard';
 
 export interface SearchHighlightContext {
   query: string;
   activeMatchGlobalIndex: number;
   counterRef: { current: number };
+  caseSensitive?: boolean;
 }
 
 interface ReadableMessageBodyProps {
   content: string;
   className?: string;
   inverted?: boolean;
+  presentationMode?: 'standard' | 'beautified';
   highlightQuery?: string;
   activeMatchGlobalIndex?: number;
   matchCounterRef?: { current: number };
+  caseSensitive?: boolean;
 }
 
 const SAFE_URL_RE = /^https?:\/\/\S+$/i;
@@ -84,6 +89,64 @@ function isMarkdownTableStartAt(lines: string[], idx: number): boolean {
   return headerCells.length >= 2 && sepCells.length === headerCells.length;
 }
 
+const LIST_ITEM_RE = /^([ \t]*)([-*•]|\d+[.)])\s+(.*)$/;
+
+interface ListTreeNode {
+  ordered: boolean;
+  indent: number;
+  text: string;
+  children: ListTreeNode[];
+}
+
+function measureIndentWidth(ws: string): number {
+  let width = 0;
+  for (const ch of ws) {
+    width += ch === '\t' ? 2 : 1;
+  }
+  return width;
+}
+
+/**
+ * Builds a properly nested list tree from consecutive Markdown list lines
+ * using leading whitespace indentation (supports 2-space, 4-space, tab, and mixed ul/ol).
+ */
+function parseNestedListTree(lines: string[], startIdx: number): {
+  roots: ListTreeNode[];
+  nextIdx: number;
+} {
+  const roots: ListTreeNode[] = [];
+  const stack: ListTreeNode[] = [];
+  let i = startIdx;
+
+  while (i < lines.length) {
+    const match = lines[i].match(LIST_ITEM_RE);
+    if (!match) break;
+
+    const indent = measureIndentWidth(match[1]);
+    const ordered = /^\d+[.)]$/.test(match[2]);
+    const node: ListTreeNode = {
+      ordered,
+      indent,
+      text: match[3],
+      children: [],
+    };
+
+    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+      stack.pop();
+    }
+
+    if (stack.length === 0) {
+      roots.push(node);
+    } else {
+      stack[stack.length - 1].children.push(node);
+    }
+    stack.push(node);
+    i += 1;
+  }
+
+  return { roots, nextIdx: i };
+}
+
 function renderHighlightedSegments(
   text: string,
   keyPrefix: string,
@@ -94,7 +157,9 @@ function renderHighlightedSegments(
     return text;
   }
 
-  const segments = splitTextBySearchQuery(text, highlight.query);
+  const segments = splitTextBySearchQuery(text, highlight.query, {
+    caseSensitive: highlight.caseSensitive,
+  });
   if (segments.length === 1 && !segments[0].isMatch) {
     return text;
   }
@@ -128,8 +193,8 @@ function renderHighlightedSegments(
 }
 
 /**
- * Renders untouched plain text (e.g. Raw Source view) with safe inline search
- * highlighting and responsive wrapping. Zero dangerouslySetInnerHTML.
+ * Renders untouched plain text (e.g. Original / Raw Source view) with safe inline
+ * search highlighting and responsive wrapping. Zero dangerouslySetInnerHTML.
  */
 export const HighlightedPlainText: React.FC<{
   text: string;
@@ -137,6 +202,7 @@ export const HighlightedPlainText: React.FC<{
   highlightQuery?: string;
   activeMatchGlobalIndex?: number;
   matchCounterRef?: { current: number };
+  caseSensitive?: boolean;
   className?: string;
 }> = ({
   text,
@@ -144,6 +210,7 @@ export const HighlightedPlainText: React.FC<{
   highlightQuery = '',
   activeMatchGlobalIndex = -1,
   matchCounterRef,
+  caseSensitive = false,
   className = '',
 }) => {
   const localCounter = { current: 0 };
@@ -152,6 +219,7 @@ export const HighlightedPlainText: React.FC<{
         query: highlightQuery,
         activeMatchGlobalIndex,
         counterRef: matchCounterRef ?? localCounter,
+        caseSensitive,
       }
     : undefined;
 
@@ -169,9 +237,9 @@ function renderInlineMarkdown(
   highlight?: SearchHighlightContext
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Matches: [label](url), `code`, **bold**, *italic*
+  // Matches: [label](url), `code`, ***bold+italic***, **bold**, __bold__, ~~strike~~, *italic*, _italic_
   const tokenRe =
-    /(\[[^\]]+\]\(https?:\/\/[^)\s]+\)|`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+    /(\[[^\]]+\]\(https?:\/\/[^)\s]+\)|`[^`\n]+`|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -226,10 +294,10 @@ function renderInlineMarkdown(
       nodes.push(
         <code
           key={tokenKey}
-          className={`px-1 py-0.5 rounded text-[0.9em] font-mono break-all ${
+          className={`px-1.5 py-0.5 rounded text-[0.88em] font-mono break-all ${
             inverted
               ? 'bg-white/18 text-white'
-              : 'bg-[#EFECE5] dark:bg-white/10 text-[#1E1F1C] dark:text-[#ECEAE4]'
+              : 'bg-[#ECE9E1] dark:bg-white/10 text-[#1E1F1C] dark:text-[#ECEAE4]'
           }`}
         >
           {renderHighlightedSegments(
@@ -240,7 +308,21 @@ function renderInlineMarkdown(
           )}
         </code>
       );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
+    } else if (token.startsWith('***') && token.endsWith('***')) {
+      nodes.push(
+        <strong key={tokenKey} className="font-semibold italic">
+          {renderHighlightedSegments(
+            token.slice(3, -3),
+            `${tokenKey}_bi`,
+            inverted,
+            highlight
+          )}
+        </strong>
+      );
+    } else if (
+      (token.startsWith('**') && token.endsWith('**')) ||
+      (token.startsWith('__') && token.endsWith('__'))
+    ) {
       nodes.push(
         <strong key={tokenKey} className="font-semibold">
           {renderHighlightedSegments(
@@ -251,7 +333,21 @@ function renderInlineMarkdown(
           )}
         </strong>
       );
-    } else if (token.startsWith('*') && token.endsWith('*')) {
+    } else if (token.startsWith('~~') && token.endsWith('~~')) {
+      nodes.push(
+        <del key={tokenKey} className="line-through opacity-75">
+          {renderHighlightedSegments(
+            token.slice(2, -2),
+            `${tokenKey}_s`,
+            inverted,
+            highlight
+          )}
+        </del>
+      );
+    } else if (
+      (token.startsWith('*') && token.endsWith('*')) ||
+      (token.startsWith('_') && token.endsWith('_'))
+    ) {
       nodes.push(
         <em key={tokenKey} className="italic">
           {renderHighlightedSegments(
@@ -288,29 +384,162 @@ function renderInlineMarkdown(
   return nodes;
 }
 
+const CodeBlockView: React.FC<{
+  lang: string;
+  code: string;
+  renderedCode: React.ReactNode;
+  inverted: boolean;
+  beautified: boolean;
+}> = ({ lang, code, renderedCode, inverted, beautified }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(code);
+    if (ok) {
+      setCopied(true);
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => setCopied(false), 1600);
+      }
+    }
+  };
+
+  return (
+    <div
+      className={`my-2.5 rounded-lg border overflow-hidden max-w-full ${
+        inverted
+          ? 'bg-black/25 border-white/20'
+          : beautified
+            ? 'bg-[#F2F0EA] dark:bg-[#121311] border-[#1E1F1C]/14 dark:border-white/14'
+            : 'bg-[#F3F1EB] dark:bg-[#141513] border-[#1E1F1C]/10 dark:border-white/10'
+      }`}
+    >
+      {(lang || beautified) && (
+        <div
+          className={`flex items-center justify-between gap-2 px-3 py-1.5 text-[10.5px] font-mono border-b ${
+            inverted
+              ? 'border-white/15 text-white/80 bg-white/5'
+              : 'border-[#1E1F1C]/10 dark:border-white/10 text-[#6E6C66] dark:text-[#9D9A93] bg-[#EAE6DC]/60 dark:bg-white/[0.03]'
+          }`}
+        >
+          <span>{lang || 'code'}</span>
+          {beautified && (
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-black/8 dark:hover:bg-white/10 transition-colors cursor-pointer font-sans text-[10.5px]"
+              aria-label="Copy code"
+            >
+              {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          )}
+        </div>
+      )}
+      <pre className="p-3 overflow-x-auto text-[12.5px] leading-relaxed font-mono whitespace-pre max-w-full">
+        <code>{renderedCode}</code>
+      </pre>
+    </div>
+  );
+};
+
+function renderListTree(
+  nodes: ListTreeNode[],
+  keyPrefix: string,
+  depth: number,
+  inverted: boolean,
+  beautified: boolean,
+  highlight?: SearchHighlightContext
+): React.ReactNode {
+  if (nodes.length === 0) return null;
+
+  // Group contiguous siblings sharing ordered vs unordered tag
+  const groups: Array<{ ordered: boolean; items: ListTreeNode[] }> = [];
+  for (const node of nodes) {
+    const last = groups[groups.length - 1];
+    if (last && last.ordered === node.ordered) {
+      last.items.push(node);
+    } else {
+      groups.push({ ordered: node.ordered, items: [node] });
+    }
+  }
+
+  return groups.map((group, gIdx) => {
+    const depthUlClass =
+      depth === 0 ? 'list-disc' : depth === 1 ? 'list-[circle]' : 'list-[square]';
+    const depthOlClass =
+      depth === 0 ? 'list-decimal' : depth === 1 ? 'list-[lower-alpha]' : 'list-[lower-roman]';
+    const spacingClass = beautified ? 'space-y-1.5' : 'space-y-1';
+    const marginClass = depth === 0 ? (beautified ? 'my-2' : 'my-1') : 'mt-1.5 mb-0.5';
+
+    const children = group.items.map((item, idx) => (
+      <li key={`${keyPrefix}_${gIdx}_${idx}`} className="wrap-anywhere pl-0.5">
+        {renderInlineMarkdown(
+          item.text,
+          `${keyPrefix}_${gIdx}_${idx}`,
+          inverted,
+          highlight
+        )}
+        {item.children.length > 0 &&
+          renderListTree(
+            item.children,
+            `${keyPrefix}_${gIdx}_${idx}_sub`,
+            depth + 1,
+            inverted,
+            beautified,
+            highlight
+          )}
+      </li>
+    ));
+
+    if (group.ordered) {
+      return (
+        <ol
+          key={`${keyPrefix}_ol_${gIdx}`}
+          className={`${depthOlClass} pl-5 ${spacingClass} ${marginClass} min-w-0`}
+        >
+          {children}
+        </ol>
+      );
+    }
+    return (
+      <ul
+        key={`${keyPrefix}_ul_${gIdx}`}
+        className={`${depthUlClass} pl-5 ${spacingClass} ${marginClass} min-w-0`}
+      >
+        {children}
+      </ul>
+    );
+  });
+}
+
 /**
  * Safe React Markdown renderer (no dangerouslySetInnerHTML).
- * Renders real paragraphs, headings, lists, blockquotes, inline code,
- * fenced code blocks, bold/italic, safe external links, and optional
- * in-conversation search highlights without horizontal overflow.
+ * Supports h1-h6 hierarchy, nested ul/ol lists, blockquotes, responsive GFM tables
+ * (with alignment, empty cell preservation, and escaped pipes), inline code,
+ * fenced code blocks (with copy header in beautified mode), rich emphasis,
+ * safe external links, and in-conversation search highlights.
  */
 export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
   content,
   className = '',
   inverted = false,
+  presentationMode = 'standard',
   highlightQuery = '',
   activeMatchGlobalIndex = -1,
   matchCounterRef,
+  caseSensitive = false,
 }) => {
   const normalized = (content ?? '').replace(/\r\n/g, '\n');
   if (!normalized.trim()) return null;
 
+  const beautified = presentationMode === 'beautified';
   const localCounter = { current: 0 };
   const highlight: SearchHighlightContext | undefined = highlightQuery.trim()
     ? {
         query: highlightQuery,
         activeMatchGlobalIndex,
         counterRef: matchCounterRef ?? localCounter,
+        caseSensitive,
       }
     : undefined;
 
@@ -327,32 +556,22 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
       const lang = newlineIdx >= 0 ? inner.slice(0, newlineIdx).trim() : '';
       const code = newlineIdx >= 0 ? inner.slice(newlineIdx + 1) : inner;
 
+      const renderedCode = renderHighlightedSegments(
+        code,
+        `code_${segIdx}`,
+        inverted,
+        highlight
+      );
+
       blocks.push(
-        <div
+        <CodeBlockView
           key={`code_${segIdx}`}
-          className={`my-2 rounded-lg border overflow-hidden max-w-full ${
-            inverted
-              ? 'bg-black/25 border-white/20'
-              : 'bg-[#F3F1EB] dark:bg-[#141513] border-[#1E1F1C]/10 dark:border-white/10'
-          }`}
-        >
-          {lang && (
-            <div
-              className={`px-3 py-1 text-[10.5px] font-mono border-b ${
-                inverted
-                  ? 'border-white/15 text-white/75'
-                  : 'border-[#1E1F1C]/8 dark:border-white/8 text-[#6E6C66] dark:text-[#9D9A93]'
-              }`}
-            >
-              {lang}
-            </div>
-          )}
-          <pre className="p-3 overflow-x-auto text-[12.5px] leading-relaxed font-mono whitespace-pre max-w-full">
-            <code>
-              {renderHighlightedSegments(code, `code_${segIdx}`, inverted, highlight)}
-            </code>
-          </pre>
-        </div>
+          lang={lang}
+          code={code}
+          renderedCode={renderedCode}
+          inverted={inverted}
+          beautified={beautified}
+        />
       );
       return;
     }
@@ -374,10 +593,10 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
         blocks.push(
           <hr
             key={`hr_${segIdx}_${i}`}
-            className={`my-2.5 border-0 border-t ${
+            className={`my-3 border-0 border-t ${
               inverted
                 ? 'border-white/25'
-                : 'border-[#1E1F1C]/10 dark:border-white/10'
+                : 'border-[#1E1F1C]/12 dark:border-white/12'
             }`}
           />
         );
@@ -397,7 +616,6 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
           if (!rowLine || !rowLine.includes('|')) break;
           if (isMarkdownTableSeparatorLine(rowLine)) break;
           const rawCells = splitMarkdownTableRow(rowLine);
-          // Preserve exact column relationship and empty cells without dropping/inventing data
           const normalizedRow = Array.from({ length: colCount }, (_, cIdx) =>
             cIdx < rawCells.length ? rawCells[cIdx] : ''
           );
@@ -411,10 +629,10 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
         blocks.push(
           <div
             key={`tbl_${segIdx}_${i}`}
-            className={`my-2.5 w-full max-w-full overflow-x-auto rounded-lg border ${
+            className={`my-3 w-full max-w-full overflow-x-auto rounded-lg border shadow-2xs ${
               inverted
                 ? 'border-white/25 bg-black/15'
-                : 'border-[#1E1F1C]/14 dark:border-white/14 bg-white dark:bg-[#171816]'
+                : 'border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#171816]'
             }`}
           >
             <table className="min-w-full border-collapse text-[12.5px] leading-snug">
@@ -422,26 +640,30 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
                 <tr
                   className={
                     inverted
-                      ? 'bg-white/12 border-b border-white/20'
-                      : 'bg-[#F3F1EB] dark:bg-[#232522] border-b border-[#1E1F1C]/12 dark:border-white/12'
+                      ? 'bg-white/14 border-b border-white/20'
+                      : beautified
+                        ? 'bg-[#EAE6DC]/90 dark:bg-[#262925] border-b border-[#1E1F1C]/15 dark:border-white/15'
+                        : 'bg-[#F3F1EB] dark:bg-[#232522] border-b border-[#1E1F1C]/12 dark:border-white/12'
                   }
                 >
                   {headerCells.map((cell, cIdx) => (
                     <th
                       key={cIdx}
                       scope="col"
-                      className={`px-3 py-2 font-semibold align-top whitespace-normal wrap-anywhere min-w-[72px] border-r last:border-r-0 ${
+                      className={`px-3 py-2 font-semibold align-top whitespace-normal wrap-anywhere min-w-[78px] border-r last:border-r-0 ${
                         inverted
                           ? 'text-white border-white/15'
                           : 'text-[#1E1F1C] dark:text-[#ECEAE4] border-[#1E1F1C]/10 dark:border-white/10'
                       } ${alignClass(alignments[cIdx])}`}
                     >
-                      {renderInlineMarkdown(
-                        cell,
-                        `th_${segIdx}_${i}_${cIdx}`,
-                        inverted,
-                        highlight
-                      )}
+                      {cell
+                        ? renderInlineMarkdown(
+                            cell,
+                            `th_${segIdx}_${i}_${cIdx}`,
+                            inverted,
+                            highlight
+                          )
+                        : '\u00A0'}
                     </th>
                   ))}
                 </tr>
@@ -454,13 +676,13 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
                       className={`border-b last:border-b-0 ${
                         inverted
                           ? 'border-white/12 even:bg-white/5'
-                          : 'border-[#1E1F1C]/8 dark:border-white/8 even:bg-[#FAF9F5]/80 dark:even:bg-white/[0.025]'
+                          : 'border-[#1E1F1C]/8 dark:border-white/8 even:bg-[#FAF9F5]/90 dark:even:bg-white/[0.025]'
                       }`}
                     >
                       {row.map((cell, cIdx) => (
                         <td
                           key={cIdx}
-                          className={`px-3 py-2 align-top whitespace-normal wrap-anywhere min-w-[72px] border-r last:border-r-0 ${
+                          className={`px-3 py-2 align-top whitespace-normal wrap-anywhere min-w-[78px] border-r last:border-r-0 ${
                             inverted
                               ? 'text-white/95 border-white/12'
                               : 'text-[#2B2C29] dark:text-[#DDD9D0] border-[#1E1F1C]/8 dark:border-white/8'
@@ -486,19 +708,31 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
         continue;
       }
 
-      // Headings
-      const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      // Headings (h1 - h6)
+      const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
       if (headingMatch) {
         const level = headingMatch[1].length;
         const text = headingMatch[2];
-        const sizeClass =
-          level === 1
+        const headingClasses = beautified
+          ? level === 1
+            ? 'text-[18px] font-bold mt-4 mb-1.5 pb-1 border-b border-[#1E1F1C]/12 dark:border-white/12 text-[#161715] dark:text-[#F4F2EC]'
+            : level === 2
+              ? 'text-[16px] font-bold mt-3.5 mb-1.5 pb-0.5 border-b border-[#1E1F1C]/8 dark:border-white/8 text-[#1C1D1A] dark:text-[#F0EEE8]'
+              : level === 3
+                ? 'text-[14.5px] font-semibold mt-3 mb-1 text-[#2F5E4E] dark:text-[#86C7AF]'
+                : 'text-[13.5px] font-semibold mt-2 mb-0.5 text-[#3B3C38] dark:text-[#D5D1C7]'
+          : level === 1
             ? 'text-[16px] font-semibold mt-3 mb-1'
             : level === 2
               ? 'text-[15px] font-semibold mt-2.5 mb-1'
               : 'text-[14px] font-semibold mt-2 mb-0.5';
         blocks.push(
-          <div key={`h_${segIdx}_${i}`} className={`${sizeClass} wrap-anywhere`}>
+          <div
+            key={`h_${segIdx}_${i}`}
+            role="heading"
+            aria-level={level}
+            className={`${headingClasses} wrap-anywhere`}
+          >
             {renderInlineMarkdown(text, `h_${segIdx}_${i}`, inverted, highlight)}
           </div>
         );
@@ -516,10 +750,14 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
         blocks.push(
           <blockquote
             key={`bq_${segIdx}_${i}`}
-            className={`pl-3 border-l-2 space-y-1 text-[13px] ${
+            className={`rounded-r-md border-l-[3px] space-y-1 text-[13px] ${
+              beautified ? 'px-3.5 py-2 my-2' : 'pl-3'
+            } ${
               inverted
-                ? 'border-white/40 text-white/90'
-                : 'border-[#2F5E4E]/45 text-[#4F4D47] dark:text-[#C2BEB5]'
+                ? 'border-white/45 bg-white/10 text-white/95'
+                : beautified
+                  ? 'border-[#2F5E4E]/60 bg-[#F0F5F2]/80 dark:bg-[#1E2A25]/60 text-[#3F403B] dark:text-[#CFCBC2]'
+                  : 'border-[#2F5E4E]/45 text-[#4F4D47] dark:text-[#C2BEB5]'
             }`}
           >
             {quoteLines.map((ql, qIdx) => (
@@ -537,57 +775,22 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
         continue;
       }
 
-      // Unordered list
-      if (/^[-*•]\s+/.test(trimmed)) {
-        const items: string[] = [];
-        while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
-          items.push(lines[i].trim().replace(/^[-*•]\s+/, ''));
-          i++;
-        }
+      // Nested unordered / ordered list tree (preserves leading indentation)
+      if (LIST_ITEM_RE.test(line)) {
+        const { roots, nextIdx } = parseNestedListTree(lines, i);
         blocks.push(
-          <ul
-            key={`ul_${segIdx}_${i}`}
-            className="list-disc pl-5 space-y-1 my-1 min-w-0"
-          >
-            {items.map((item, liIdx) => (
-              <li key={liIdx} className="wrap-anywhere">
-                {renderInlineMarkdown(
-                  item,
-                  `ul_${segIdx}_${i}_${liIdx}`,
-                  inverted,
-                  highlight
-                )}
-              </li>
-            ))}
-          </ul>
+          <React.Fragment key={`lst_${segIdx}_${i}`}>
+            {renderListTree(
+              roots,
+              `lst_${segIdx}_${i}`,
+              0,
+              inverted,
+              beautified,
+              highlight
+            )}
+          </React.Fragment>
         );
-        continue;
-      }
-
-      // Ordered list
-      if (/^\d+[.)]\s+/.test(trimmed)) {
-        const items: string[] = [];
-        while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
-          items.push(lines[i].trim().replace(/^\d+[.)]\s+/, ''));
-          i++;
-        }
-        blocks.push(
-          <ol
-            key={`ol_${segIdx}_${i}`}
-            className="list-decimal pl-5 space-y-1 my-1 min-w-0"
-          >
-            {items.map((item, liIdx) => (
-              <li key={liIdx} className="wrap-anywhere">
-                {renderInlineMarkdown(
-                  item,
-                  `ol_${segIdx}_${i}_${liIdx}`,
-                  inverted,
-                  highlight
-                )}
-              </li>
-            ))}
-          </ol>
-        );
+        i = nextIdx;
         continue;
       }
 
@@ -598,9 +801,8 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
         const curTrim = cur.trim();
         if (
           !curTrim ||
-          /^#{1,4}\s+/.test(curTrim) ||
-          /^[-*•]\s+/.test(curTrim) ||
-          /^\d+[.)]\s+/.test(curTrim) ||
+          /^#{1,6}\s+/.test(curTrim) ||
+          LIST_ITEM_RE.test(cur) ||
           curTrim.startsWith('> ') ||
           /^([-*_]){3,}$/.test(curTrim) ||
           isMarkdownTableStartAt(lines, i)
@@ -612,7 +814,10 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
       }
 
       blocks.push(
-        <p key={`p_${segIdx}_${i}`} className="wrap-anywhere">
+        <p
+          key={`p_${segIdx}_${i}`}
+          className={`wrap-anywhere ${beautified ? 'leading-[1.72]' : ''}`}
+        >
           {paraLines.map((pl, pIdx) => (
             <React.Fragment key={pIdx}>
               {pIdx > 0 && <br />}
@@ -631,7 +836,9 @@ export const ReadableMessageBody: React.FC<ReadableMessageBodyProps> = ({
 
   return (
     <div
-      className={`space-y-2 text-[13.5px] leading-relaxed min-w-0 max-w-full ${className}`}
+      className={`${
+        beautified ? 'space-y-3 text-[14px] leading-[1.72]' : 'space-y-2 text-[13.5px] leading-relaxed'
+      } min-w-0 max-w-full ${className}`}
     >
       {blocks}
     </div>

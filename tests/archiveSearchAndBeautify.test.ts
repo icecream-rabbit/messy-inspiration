@@ -18,7 +18,16 @@ import {
   HighlightedPlainText,
   ReadableMessageBody,
 } from '../src/components/shared/ReadableMessageBody';
-import { ArchiveRecord } from '../src/types/models';
+import {
+  listEligibleBeautifyProfiles,
+  runAiAssistedBeautification,
+} from '../src/services/aiBeautifierService';
+import { parseExternalAiImportText } from '../src/services/archiveImporter';
+import { setRuntimeWorkspaceMode } from '../src/services/workspaceMode';
+import {
+  AiConnectionProfile,
+  ArchiveRecord,
+} from '../src/types/models';
 
 let passed = 0;
 async function test(name: string, fn: () => void | Promise<void>) {
@@ -544,9 +553,10 @@ async function run() {
   await test('13. Mobile, Tablet, and Desktop responsive layout guards including wide tables', () => {
     const src = fs.readFileSync('src/components/archive/ArchiveDetailPage.tsx', 'utf8');
     // Toolbar, search bar, and transcript cards must wrap and clamp safely across viewports
-    assert.match(src, /md:sticky md:top-0/);
-    assert.match(src, /min-w-\[160px\]/);
-    assert.match(src, /flex flex-wrap items-center gap-2/);
+    assert.match(src, /\bsticky top-0\b/);
+    assert.doesNotMatch(src, /md:sticky md:top-0/);
+    assert.match(src, /min-w-\[140px\]/);
+    assert.match(src, /flex flex-wrap items-center gap-1\.5|flex flex-wrap items-center gap-2/);
     assert.match(src, /wrap-anywhere/);
     assert.match(src, /max-w-full/);
     assert.doesNotMatch(src, /dangerouslySetInnerHTML/);
@@ -602,6 +612,431 @@ async function run() {
     assert.deepEqual(updatedRecord.buddyAccess, rec.buddyAccess);
     assert.ok(updatedRecord.beautifiedData);
     assert.equal(updatedRecord.beautifiedData?.sourceVersionUsed, 'raw');
+  });
+
+  await test('15. JSON single literal \\n decoding, rich table/code parts, non-OpenAI schema keys, and ChatGPT mapping order', () => {
+    // A. Non-OpenAI `history` schema with rich parts (table object + code object + escaped single \n)
+    const richJson = JSON.stringify({
+      title: 'Harbor Notes Rich JSON',
+      history: [
+        { role: 'user', text: 'Line one\\nLine two with details.' },
+        {
+          role: 'assistant',
+          model: 'custom-rich-v1',
+          parts: [
+            { type: 'markdown', text: '# Summary\\nHere is a table:' },
+            {
+              type: 'table',
+              headers: ['Port', 'Wind', 'Note'],
+              rows: [
+                ['North', 'NW', ''],
+                ['South', 'SE|E', 'Calm'],
+              ],
+            },
+            { type: 'code', language: 'sql', code: 'SELECT * FROM harbor;' },
+          ],
+        },
+      ],
+    });
+    const importedRich = parseExternalAiImportText(richJson, 'rich.json', 'other', 'en');
+    assert.ok(importedRich.records.length >= 1, 'Non-OpenAI history schema must import');
+    const richRec = importedRich.records[0];
+    assert.equal(richRec.rawMessages.length, 2);
+    assert.match(richRec.rawMessages[0].content, /Line one\nLine two/);
+    assert.match(richRec.rawMessages[1].content, /\| Port \| Wind \| Note \|/);
+    assert.match(richRec.rawMessages[1].content, /SE\\\|E/);
+    assert.match(richRec.rawMessages[1].content, /```sql/);
+
+    const richBeautified = beautifyArchiveRecord(richRec);
+    assert.equal(richBeautified.provenance, 'structured_source');
+    assert.equal(richBeautified.stats.tablesCount, 1);
+    assert.equal(richBeautified.stats.codeBlocksCount, 1);
+    assert.equal(richBeautified.stats.headingsCount, 1);
+    assert.equal(richBeautified.turns[1].tableSourceMaps?.length, 1);
+    assert.equal(richBeautified.turns[1].tableSourceMaps?.[0].method, 'markdown');
+
+    // B. ChatGPT mapping active-branch ordering + model_slug extraction + single literal \n
+    const chatGptJson = JSON.stringify([
+      {
+        title: 'Branch Order Check',
+        current_node: 'n3',
+        mapping: {
+          root: { id: 'root', parent: null, children: ['n1'], message: null },
+          n1: {
+            id: 'n1',
+            parent: 'root',
+            children: ['n2_alt', 'n2'],
+            message: {
+              author: { role: 'user' },
+              create_time: 1000,
+              content: { content_type: 'text', parts: ['Hello\\nWorld'] },
+            },
+          },
+          n2_alt: {
+            id: 'n2_alt',
+            parent: 'n1',
+            children: [],
+            message: {
+              author: { role: 'assistant' },
+              create_time: 1500,
+              metadata: { model_slug: 'abandoned-branch' },
+              content: { content_type: 'text', parts: ['Abandoned reply'] },
+            },
+          },
+          n2: {
+            id: 'n2',
+            parent: 'n1',
+            children: ['n3'],
+            message: {
+              author: { role: 'assistant' },
+              create_time: 2000,
+              metadata: { model_slug: 'gpt-4o-active' },
+              content: { content_type: 'text', parts: ['Active branch reply'] },
+            },
+          },
+          n3: {
+            id: 'n3',
+            parent: 'n2',
+            children: [],
+            message: {
+              author: { role: 'user' },
+              create_time: 3000,
+              content: { content_type: 'text', parts: ['Follow-up'] },
+            },
+          },
+        },
+      },
+    ]);
+    const gptImported = parseExternalAiImportText(chatGptJson, 'conversations.json', 'chatgpt', 'en');
+    assert.equal(gptImported.records.length, 1);
+    assert.equal(gptImported.records[0].rawMessages.length, 3, 'Should follow active branch from current_node');
+    assert.equal(gptImported.records[0].rawMessages[0].content, 'Hello\nWorld');
+    assert.equal(gptImported.records[0].rawMessages[1].content, 'Active branch reply');
+    assert.equal(gptImported.records[0].rawMessages[1].modelName, 'gpt-4o-active');
+    assert.equal(gptImported.records[0].rawMessages[2].content, 'Follow-up');
+
+    // C. Direct beautifyArchiveRecord on single literal \n JSON message
+    const singleEscapedRec = makeRecord({
+      originalFormat: 'json',
+      rawMessages: [
+        {
+          id: 'esc1',
+          role: 'assistant',
+          speakerName: 'Imported AI',
+          content: '## Title\\nFirst line\\n- Item A\\n- Item B',
+          timestamp: 1000,
+        },
+      ],
+    });
+    const escBeautified = beautifyArchiveRecord(singleEscapedRec);
+    assert.equal(escBeautified.provenance, 'structured_source');
+    assert.match(escBeautified.turns[0].content, /^## Title\nFirst line\n- Item A\n- Item B$/);
+    assert.equal(escBeautified.stats.headingsCount, 1);
+    assert.equal(escBeautified.stats.listsCount, 1);
+  });
+
+  await test('16. TXT ASCII box and Unicode box tables reconstruct with exact tableSourceMaps and escaped pipes', () => {
+    const asciiBox = [
+      '+--------+--------+----------+',
+      '| Name   | Role   | Note     |',
+      '+--------+--------+----------+',
+      '| Lin    | Keeper | A\\|B     |',
+      '| Sara   | Pilot  |          |',
+      '+--------+--------+----------+',
+    ].join('\n');
+
+    const asciiRes = conservativelyFormatPlainText(asciiBox);
+    assert.equal(asciiRes.stats.tablesCount, 1);
+    assert.equal(asciiRes.tableSourceMaps.length, 1);
+    assert.equal(asciiRes.tableSourceMaps[0].method, 'ascii_box');
+    assert.equal(asciiRes.tableSourceMaps[0].confidence, 'high');
+    assert.deepEqual(asciiRes.tableSourceMaps[0].headers, ['Name', 'Role', 'Note']);
+    assert.equal(asciiRes.tableSourceMaps[0].rows.length, 2);
+    assert.deepEqual(asciiRes.tableSourceMaps[0].rows[0].sourceLineIndices, [3]);
+    assert.equal(verifyWordingPreserved(asciiBox, asciiRes.formatted), true);
+
+    const asciiHtml = renderToStaticMarkup(
+      React.createElement(ReadableMessageBody, {
+        content: asciiRes.formatted,
+        presentationMode: 'beautified',
+        highlightQuery: 'Keeper',
+      })
+    );
+    assert.match(asciiHtml, /<table /);
+    assert.match(asciiHtml, /A\|B/);
+    assert.match(asciiHtml, /\u00A0/);
+    assert.equal((asciiHtml.match(/<mark/g) ?? []).length, 1);
+
+    const unicodeBox = [
+      '┌──────┬──────┐',
+      '│ 項目 │ 狀態 │',
+      '├──────┼──────┤',
+      '│ 燈塔 │ 完成 │',
+      '│ 碼頭 │ 進行 │',
+      '└──────┴──────┘',
+    ].join('\n');
+    const uniRes = conservativelyFormatPlainText(unicodeBox);
+    assert.equal(uniRes.stats.tablesCount, 1);
+    assert.equal(uniRes.tableSourceMaps[0].method, 'ascii_box');
+    assert.equal(verifyWordingPreserved(unicodeBox, uniRes.formatted), true);
+  });
+
+  await test('17. Nested lists (2-space, 4-space, tab, mixed ul/ol) stay nested in beautifier and DOM', () => {
+    const nestedTxt = [
+      '章節規劃：',
+      '- 第一幕',
+      '  - 霧港清晨',
+      '    - 守塔人點燈',
+      '  1. 發現舊信',
+      '  2. 前往老碼頭',
+      '- 第二幕',
+      '\t- 暴風雨前夕',
+    ].join('\n');
+
+    const res = conservativelyFormatPlainText(nestedTxt);
+    assert.equal(verifyWordingPreserved(nestedTxt, res.formatted), true);
+    assert.match(res.formatted, /\n  - 霧港清晨/);
+    assert.match(res.formatted, /\n    - 守塔人點燈/);
+    assert.match(res.formatted, /\n  1\. 發現舊信/);
+    assert.match(res.formatted, /\n  - 暴風雨前夕/);
+
+    const html = renderToStaticMarkup(
+      React.createElement(ReadableMessageBody, {
+        content: res.formatted,
+        presentationMode: 'beautified',
+        highlightQuery: '守塔人',
+      })
+    );
+    const ulCount = (html.match(/<ul /g) ?? []).length;
+    const olCount = (html.match(/<ol /g) ?? []).length;
+    assert.ok(ulCount >= 3, `Expected nested <ul> tags (>=3), got ${ulCount}`);
+    assert.ok(olCount >= 1, `Expected nested <ol> tag (>=1), got ${olCount}`);
+    assert.equal((html.match(/<mark/g) ?? []).length, 1);
+  });
+
+  await test('18. Beautified mode renders h1-h6, rich emphasis, code header, and is distinct from Original view', () => {
+    const richMd = [
+      '# H1 Title',
+      '## H2 Subtitle',
+      '##### H5 Small',
+      '###### H6 Tiny',
+      'Text with ***bold italic***, **strong**, __also bold__, *em*, _ital_, ~~struck~~, and `inline`.',
+      '```ts\nconst x = 42;\n```',
+    ].join('\n\n');
+
+    const beautifiedHtml = renderToStaticMarkup(
+      React.createElement(ReadableMessageBody, {
+        content: richMd,
+        presentationMode: 'beautified',
+      })
+    );
+    const originalPlainHtml = renderToStaticMarkup(
+      React.createElement(HighlightedPlainText, { text: richMd })
+    );
+
+    assert.match(beautifiedHtml, /role="heading" aria-level="1"/);
+    assert.match(beautifiedHtml, /role="heading" aria-level="2"/);
+    assert.match(beautifiedHtml, /role="heading" aria-level="5"/);
+    assert.match(beautifiedHtml, /role="heading" aria-level="6"/);
+    assert.match(beautifiedHtml, /<strong /);
+    assert.match(beautifiedHtml, /<em /);
+    assert.match(beautifiedHtml, /<del /);
+    assert.match(beautifiedHtml, /<pre /);
+    assert.match(beautifiedHtml, /Copy code/);
+
+    // Original plain view must NOT contain injected structural elements
+    assert.doesNotMatch(originalPlainHtml, /role="heading"/);
+    assert.doesNotMatch(originalPlainHtml, /<strong /);
+    assert.doesNotMatch(originalPlainHtml, /<pre /);
+
+    // Ensure ArchiveDetailPage renders Beautified with presentationMode="beautified" and Original with HighlightedPlainText
+    const detailSrc = fs.readFileSync('src/components/archive/ArchiveDetailPage.tsx', 'utf8');
+    assert.match(detailSrc, /presentationMode="beautified"/);
+    assert.match(detailSrc, /effectiveReadingMode === 'beautified'/);
+    assert.match(detailSrc, /HighlightedPlainText/);
+    assert.match(detailSrc, /aiPreviewData/);
+    assert.match(detailSrc, /tableSourceMaps/);
+    assert.match(detailSrc, /100dvh/);
+    assert.match(detailSrc, /env\(safe-area-inset-bottom\)/);
+  });
+
+  await test('19. AI-assisted beautification prioritizes local models, respects Anti-AI Mode, handles errors safely, and never mutates source record', async () => {
+    const externalProfile: AiConnectionProfile = {
+      id: 'ext_1',
+      displayName: 'External API',
+      category: 'commercial_api',
+      endpointUrl: 'https://api.example.com/v1',
+      modelIdentifier: 'ext-model',
+      hasApiKeyConfigured: true,
+      status: 'configured',
+      notes: '',
+      createdAt: 1000,
+    };
+    const localProfile: AiConnectionProfile = {
+      id: 'local_1',
+      displayName: 'Ollama Local',
+      category: 'local_model',
+      endpointUrl: 'http://localhost:11434/v1',
+      modelIdentifier: 'llama3.2:latest',
+      hasApiKeyConfigured: false,
+      status: 'configured',
+      notes: '',
+      createdAt: 1000,
+    };
+    const disabledProfile: AiConnectionProfile = {
+      id: 'dis_1',
+      displayName: 'Disabled',
+      category: 'local_model',
+      endpointUrl: 'http://localhost:1234/v1',
+      modelIdentifier: 'off',
+      hasApiKeyConfigured: false,
+      status: 'disabled',
+      notes: '',
+      createdAt: 1000,
+    };
+
+    const sorted = listEligibleBeautifyProfiles(
+      [externalProfile, disabledProfile, localProfile],
+      []
+    );
+    assert.equal(sorted.length, 2, 'Disabled profiles excluded');
+    assert.equal(sorted[0].profile.id, 'local_1', 'Local model MUST be prioritized first');
+    assert.equal(sorted[0].isLocalModel, true);
+    assert.equal(sorted[1].isLocalModel, false);
+
+    const rec = makeRecord({
+      originalFormat: 'txt',
+      raw_json: undefined,
+      rawMessages: [
+        {
+          id: 'ai_m1',
+          role: 'assistant',
+          speakerName: 'AI',
+          content: 'Character harbor notes: Lin is the archivist at North Pier. Sara sails the northern route every winter.',
+          timestamp: 1000,
+        },
+      ],
+    });
+    const beforeSnap = JSON.stringify(rec);
+
+    // A. Anti-AI Mode blocks AI beautification
+    setRuntimeWorkspaceMode('anti_ai');
+    const blockedRes = await runAiAssistedBeautification({
+      record: rec,
+      profile: localProfile,
+      language: 'en',
+    });
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.errorKind, 'anti_ai_blocked');
+
+    // Switch to AI mode for remaining checks
+    setRuntimeWorkspaceMode('ai');
+
+    // B. Unconfigured profile returns explicit error (no silent external fallback)
+    const unconfRes = await runAiAssistedBeautification({
+      record: rec,
+      profile: null,
+      language: 'zh-TW',
+    });
+    assert.equal(unconfRes.ok, false);
+    assert.equal(unconfRes.errorKind, 'unconfigured');
+
+    const origFetch = globalThis.fetch;
+    try {
+      // C. Valid AI response with wording preserved + tableSourceMaps
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    formattedContent:
+                      '### Character harbor notes:\n- Lin is the archivist at North Pier.\n- Sara sails the northern route every winter.',
+                    tables: [],
+                    notes: 'Formatted colon intro and two facts cleanly.',
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+
+      const okRes = await runAiAssistedBeautification({
+        record: rec,
+        profile: localProfile,
+        language: 'en',
+      });
+      assert.equal(okRes.ok, true);
+      assert.equal(okRes.data?.mode, 'ai_assisted');
+      assert.equal(okRes.data?.provenance, 'ai_assisted');
+      assert.equal(okRes.data?.aiModelMeta?.isLocalModel, true);
+      assert.equal(okRes.data?.turns[0].wordingAudit?.preserved, true);
+      assert.equal(JSON.stringify(rec), beforeSnap, 'Original record must stay untouched');
+
+      // D. Wording drift / summarization warning detection
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    formattedContent: '### Notes\nLin and Sara live by the sea.',
+                    tables: [],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+
+      const driftRes = await runAiAssistedBeautification({
+        record: rec,
+        profile: localProfile,
+        language: 'en',
+      });
+      assert.equal(driftRes.ok, true);
+      assert.equal(driftRes.data?.turns[0].wordingAudit?.preserved, false);
+      assert.equal(driftRes.data?.hasUncertainFormatting, true);
+      assert.ok((driftRes.data?.warnings?.length ?? 0) >= 1);
+
+      // E. HTTP 500 error leaves source intact
+      globalThis.fetch = (async () =>
+        new Response('Server error', { status: 500 })) as typeof fetch;
+
+      const httpErrRes = await runAiAssistedBeautification({
+        record: rec,
+        profile: localProfile,
+        language: 'en',
+      });
+      assert.equal(httpErrRes.ok, false);
+      assert.equal(httpErrRes.errorKind, 'http');
+      assert.equal(JSON.stringify(rec), beforeSnap);
+
+      // F. Timeout abort handled gracefully
+      globalThis.fetch = ((_: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })) as typeof fetch;
+
+      const timeoutRes = await runAiAssistedBeautification({
+        record: rec,
+        profile: localProfile,
+        timeoutMs: 30,
+        language: 'en',
+      });
+      assert.equal(timeoutRes.ok, false);
+      assert.equal(timeoutRes.errorKind, 'timeout');
+      assert.equal(JSON.stringify(rec), beforeSnap);
+    } finally {
+      globalThis.fetch = origFetch;
+      setRuntimeWorkspaceMode('anti_ai');
+    }
   });
 
   console.log(`\nALL ${passed} TESTS PASSED`);

@@ -12,6 +12,10 @@ export interface ArchiveSearchMatch {
   matchText: string;
 }
 
+export interface SearchMatchOptions {
+  caseSensitive?: boolean;
+}
+
 /**
  * Escapes all regular-expression metacharacters so user search queries
  * like `C++`, `(draft)?`, `[1]`, or `$100` match literally and safely.
@@ -29,13 +33,18 @@ export function normalizeSearchQuery(query: string): string {
 }
 
 /**
- * Builds a case-insensitive global regex for literal substring matching.
+ * Builds a global regex for literal substring matching.
+ * Case-insensitive by default unless `options.caseSensitive` is true.
  * Returns null when the query is empty or whitespace-only.
  */
-export function buildSearchRegex(query: string): RegExp | null {
+export function buildSearchRegex(
+  query: string,
+  options?: SearchMatchOptions
+): RegExp | null {
   const cleaned = normalizeSearchQuery(query);
   if (!cleaned) return null;
-  return new RegExp(escapeRegExp(cleaned), 'gi');
+  const flags = options?.caseSensitive ? 'g' : 'gi';
+  return new RegExp(escapeRegExp(cleaned), flags);
 }
 
 /**
@@ -44,10 +53,11 @@ export function buildSearchRegex(query: string): RegExp | null {
  */
 export function splitTextBySearchQuery(
   text: string,
-  query: string
+  query: string,
+  options?: SearchMatchOptions
 ): SearchTextSegment[] {
   if (!text) return [];
-  const regex = buildSearchRegex(query);
+  const regex = buildSearchRegex(query, options);
   if (!regex) return [{ text, isMatch: false }];
 
   const segments: SearchTextSegment[] = [];
@@ -74,11 +84,16 @@ export function splitTextBySearchQuery(
 }
 
 /**
- * Counts literal case-insensitive occurrences of `query` inside `text`.
+ * Counts literal occurrences of `query` inside `text`.
+ * Case-insensitive by default unless `options.caseSensitive` is true.
  */
-export function countSearchMatches(text: string, query: string): number {
+export function countSearchMatches(
+  text: string,
+  query: string,
+  options?: SearchMatchOptions
+): number {
   if (!text) return 0;
-  const regex = buildSearchRegex(query);
+  const regex = buildSearchRegex(query, options);
   if (!regex) return 0;
   let count = 0;
   let match: RegExpExecArray | null;
@@ -101,9 +116,10 @@ export function findArchiveSearchMatches(
     role: 'user' | 'assistant' | 'system';
     content: string;
   }>,
-  query: string
+  query: string,
+  options?: SearchMatchOptions
 ): ArchiveSearchMatch[] {
-  const regexTemplate = buildSearchRegex(query);
+  const regexTemplate = buildSearchRegex(query, options);
   if (!regexTemplate) return [];
 
   const matches: ArchiveSearchMatch[] = [];

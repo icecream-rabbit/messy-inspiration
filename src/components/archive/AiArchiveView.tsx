@@ -19,6 +19,7 @@ import {
 import { useI18n } from '../../i18n/I18nContext';
 import {
   AiConnectionProfile,
+  AiFeatureRouting,
   ArchiveFolder,
   ArchiveProject,
   ArchiveRecord,
@@ -47,6 +48,7 @@ interface AiArchiveViewProps {
   tags: ArchiveTag[];
   messageAnnotations?: MessageAnnotation[];
   aiConnections?: AiConnectionProfile[];
+  aiFeatureRouting?: AiFeatureRouting[];
   selectedRecordId: string | null;
   onSelectRecord: (id: string) => void;
   onImportRecords: (newRecords: ArchiveRecord[]) => void;
@@ -73,6 +75,7 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
   tags,
   messageAnnotations = [],
   aiConnections = [],
+  aiFeatureRouting = [],
   selectedRecordId,
   onSelectRecord,
   onImportRecords,
@@ -1085,6 +1088,7 @@ export const AiArchiveView: React.FC<AiArchiveViewProps> = ({
                 tags={tags}
                 messageAnnotations={messageAnnotations}
                 aiConnections={aiConnections}
+                aiFeatureRouting={aiFeatureRouting}
                 initialSearchQuery={debouncedSearch}
                 onCreateTag={onCreateTag}
                 onEnterEditMode={() => setIsEditingMode(true)}

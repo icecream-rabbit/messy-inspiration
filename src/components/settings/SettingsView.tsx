@@ -292,6 +292,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [language]);
 
   const handleRefreshModels = async (profile: AiConnectionProfile) => {
+    if (workspaceMode !== 'ai') return;
     const isExternal =
       Boolean(profile.endpointUrl.trim()) &&
       !isLocalEndpointUrl(profile.endpointUrl);
@@ -319,6 +320,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           [profile.id]: result.message || modelUiCopy.emptyNoModels,
         }));
       }
+    } catch {
+      setModelsByProfileId((prev) => ({ ...prev, [profile.id]: [] }));
     } finally {
       setModelsLoadingByProfileId((prev) => ({ ...prev, [profile.id]: false }));
     }
@@ -1315,6 +1318,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               creativeCanvases={creativeCanvases}
               creativePreviews={creativePreviews}
               aiSummariesCount={aiSummariesCount}
+              messageAnnotationsCount={messageAnnotations.length}
               personalTemplates={personalTemplates}
               chatThreads={chatThreads}
               archiveRecords={archiveRecords}

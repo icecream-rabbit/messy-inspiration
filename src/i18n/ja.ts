@@ -724,7 +724,7 @@ export const ja: TranslationSchema = {
     },
     experience: {
       title: 'ワークスペース体験（Workspace Experience）',
-      desc: 'ご自身の制作スタイルに合った環境を選択できます。AI モードと Anti-AI モードはいつでも安全に切り替えられ、データが消えることはありません。',
+      desc: 'モード切り替えは AI へのアクセス権のみを変更し、保存済みの内容は変更しません。データと許可設定はそのまま保持されます。',
       currentBadge: '現在のモード',
       activeModeLabel: (modeLabel) => `現在有効：${modeLabel}`,
       aiTitle: 'AI モード（AI Mode）',
@@ -979,6 +979,42 @@ export const ja: TranslationSchema = {
       catReferences: '出典・権利トラッカー',
       catJournal: '手動創作プロセス日誌',
       catSettings: '設定・環境設定',
+      catAnnotations: 'メッセージ注釈・メモ',
+      catAiSummaries: 'AI 創作サマリー',
+      catSyncQueue: 'オフライン同期キュー',
+      modeIndependentNote:
+        '現在のモード（反 AI／AI）にかかわらず、バックアップと復元は両モードの保存データを対象とします。',
+      fullBackupSummary: (included, total) =>
+        `完全バックアップは両モードの ${included}/${total} カテゴリをすべて含みます（一時的な実行状態は自動除外）。`,
+      selectiveExcludedNote: (labels) => `除外されるカテゴリ: ${labels}`,
+      includeSecretsLabel: 'API キーと同期トークンを含める（任意・平文）',
+      includeSecretsWarning:
+        '警告: 出力ファイルに API キーや同期トークンが平文で含まれます。暗号化された安全な場所に保管する場合のみ有効にしてください。',
+      secretsRedactedNote:
+        '安全のため API キーと同期トークンはデフォルトで除外されます。別端末への復元後に再入力してください。',
+      backupManifestDate: (date) => `作成日時: ${date}`,
+      backupManifestSchema: (ver) => `スキーマ: v${ver}`,
+      backupManifestAppVer: (ver) => `アプリ: v${ver}`,
+      backupManifestSourceMode: (mode) => `作成時モード: ${mode}`,
+      backupManifestConflicts: (newCount, conflicts) =>
+        `新規 ${newCount} 件・重複 ID ${conflicts} 件`,
+      backupUnsupportedWarning: (items) =>
+        `未対応または不明なカテゴリを検出しました（安全に無視されます）: ${items}`,
+      backupReferenceWarningTitle: (count) =>
+        `参照先が見つからない項目が ${count} 件あります`,
+      backupSecretsIncludedWarning:
+        'このバックアップには平文の API キーまたは同期トークンが含まれています。',
+      backupSecretsPreservedNote: (count) =>
+        `バックアップにキーが含まれないため、端末側の ${count} 件のキーを保持しました。`,
+      backupModeUnchangedNote:
+        '復元しても現在のモードは変更されず、追加の権限付与や AI 実行は行われません。',
+      importAnnotationsLabel: (count) => `注釈（${count}）`,
+      importAiSummariesLabel: (count) => `AI サマリー（${count}）`,
+      importConnectionsLabel: (count) => `AI エンドポイント（${count}）`,
+      importSyncQueueLabel: (count) => `同期キュー（${count}）`,
+      importIncludeAiSummaries: 'AI サマリーを含める',
+      importIncludeAnnotations: 'メッセージ注釈を含める',
+      importIncludeSyncQueue: 'オフライン同期キューを含める',
       clearDataBtn: 'データを消去',
       clearData: {
         modalTitle: 'ワークスペースデータの消去',
@@ -1451,6 +1487,8 @@ export const ja: TranslationSchema = {
     summaryUnknownError: 'AI 要約の生成中に予期しないエラーが発生しました。',
     zipMissingBackupJson: 'ZIP バックアップに backup.json が含まれていないため検証できません。',
     invalidBackupIdentifier: '有効な Messy Inspiration バックアップファイルではありません。',
+    unsupportedBackupVersion: (version) =>
+      `バックアップ形式バージョン「${version}」には対応していません。`,
     txtEmptyFile: 'テキストファイルが空のためインポートできません。',
     invalidJsonFile: 'JSON 形式が不正です。ファイルが破損していないか確認してください。',
     quoteText: (quote) => `「${quote}」`,

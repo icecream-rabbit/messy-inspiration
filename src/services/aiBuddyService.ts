@@ -201,7 +201,12 @@ function collectActiveThreadAnnotationContext(
   warnings: string[];
   notesSummary: string[];
 } {
-  if (!activeThreadId || history.length === 0 || messageAnnotations.length === 0) {
+  if (
+    !isAiModeRuntimeAllowed() ||
+    !activeThreadId ||
+    history.length === 0 ||
+    messageAnnotations.length === 0
+  ) {
     return { promptBlock: '', warnings: [], notesSummary: [] };
   }
 
@@ -529,6 +534,7 @@ export async function generateBuddyResponse(params: {
     }, timeoutMs);
 
     try {
+      assertAiModeAllowed();
       const res = await fetch(endpoint, {
         method: 'POST',
         headers,
@@ -568,6 +574,9 @@ export async function generateBuddyResponse(params: {
         retrievedSources: contextResult.sourceRefs,
       };
     } catch (err) {
+      if (externalSignal?.aborted || (err instanceof Error && err.name === 'AiModeBlockedError')) {
+        throw err;
+      }
       const timeoutCopyByLang: Record<AppLanguage, string> = {
         en: `Request timed out after ${Math.round(timeoutMs / 1000)}s. Check whether your local model server (Ollama / LM Studio) is running and the model is loaded, then retry.`,
         'zh-TW': `等待模型回應逾時（超過 ${Math.round(timeoutMs / 1000)} 秒）。請確認本機模型服務（Ollama / LM Studio）正在執行且模型已載入，然後再重試。`,

@@ -555,12 +555,15 @@ export type ExportCategory =
   | 'creative_canvas'
   | 'chat'
   | 'archive'
+  | 'annotations'
   | 'preview'
+  | 'ai_summaries'
   | 'versions'
   | 'references'
   | 'journal'
   | 'personal_templates'
-  | 'settings';
+  | 'settings'
+  | 'sync_queue';
 export type ExportFormat = 'json' | 'txt' | 'zip';
 export type ImportConflictStrategy = 'merge' | 'skip' | 'replace';
 
@@ -917,10 +920,50 @@ export interface AiSummaryRecord {
   sections: AiSummarySections;
 }
 
+export interface BackupManifestCategorySummary {
+  category: ExportCategory;
+  recordCount: number;
+  blobCount?: number;
+  included: boolean;
+}
+
+export interface BackupManifest {
+  schemaId: 'messy-inspiration-backup';
+  schemaVersion: number;
+  appName: 'Messy Inspiration';
+  appVersion: string;
+  createdAt: string;
+  /** Informational only — never scopes export or restore. */
+  sourceWorkspaceMode?: WorkspaceMode;
+  scope: ExportScope;
+  includedCategories: ExportCategory[];
+  excludedCategories: ExportCategory[];
+  counts: Record<string, number>;
+  categorySummaries: BackupManifestCategorySummary[];
+  includesSecrets: boolean;
+  redactedSecretsCount: number;
+  excludedRuntimeArtifacts: string[];
+}
+
+export interface SerializedSyncServiceConfig
+  extends Omit<SyncServiceConfig, 'authTokenSecret'> {
+  /** Included ONLY when user explicitly opts in to exporting credentials. */
+  authTokenSecret?: string;
+}
+
+export interface SerializedAiConnectionProfile
+  extends Omit<AiConnectionProfile, 'apiKeySecret'> {
+  /** Included ONLY when user explicitly opts in to exporting credentials. */
+  apiKeySecret?: string;
+}
+
 export interface WorkspaceExportBundle {
+  schemaId?: 'messy-inspiration-backup';
   exportVersion: number;
   exportedAt: string;
   appName: 'Messy Inspiration';
+  appVersion?: string;
+  manifest?: BackupManifest;
   scope: ExportScope;
   categories: ExportCategory[];
   messySpaces?: MessySpaceDoc[];
@@ -930,6 +973,9 @@ export interface WorkspaceExportBundle {
     title: string;
     createdAt: number;
     updatedAt: number;
+    origin?: RecordOrigin;
+    contentStatus?: ContentStatus;
+    buddyAccess?: ResourceBuddyAccess;
     isStarred?: boolean;
     folderId?: string | null;
     tagIds?: string[];
@@ -963,9 +1009,17 @@ export interface WorkspaceExportBundle {
   >;
   journalEntries?: CreativeJournalEntry[];
   messageAnnotations?: MessageAnnotation[];
-  aiConnections?: Array<Omit<AiConnectionProfile, 'apiKeySecret'>>;
+  aiConnections?: SerializedAiConnectionProfile[];
   aiFeatureRouting?: AiFeatureRouting[];
   appearance?: AppearanceMode;
+  appLanguage?: AppLanguage;
+  previewMediaMode?: PreviewMediaDisplayMode;
+  versionHistoryConfig?: VersionHistoryConfig;
+  legalNoticeState?: LegalNoticeState;
+  syncServiceConfig?: SerializedSyncServiceConfig;
+  syncConflicts?: SyncConflictItem[];
+  syncQueue?: SyncQueueEntry[];
+  /** Informational only — restore never switches the user's active mode. */
   workspaceMode?: WorkspaceMode;
   /**
    * Included in JSON full backups so images & documents survive export/import.

@@ -289,6 +289,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [chatPrefill, setChatPrefill] = useState<string>('');
   const [pendingBuddyThreads, setPendingBuddyThreads] = useState<Record<string, boolean>>({});
   const pendingBuddyThreadsRef = useRef<Record<string, boolean>>({});
+  const buddyAbortControllersRef = useRef<Record<string, AbortController>>({});
 
   const quickImageInputRef = useRef<HTMLInputElement>(null);
   const quickDocInputRef = useRef<HTMLInputElement>(null);
@@ -1367,6 +1368,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         })
       );
 
+      const controller = new AbortController();
+      buddyAbortControllersRef.current[threadId] = controller;
+
       void (async () => {
         try {
           const result = await generateBuddyResponse({
@@ -1383,7 +1387,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             routing: aiFeatureRouting,
             profiles: aiConnections,
             language,
+            signal: controller.signal,
           });
+          if (controller.signal.aborted) return;
 
           setChatThreads((prev) =>
             prev.map((thread) => {
@@ -1424,6 +1430,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             })
           );
         } catch (err) {
+          if (
+            controller.signal.aborted ||
+            (err instanceof Error &&
+              (err.name === 'AbortError' || err.name === 'AiModeBlockedError'))
+          ) {
+            return;
+          }
           const fallbackErr =
             err instanceof Error ? err.message : 'Unexpected error';
           setChatThreads((prev) =>
@@ -1451,6 +1464,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             })
           );
         } finally {
+          if (buddyAbortControllersRef.current[threadId] === controller) {
+            delete buddyAbortControllersRef.current[threadId];
+          }
           delete pendingBuddyThreadsRef.current[threadId];
           setPendingBuddyThreads((prev) => {
             if (!prev[threadId]) return prev;
@@ -1495,6 +1511,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       pendingBuddyThreadsRef.current[threadId] = true;
       setPendingBuddyThreads((prev) => ({ ...prev, [threadId]: true }));
 
+      const controller = new AbortController();
+      buddyAbortControllersRef.current[threadId] = controller;
+
       void (async () => {
         try {
           const result = await generateBuddyResponse({
@@ -1511,7 +1530,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             routing: aiFeatureRouting,
             profiles: aiConnections,
             language,
+            signal: controller.signal,
           });
+          if (controller.signal.aborted) return;
 
           setChatThreads((prev) =>
             prev.map((thread) => {
@@ -1554,7 +1575,19 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               return updatedThread;
             })
           );
+        } catch (err) {
+          if (
+            controller.signal.aborted ||
+            (err instanceof Error &&
+              (err.name === 'AbortError' || err.name === 'AiModeBlockedError'))
+          ) {
+            return;
+          }
+          // Leave existing message intact for manual retry
         } finally {
+          if (buddyAbortControllersRef.current[threadId] === controller) {
+            delete buddyAbortControllersRef.current[threadId];
+          }
           delete pendingBuddyThreadsRef.current[threadId];
           setPendingBuddyThreads((prev) => {
             if (!prev[threadId]) return prev;
@@ -2023,7 +2056,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   }, [language, loadWorkspace]);
 
   // Dual Workspace Mode Switcher & Hard Mode Enforcement
+  // Switching modes changes AI access only — never deletes, recreates, duplicates, or resets saved data or permissions.
   const handleChangeWorkspaceMode = useCallback((nextMode: WorkspaceMode) => {
+    setRuntimeWorkspaceMode(nextMode);
+    if (nextMode === 'anti_ai') {
+      Object.values(buddyAbortControllersRef.current).forEach((ctrl) =>
+        ctrl.abort()
+      );
+      buddyAbortControllersRef.current = {};
+      pendingBuddyThreadsRef.current = {};
+      setPendingBuddyThreads({});
+    }
     setWorkspaceMode(nextMode);
     void saveWorkspaceModePreference(nextMode);
     if (nextMode === 'anti_ai') {
@@ -2431,20 +2474,26 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   }, []);
 
   const buddyConnectionStatus = useMemo(
-    () => checkBuddyConnectionAvailability(aiFeatureRouting, aiConnections, isOnline),
-    [aiFeatureRouting, aiConnections, isOnline]
+    () => {
+      void workspaceMode;
+      return checkBuddyConnectionAvailability(aiFeatureRouting, aiConnections, isOnline);
+    },
+    [workspaceMode, aiFeatureRouting, aiConnections, isOnline]
   );
 
   const authorisedArchiveSummary = useMemo(
-    () =>
-      getBuddyPermissionSummary(archiveRecords, {
+    () => {
+      void workspaceMode;
+      return getBuddyPermissionSummary(archiveRecords, {
         buddyId: buddyConnectionStatus.profile?.id ?? DEFAULT_BUDDY_ID,
         canvasItems,
         creativeCanvases,
         chatThreads,
         messageAnnotations,
-      }),
+      });
+    },
     [
+      workspaceMode,
       archiveRecords,
       buddyConnectionStatus.profile?.id,
       canvasItems,

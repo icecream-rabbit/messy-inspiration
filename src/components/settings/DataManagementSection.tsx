@@ -33,9 +33,12 @@ import {
   WorkspaceMode,
 } from '../../types/models';
 import {
+  ALL_EXPORT_CATEGORIES,
   applyBackupImportPackage,
+  BackupConflictReport,
   exportWorkspaceData,
   ImportSummaryReport,
+  inspectBackupConflicts,
   parseBackupImportFile,
   ParsedBackupPackage,
 } from '../../services/dataPortability';
@@ -62,6 +65,7 @@ interface DataManagementSectionProps {
   creativeCanvases: CreativeCanvasDoc[];
   creativePreviews: CreativePreviewData[];
   aiSummariesCount?: number;
+  messageAnnotationsCount?: number;
   personalTemplates: PersonalTemplateDoc[];
   chatThreads: ChatThread[];
   archiveRecords: ArchiveRecord[];
@@ -89,6 +93,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   creativeCanvases,
   creativePreviews,
   aiSummariesCount = 0,
+  messageAnnotationsCount = 0,
   personalTemplates,
   chatThreads,
   archiveRecords,
@@ -134,45 +139,13 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     }
   }, [legalNoticeState?.remoteSyncConsentAt]);
 
-  // Export state
+  // Export state — strictly mode-independent (never reset on workspaceMode switch!)
   const [exportScope, setExportScope] = useState<ExportScope>('full');
   const [exportFormat, setExportFormat] = useState<ExportFormat>('zip');
-  const [exportCategories, setExportCategories] = useState<ExportCategory[]>(() =>
-    workspaceMode === 'anti_ai'
-      ? [
-          'canvas',
-          'creative_canvas',
-          'preview',
-          'personal_templates',
-          'versions',
-          'references',
-          'journal',
-          'settings',
-        ]
-      : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'personal_templates', 'settings']
-  );
-
-  useEffect(() => {
-    setExportCategories(
-      workspaceMode === 'anti_ai'
-        ? [
-            'canvas',
-            'creative_canvas',
-            'preview',
-            'personal_templates',
-            'versions',
-            'references',
-            'journal',
-            'settings',
-          ]
-        : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'personal_templates', 'settings']
-    );
-    setSelExportChat([]);
-    setSelExportArchive([]);
-    setSelExportVersions([]);
-    setSelExportReferences([]);
-    setSelExportJournal([]);
-  }, [workspaceMode]);
+  const [exportCategories, setExportCategories] = useState<ExportCategory[]>(() => [
+    ...ALL_EXPORT_CATEGORIES,
+  ]);
+  const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
 
   const [selExportSpaces, setSelExportSpaces] = useState<string[]>([]);
   const [selExportCanvas, setSelExportCanvas] = useState<string[]>([]);
@@ -186,12 +159,15 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const [selExportJournal, setSelExportJournal] = useState<string[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
 
-  // Import state
+  // Import state — strictly mode-independent
   const importInputRef = useRef<HTMLInputElement>(null);
   const [parsedImport, setParsedImport] = useState<ParsedBackupPackage | null>(null);
+  const [importConflictReport, setImportConflictReport] =
+    useState<BackupConflictReport | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [selImportSpaces, setSelImportSpaces] = useState<string[]>([]);
   const [selImportCanvas, setSelImportCanvas] = useState<string[]>([]);
+  const [selImportCreativeCanvas, setSelImportCreativeCanvas] = useState<string[]>([]);
   const [selImportPreviews, setSelImportPreviews] = useState<string[]>([]);
   const [selImportPersonalTemplates, setSelImportPersonalTemplates] = useState<string[]>([]);
   const [selImportChat, setSelImportChat] = useState<string[]>([]);
@@ -200,6 +176,9 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const [selImportReferences, setSelImportReferences] = useState<string[]>([]);
   const [selImportJournal, setSelImportJournal] = useState<string[]>([]);
   const [importIncludePreview, setImportIncludePreview] = useState(true);
+  const [importIncludeAiSummaries, setImportIncludeAiSummaries] = useState(true);
+  const [importIncludeAnnotations, setImportIncludeAnnotations] = useState(true);
+  const [importIncludeSyncQueue, setImportIncludeSyncQueue] = useState(false);
   const [importIncludeSettings, setImportIncludeSettings] = useState(true);
   const [conflictStrategy, setConflictStrategy] =
     useState<ImportConflictStrategy>('merge');
@@ -280,48 +259,32 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const handleRunExport = async () => {
     setExportBusy(true);
     try {
-      const fullCats: ExportCategory[] =
-        workspaceMode === 'anti_ai'
-          ? [
-              'canvas',
-              'creative_canvas',
-              'preview',
-              'personal_templates',
-              'versions',
-              'references',
-              'journal',
-              'settings',
-            ]
-          : ['canvas', 'creative_canvas', 'chat', 'archive', 'preview', 'personal_templates', 'settings'];
-
-      const selectiveCats: ExportCategory[] =
-        workspaceMode === 'anti_ai'
-          ? ['canvas', 'creative_canvas', 'preview', 'personal_templates', 'versions', 'references', 'journal']
-          : ['canvas', 'creative_canvas', 'preview', 'personal_templates', 'chat', 'archive'];
+      const selectiveItemCats: ExportCategory[] = ALL_EXPORT_CATEGORIES.filter(
+        (c) => c !== 'settings' && c !== 'sync_queue' && c !== 'ai_summaries'
+      );
 
       const activeCats: ExportCategory[] =
         exportScope === 'full'
-          ? fullCats
+          ? [...ALL_EXPORT_CATEGORIES]
           : exportScope === 'single' || exportScope === 'selected'
-            ? selectiveCats
-            : exportCategories.filter((c) =>
-                workspaceMode === 'anti_ai' ? c !== 'chat' && c !== 'archive' : true
-              );
+            ? selectiveItemCats
+            : exportCategories;
 
       const { blob, filename } = await exportWorkspaceData({
         scope: exportScope,
         categories: activeCats,
         format: exportFormat,
+        includeSecrets: exportIncludeSecrets,
         selectedSpaceIds: selExportSpaces,
         selectedCanvasIds: selExportCanvas,
         selectedCreativeCanvasIds: selExportCreativeCanvas,
         selectedPreviewIds: selExportPreviews,
         selectedPersonalTemplateIds: selExportPersonalTemplates,
-        selectedThreadIds: workspaceMode === 'ai' ? selExportChat : [],
-        selectedArchiveIds: workspaceMode === 'ai' ? selExportArchive : [],
-        selectedVersionIds: workspaceMode === 'anti_ai' ? selExportVersions : [],
-        selectedReferenceIds: workspaceMode === 'anti_ai' ? selExportReferences : [],
-        selectedJournalIds: workspaceMode === 'anti_ai' ? selExportJournal : [],
+        selectedThreadIds: selExportChat,
+        selectedArchiveIds: selExportArchive,
+        selectedVersionIds: selExportVersions,
+        selectedReferenceIds: selExportReferences,
+        selectedJournalIds: selExportJournal,
         language,
       });
 
@@ -342,13 +305,17 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     if (!files || files.length === 0) return;
     setImportError(null);
     setImportReport(null);
+    setImportConflictReport(null);
     setConfirmReplaceAck(false);
 
     try {
       const pkg = await parseBackupImportFile(files[0], language);
+      const conflicts = await inspectBackupConflicts(pkg);
       setParsedImport(pkg);
+      setImportConflictReport(conflicts);
       setSelImportSpaces((pkg.messySpaces ?? []).map((s) => s.id));
       setSelImportCanvas(pkg.canvasItems.map((i) => i.id));
+      setSelImportCreativeCanvas((pkg.creativeCanvases ?? []).map((cc) => cc.id));
       const importPreviewList =
         pkg.creativePreviews && pkg.creativePreviews.length > 0
           ? pkg.creativePreviews
@@ -357,25 +324,30 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             : [];
       setSelImportPreviews(importPreviewList.map((p) => p.id));
       setSelImportPersonalTemplates((pkg.personalTemplates ?? []).map((tp) => tp.id));
-      setSelImportChat(
-        workspaceMode === 'ai' ? pkg.chatThreads.map((tItem) => tItem.id) : []
-      );
-      setSelImportArchive(
-        workspaceMode === 'ai' ? pkg.archiveRecords.map((a) => a.id) : []
-      );
+      setSelImportChat(pkg.chatThreads.map((tItem) => tItem.id));
+      setSelImportArchive(pkg.archiveRecords.map((a) => a.id));
       setSelImportVersions((pkg.creativeVersions ?? []).map((v) => v.id));
       setSelImportReferences((pkg.sourceReferences ?? []).map((r) => r.id));
       setSelImportJournal((pkg.journalEntries ?? []).map((j) => j.id));
       setImportIncludePreview(importPreviewList.length > 0);
+      setImportIncludeAiSummaries(Boolean(pkg.aiSummaries?.length));
+      setImportIncludeAnnotations(Boolean(pkg.messageAnnotations?.length));
+      setImportIncludeSyncQueue(false);
       setImportIncludeSettings(
         Boolean(
           pkg.appearance ||
-            (workspaceMode === 'ai' &&
-              (pkg.aiConnections?.length || pkg.aiFeatureRouting?.length))
+            pkg.appLanguage ||
+            pkg.previewMediaMode ||
+            pkg.versionHistoryConfig ||
+            pkg.legalNoticeState ||
+            pkg.syncServiceConfig ||
+            pkg.aiConnections?.length ||
+            pkg.aiFeatureRouting?.length
         )
       );
     } catch (err) {
       setParsedImport(null);
+      setImportConflictReport(null);
       setImportError(
         err instanceof Error ? err.message : t.services.importParseError
       );
@@ -392,20 +364,25 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
       const summary = await applyBackupImportPackage(parsedImport, {
         selectedSpaceIds: selImportSpaces,
         selectedCanvasIds: selImportCanvas,
+        selectedCreativeCanvasIds: selImportCreativeCanvas,
         selectedPreviewIds: selImportPreviews,
         selectedPersonalTemplateIds: selImportPersonalTemplates,
-        selectedThreadIds: workspaceMode === 'ai' ? selImportChat : [],
-        selectedArchiveIds: workspaceMode === 'ai' ? selImportArchive : [],
+        selectedThreadIds: selImportChat,
+        selectedArchiveIds: selImportArchive,
         selectedVersionIds: selImportVersions,
         selectedReferenceIds: selImportReferences,
         selectedJournalIds: selImportJournal,
         includePreview: importIncludePreview,
+        includeAiSummaries: importIncludeAiSummaries,
+        includeAnnotations: importIncludeAnnotations,
+        includeSyncQueue: importIncludeSyncQueue,
         includeSettings: importIncludeSettings,
         conflictStrategy,
       });
       await onDataChanged();
       setImportReport(summary);
       setParsedImport(null);
+      setImportConflictReport(null);
     } catch (err) {
       setImportError(
         err instanceof Error ? err.message : t.services.importFailed
@@ -421,34 +398,33 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     selExportCreativeCanvas.length +
     selExportPreviews.length +
     selExportPersonalTemplates.length +
-    (workspaceMode === 'ai' ? selExportChat.length + selExportArchive.length : 0) +
-    (workspaceMode === 'anti_ai'
-      ? selExportVersions.length + selExportReferences.length + selExportJournal.length
-      : 0);
+    selExportChat.length +
+    selExportArchive.length +
+    selExportVersions.length +
+    selExportReferences.length +
+    selExportJournal.length;
 
   const usagePercent = Math.min(100, Math.round(storageHealth.usageRatio * 100));
 
-  const categoryChoices: Array<[ExportCategory, string]> =
-    workspaceMode === 'anti_ai'
-      ? [
-          ['canvas', d.catCanvas],
-          ['creative_canvas', d.catCreativeCanvas],
-          ['preview', d.catPreview],
-          ['personal_templates', d.catPersonalTemplates],
-          ['versions', d.catVersions],
-          ['references', d.catReferences],
-          ['journal', d.catJournal],
-          ['settings', d.catSettings],
-        ]
-      : [
-          ['canvas', d.catCanvas],
-          ['creative_canvas', d.catCreativeCanvas],
-          ['chat', d.catChat],
-          ['archive', d.catArchive],
-          ['preview', d.catPreview],
-          ['personal_templates', d.catPersonalTemplates],
-          ['settings', d.catSettings],
-        ];
+  const categoryChoices: Array<[ExportCategory, string, number | null]> = [
+    ['canvas', d.catCanvas, messySpaces.length + canvasItems.length],
+    ['creative_canvas', d.catCreativeCanvas, creativeCanvases.length],
+    ['chat', d.catChat, chatThreads.length],
+    ['archive', d.catArchive, archiveRecords.length],
+    ['annotations', d.catAnnotations, messageAnnotationsCount],
+    ['preview', d.catPreview, creativePreviews.length],
+    ['ai_summaries', d.catAiSummaries, aiSummariesCount],
+    ['personal_templates', d.catPersonalTemplates, personalTemplates.length],
+    ['versions', d.catVersions, creativeVersions.length],
+    ['references', d.catReferences, sourceReferences.length],
+    ['journal', d.catJournal, journalEntries.length],
+    ['settings', d.catSettings, null],
+    ['sync_queue', d.catSyncQueue, syncResult.pendingCount],
+  ];
+
+  const excludedCategoryLabels = categoryChoices
+    .filter(([cat]) => !exportCategories.includes(cat))
+    .map(([, label]) => label);
 
   const scrollToDataSection = (id: string) => {
     const el = document.getElementById(id);
@@ -986,15 +962,25 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         )}
 
         {importReport && (
-          <div className="rounded-lg bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/25 p-3 text-xs text-[#2F5E4E] dark:text-[#88C7B0] flex items-center gap-2 font-tabular">
-            <Check className="w-4 h-4 shrink-0" />
-            <span>
-              {d.importReport(
-                importReport.added,
-                importReport.updated,
-                importReport.skipped
-              )}
-            </span>
+          <div className="rounded-lg bg-[#EBF2EF] dark:bg-[#22352E] border border-[#2F5E4E]/25 p-3 text-xs text-[#2F5E4E] dark:text-[#88C7B0] space-y-1 font-tabular">
+            <div className="flex items-center gap-2">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>
+                {d.importReport(
+                  importReport.added,
+                  importReport.updated,
+                  importReport.skipped
+                )}
+              </span>
+            </div>
+            {importReport.secretsPreservedLocalCount > 0 && (
+              <div className="text-[11px] pl-6 opacity-90">
+                {d.backupSecretsPreservedNote(importReport.secretsPreservedLocalCount)}
+              </div>
+            )}
+            <div className="text-[11px] pl-6 opacity-85">
+              {d.backupModeUnchangedNote}
+            </div>
           </div>
         )}
 
@@ -1006,14 +992,77 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setParsedImport(null)}
+                onClick={() => {
+                  setParsedImport(null);
+                  setImportConflictReport(null);
+                }}
                 className="text-xs text-[#6E6C66] hover:text-[#1E1F1C] dark:hover:text-white cursor-pointer"
               >
                 {d.cancelImport}
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {/* Backup Manifest Metadata */}
+            <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 px-3 py-2 text-[11px] text-[#5D5B55] dark:text-[#A8A49B] font-tabular">
+              {parsedImport.exportedAt && (
+                <span>
+                  {d.backupManifestDate(
+                    formatFullDateTime(new Date(parsedImport.exportedAt).getTime(), language)
+                  )}
+                </span>
+              )}
+              <span>{d.backupManifestSchema(parsedImport.schemaVersion)}</span>
+              {parsedImport.appVersion && (
+                <span>{d.backupManifestAppVer(parsedImport.appVersion)}</span>
+              )}
+              {parsedImport.sourceWorkspaceMode && (
+                <span>
+                  {d.backupManifestSourceMode(
+                    parsedImport.sourceWorkspaceMode === 'anti_ai' ? 'Anti-AI' : 'AI'
+                  )}
+                </span>
+              )}
+              {importConflictReport && (
+                <span className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                  {d.backupManifestConflicts(
+                    importConflictReport.totalNew,
+                    importConflictReport.totalConflicts
+                  )}
+                </span>
+              )}
+            </div>
+
+            {parsedImport.includesSecrets && (
+              <div className="rounded-md bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-900 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>{d.backupSecretsIncludedWarning}</span>
+              </div>
+            )}
+
+            {parsedImport.unsupportedCategories.length > 0 && (
+              <div className="rounded-md bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-900 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {d.backupUnsupportedWarning(parsedImport.unsupportedCategories.join(', '))}
+                </span>
+              </div>
+            )}
+
+            {importConflictReport && importConflictReport.referenceWarnings.length > 0 && (
+              <div className="rounded-md bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/70 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                <div className="font-medium">
+                  {d.backupReferenceWarningTitle(importConflictReport.referenceWarnings.length)}
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 opacity-90">
+                  {importConflictReport.referenceWarnings.slice(0, 5).map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Mode-Independent Item Selectors Across Both Modes */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
               <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
                 <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
                   {d.importCanvasLabel(
@@ -1027,12 +1076,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                       type="checkbox"
                       checked={selImportCanvas.includes(it.id)}
                       onChange={() =>
-                        toggleIdInList(
-                          it.id,
-                          selImportCanvas,
-                          setSelImportCanvas,
-                          false
-                        )
+                        toggleIdInList(it.id, selImportCanvas, setSelImportCanvas, false)
                       }
                       className="accent-[#2F5E4E]"
                     />
@@ -1043,131 +1087,167 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                 ))}
               </div>
 
-              {workspaceMode === 'ai' && (
-                <>
-                  <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
-                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
-                      {d.importChatLabel(
-                        selImportChat.length,
-                        parsedImport.chatThreads.length
-                      )}
-                    </div>
-                    {parsedImport.chatThreads.map((th) => (
-                      <label key={th.id} className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selImportChat.includes(th.id)}
-                          onChange={() =>
-                            toggleIdInList(th.id, selImportChat, setSelImportChat, false)
-                          }
-                          className="accent-[#2F5E4E]"
-                        />
-                        <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                          {th.title}
-                        </span>
-                      </label>
-                    ))}
+              {(parsedImport.creativeCanvases?.length ?? 0) > 0 && (
+                <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                    {d.importCreativeCanvasLabel(
+                      selImportCreativeCanvas.length,
+                      parsedImport.creativeCanvases?.length ?? 0
+                    )}
                   </div>
-
-                  <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
-                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
-                      {d.importArchiveLabel(
-                        selImportArchive.length,
-                        parsedImport.archiveRecords.length
-                      )}
-                    </div>
-                    {parsedImport.archiveRecords.map((a) => (
-                      <label key={a.id} className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selImportArchive.includes(a.id)}
-                          onChange={() =>
-                            toggleIdInList(
-                              a.id,
-                              selImportArchive,
-                              setSelImportArchive,
-                              false
-                            )
-                          }
-                          className="accent-[#2F5E4E]"
-                        />
-                        <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                          {a.title}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                </>
+                  {(parsedImport.creativeCanvases ?? []).map((cc) => (
+                    <label key={cc.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selImportCreativeCanvas.includes(cc.id)}
+                        onChange={() =>
+                          toggleIdInList(
+                            cc.id,
+                            selImportCreativeCanvas,
+                            setSelImportCreativeCanvas,
+                            false
+                          )
+                        }
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {cc.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
               )}
 
-              {workspaceMode === 'anti_ai' && (
-                <>
-                  <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
-                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
-                      {d.importVersionsLabel(parsedImport.creativeVersions?.length ?? 0)}
-                    </div>
-                    {(parsedImport.creativeVersions ?? []).map((v) => (
-                      <label key={v.id} className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selImportVersions.includes(v.id)}
-                          onChange={() =>
-                            toggleIdInList(
-                              v.id,
-                              selImportVersions,
-                              setSelImportVersions,
-                              false
-                            )
-                          }
-                          className="accent-[#2F5E4E]"
-                        />
-                        <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                          {v.title}
-                        </span>
-                      </label>
-                    ))}
+              {parsedImport.chatThreads.length > 0 && (
+                <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                    {d.importChatLabel(
+                      selImportChat.length,
+                      parsedImport.chatThreads.length
+                    )}
                   </div>
+                  {parsedImport.chatThreads.map((th) => (
+                    <label key={th.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selImportChat.includes(th.id)}
+                        onChange={() =>
+                          toggleIdInList(th.id, selImportChat, setSelImportChat, false)
+                        }
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {th.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
 
-                  <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
-                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
-                      {d.importReferencesLabel(parsedImport.sourceReferences?.length ?? 0)}
-                    </div>
-                    {(parsedImport.sourceReferences ?? []).map((r) => (
-                      <label key={r.id} className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selImportReferences.includes(r.id)}
-                          onChange={() =>
-                            toggleIdInList(
-                              r.id,
-                              selImportReferences,
-                              setSelImportReferences,
-                              false
-                            )
-                          }
-                          className="accent-[#2F5E4E]"
-                        />
-                        <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                          {r.title || r.sourceUrl || r.id}
-                        </span>
-                      </label>
-                    ))}
+              {parsedImport.archiveRecords.length > 0 && (
+                <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                    {d.importArchiveLabel(
+                      selImportArchive.length,
+                      parsedImport.archiveRecords.length
+                    )}
                   </div>
-                </>
+                  {parsedImport.archiveRecords.map((a) => (
+                    <label key={a.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selImportArchive.includes(a.id)}
+                        onChange={() =>
+                          toggleIdInList(a.id, selImportArchive, setSelImportArchive, false)
+                        }
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {a.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              {(parsedImport.creativeVersions?.length ?? 0) > 0 && (
+                <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                    {d.importVersionsLabel(parsedImport.creativeVersions?.length ?? 0)}
+                  </div>
+                  {(parsedImport.creativeVersions ?? []).map((v) => (
+                    <label key={v.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selImportVersions.includes(v.id)}
+                        onChange={() =>
+                          toggleIdInList(v.id, selImportVersions, setSelImportVersions, false)
+                        }
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {v.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              {(parsedImport.sourceReferences?.length ?? 0) > 0 && (
+                <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                    {d.importReferencesLabel(parsedImport.sourceReferences?.length ?? 0)}
+                  </div>
+                  {(parsedImport.sourceReferences ?? []).map((r) => (
+                    <label key={r.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selImportReferences.includes(r.id)}
+                        onChange={() =>
+                          toggleIdInList(
+                            r.id,
+                            selImportReferences,
+                            setSelImportReferences,
+                            false
+                          )
+                        }
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {r.title || r.sourceUrl || r.id}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              {(parsedImport.journalEntries?.length ?? 0) > 0 && (
+                <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                    {d.importJournalLabel(parsedImport.journalEntries?.length ?? 0)}
+                  </div>
+                  {(parsedImport.journalEntries ?? []).map((j) => (
+                    <label key={j.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selImportJournal.includes(j.id)}
+                        onChange={() =>
+                          toggleIdInList(j.id, selImportJournal, setSelImportJournal, false)
+                        }
+                        className="accent-[#2F5E4E]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {j.title || j.id}
+                      </span>
+                    </label>
+                  ))}
+                </div>
               )}
             </div>
 
-            <div className="flex flex-wrap gap-4 text-xs font-tabular text-[#4F4D47] dark:text-[#C2BEB5]">
+            <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs font-tabular text-[#4F4D47] dark:text-[#C2BEB5]">
               {parsedImport.messySpaces && parsedImport.messySpaces.length > 0 && (
                 <span>{d.importSpacesLabel(parsedImport.messySpaces.length)}</span>
-              )}
-              {parsedImport.creativeCanvases && parsedImport.creativeCanvases.length > 0 && (
-                <span>
-                  {d.importCreativeCanvasLabel(
-                    parsedImport.creativeCanvases.length,
-                    parsedImport.creativeCanvases.length
-                  )}
-                </span>
               )}
               {(parsedImport.creativePreviews?.length || parsedImport.creativePreview) && (
                 <span>
@@ -1179,14 +1259,21 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
               {parsedImport.personalTemplates && parsedImport.personalTemplates.length > 0 && (
                 <span>{d.importPersonalTemplatesLabel(parsedImport.personalTemplates.length)}</span>
               )}
-              {workspaceMode === 'anti_ai' &&
-                parsedImport.journalEntries &&
-                parsedImport.journalEntries.length > 0 && (
-                  <span>{d.importJournalLabel(parsedImport.journalEntries.length)}</span>
-                )}
+              {parsedImport.aiSummaries && parsedImport.aiSummaries.length > 0 && (
+                <span>{d.importAiSummariesLabel(parsedImport.aiSummaries.length)}</span>
+              )}
+              {parsedImport.messageAnnotations && parsedImport.messageAnnotations.length > 0 && (
+                <span>{d.importAnnotationsLabel(parsedImport.messageAnnotations.length)}</span>
+              )}
+              {parsedImport.aiConnections && parsedImport.aiConnections.length > 0 && (
+                <span>{d.importConnectionsLabel(parsedImport.aiConnections.length)}</span>
+              )}
+              {parsedImport.syncQueue && parsedImport.syncQueue.length > 0 && (
+                <span>{d.importSyncQueueLabel(parsedImport.syncQueue.length)}</span>
+              )}
             </div>
 
-            <div className="flex flex-wrap gap-4 text-xs">
+            <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
               {(parsedImport.creativePreviews?.length || parsedImport.creativePreview) && (
                 <label className="flex items-center gap-1.5 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
                   <input
@@ -1198,10 +1285,47 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                   <span>{d.importIncludePreview}</span>
                 </label>
               )}
+              {parsedImport.aiSummaries && parsedImport.aiSummaries.length > 0 && (
+                <label className="flex items-center gap-1.5 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
+                  <input
+                    type="checkbox"
+                    checked={importIncludeAiSummaries}
+                    onChange={(e) => setImportIncludeAiSummaries(e.target.checked)}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span>{d.importIncludeAiSummaries}</span>
+                </label>
+              )}
+              {parsedImport.messageAnnotations && parsedImport.messageAnnotations.length > 0 && (
+                <label className="flex items-center gap-1.5 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
+                  <input
+                    type="checkbox"
+                    checked={importIncludeAnnotations}
+                    onChange={(e) => setImportIncludeAnnotations(e.target.checked)}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span>{d.importIncludeAnnotations}</span>
+                </label>
+              )}
+              {parsedImport.syncQueue && parsedImport.syncQueue.length > 0 && (
+                <label className="flex items-center gap-1.5 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
+                  <input
+                    type="checkbox"
+                    checked={importIncludeSyncQueue}
+                    onChange={(e) => setImportIncludeSyncQueue(e.target.checked)}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span>{d.importIncludeSyncQueue}</span>
+                </label>
+              )}
               {(parsedImport.appearance ||
-                (workspaceMode === 'ai' &&
-                  (parsedImport.aiConnections?.length ||
-                    parsedImport.aiFeatureRouting?.length))) && (
+                parsedImport.appLanguage ||
+                parsedImport.previewMediaMode ||
+                parsedImport.versionHistoryConfig ||
+                parsedImport.legalNoticeState ||
+                parsedImport.syncServiceConfig ||
+                parsedImport.aiConnections?.length ||
+                parsedImport.aiFeatureRouting?.length) && (
                 <label className="flex items-center gap-1.5 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
                   <input
                     type="checkbox"
@@ -1212,6 +1336,10 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                   <span>{d.importIncludeSettings}</span>
                 </label>
               )}
+            </div>
+
+            <div className="text-[11px] text-[#5D5B55] dark:text-[#A8A49B] leading-relaxed">
+              {d.backupModeUnchangedNote}
             </div>
 
             <div className="pt-3 border-t border-[#1E1F1C]/10 dark:border-white/10 space-y-2">
@@ -1324,6 +1452,10 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
           </p>
         </div>
 
+        <p className="text-[11px] text-[#2F5E4E] dark:text-[#78C4A8] rounded-lg bg-[#EBF2EF]/70 dark:bg-[#22352E]/60 border border-[#2F5E4E]/20 px-3 py-2 leading-relaxed">
+          {d.modeIndependentNote}
+        </p>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
             <label className="block text-[11px] text-[#6E6C66] dark:text-[#9D9A93] mb-1">
@@ -1362,19 +1494,45 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
           </div>
         </div>
 
+        {exportScope === 'full' && (
+          <div className="p-3 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 text-[11.5px] text-[#4F4D47] dark:text-[#C2BEB5] space-y-2">
+            <div>
+              {d.fullBackupSummary(ALL_EXPORT_CATEGORIES.length, ALL_EXPORT_CATEGORIES.length)}
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-tabular text-[#6E6C66] dark:text-[#9D9A93]">
+              {categoryChoices.map(([cat, label, count]) => (
+                <span key={cat}>
+                  {label}
+                  {count !== null ? ` (${count})` : ''}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
         {exportScope === 'category' && (
-          <div className="flex flex-wrap gap-3 p-3 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 text-xs">
-            {categoryChoices.map(([cat, label]) => (
-              <label key={cat} className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={exportCategories.includes(cat)}
-                  onChange={() => toggleCategory(cat)}
-                  className="accent-[#2F5E4E]"
-                />
-                <span className="text-[#1E1F1C] dark:text-[#ECEAE4]">{label}</span>
-              </label>
-            ))}
+          <div className="p-3 rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 text-xs space-y-2.5">
+            <div className="flex flex-wrap gap-3">
+              {categoryChoices.map(([cat, label, count]) => (
+                <label key={cat} className="flex items-center gap-1.5 cursor-pointer font-tabular">
+                  <input
+                    type="checkbox"
+                    checked={exportCategories.includes(cat)}
+                    onChange={() => toggleCategory(cat)}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    {label}
+                    {count !== null ? ` (${count})` : ''}
+                  </span>
+                </label>
+              ))}
+            </div>
+            {excludedCategoryLabels.length > 0 && (
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93]">
+                {d.selectiveExcludedNote(excludedCategoryLabels.join(', '))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1519,147 +1677,166 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
               ))}
             </div>
 
-            {workspaceMode === 'ai' && (
-              <>
-                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
-                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-                    {t.nav.chatWithBuddies}
-                  </div>
-                  {chatThreads.map((th) => (
-                    <label key={th.id} className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selExportChat.includes(th.id)}
-                        onChange={() => {
-                          if (exportScope === 'single') clearOtherExportSelections('chat');
-                          toggleIdInList(
-                            th.id,
-                            selExportChat,
-                            setSelExportChat,
-                            exportScope === 'single'
-                          );
-                        }}
-                        className="accent-[#2F5E4E]"
-                      />
-                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                        {th.title}
-                      </span>
-                    </label>
-                  ))}
-                </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {t.nav.chatWithBuddies}
+              </div>
+              {chatThreads.map((th) => (
+                <label key={th.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportChat.includes(th.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') clearOtherExportSelections('chat');
+                      toggleIdInList(
+                        th.id,
+                        selExportChat,
+                        setSelExportChat,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {th.title}
+                  </span>
+                </label>
+              ))}
+            </div>
 
-                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
-                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-                    {t.nav.archive}
-                  </div>
-                  {archiveRecords.map((a) => (
-                    <label key={a.id} className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selExportArchive.includes(a.id)}
-                        onChange={() => {
-                          if (exportScope === 'single') clearOtherExportSelections('archive');
-                          toggleIdInList(
-                            a.id,
-                            selExportArchive,
-                            setSelExportArchive,
-                            exportScope === 'single'
-                          );
-                        }}
-                        className="accent-[#2F5E4E]"
-                      />
-                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                        {a.title}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </>
-            )}
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {t.nav.archive}
+              </div>
+              {archiveRecords.map((a) => (
+                <label key={a.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportArchive.includes(a.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') clearOtherExportSelections('archive');
+                      toggleIdInList(
+                        a.id,
+                        selExportArchive,
+                        setSelExportArchive,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {a.title}
+                  </span>
+                </label>
+              ))}
+            </div>
 
-            {workspaceMode === 'anti_ai' && (
-              <>
-                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
-                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-                    {t.nav.versions}
-                  </div>
-                  {creativeVersions.map((v) => (
-                    <label key={v.id} className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selExportVersions.includes(v.id)}
-                        onChange={() => {
-                          if (exportScope === 'single') clearOtherExportSelections('versions');
-                          toggleIdInList(
-                            v.id,
-                            selExportVersions,
-                            setSelExportVersions,
-                            exportScope === 'single'
-                          );
-                        }}
-                        className="accent-[#2F5E4E]"
-                      />
-                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                        {v.title}
-                      </span>
-                    </label>
-                  ))}
-                </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {t.nav.versions}
+              </div>
+              {creativeVersions.map((v) => (
+                <label key={v.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportVersions.includes(v.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') clearOtherExportSelections('versions');
+                      toggleIdInList(
+                        v.id,
+                        selExportVersions,
+                        setSelExportVersions,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {v.title}
+                  </span>
+                </label>
+              ))}
+            </div>
 
-                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
-                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-                    {t.nav.references}
-                  </div>
-                  {sourceReferences.map((r) => (
-                    <label key={r.id} className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selExportReferences.includes(r.id)}
-                        onChange={() => {
-                          if (exportScope === 'single') clearOtherExportSelections('references');
-                          toggleIdInList(
-                            r.id,
-                            selExportReferences,
-                            setSelExportReferences,
-                            exportScope === 'single'
-                          );
-                        }}
-                        className="accent-[#2F5E4E]"
-                      />
-                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                        {r.title || r.sourceUrl || r.id}
-                      </span>
-                    </label>
-                  ))}
-                </div>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {t.nav.references}
+              </div>
+              {sourceReferences.map((r) => (
+                <label key={r.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportReferences.includes(r.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') clearOtherExportSelections('references');
+                      toggleIdInList(
+                        r.id,
+                        selExportReferences,
+                        setSelExportReferences,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {r.title || r.sourceUrl || r.id}
+                  </span>
+                </label>
+              ))}
+            </div>
 
-                <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
-                  <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
-                    {t.nav.journal}
-                  </div>
-                  {journalEntries.map((j) => (
-                    <label key={j.id} className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selExportJournal.includes(j.id)}
-                        onChange={() => {
-                          if (exportScope === 'single') clearOtherExportSelections('journal');
-                          toggleIdInList(
-                            j.id,
-                            selExportJournal,
-                            setSelExportJournal,
-                            exportScope === 'single'
-                          );
-                        }}
-                        className="accent-[#2F5E4E]"
-                      />
-                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
-                        {j.title || j.id}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </>
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                {t.nav.journal}
+              </div>
+              {journalEntries.map((j) => (
+                <label key={j.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportJournal.includes(j.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') clearOtherExportSelections('journal');
+                      toggleIdInList(
+                        j.id,
+                        selExportJournal,
+                        setSelExportJournal,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {j.title || j.id}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Explicit Opt-in Credential Export Safeguard */}
+        {exportFormat !== 'txt' &&
+          (exportScope === 'full' ||
+            (exportScope === 'category' && exportCategories.includes('settings'))) && (
+          <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/10 dark:border-white/10 p-3 space-y-2 text-xs">
+            <label className="flex items-start gap-2 cursor-pointer text-[#1E1F1C] dark:text-[#ECEAE4]">
+              <input
+                type="checkbox"
+                checked={exportIncludeSecrets}
+                onChange={(e) => setExportIncludeSecrets(e.target.checked)}
+                className="mt-0.5 accent-amber-700"
+              />
+              <span>{d.includeSecretsLabel}</span>
+            </label>
+            {exportIncludeSecrets ? (
+              <div className="flex items-start gap-2 rounded-md bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-900 p-2 text-[11px] text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                <span>{d.includeSecretsWarning}</span>
+              </div>
+            ) : (
+              <div className="text-[11px] text-[#6E6C66] dark:text-[#9D9A93] pl-5">
+                {d.secretsRedactedNote}
+              </div>
             )}
           </div>
         )}
@@ -1670,7 +1847,8 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
             disabled={
               exportBusy ||
               ((exportScope === 'single' || exportScope === 'selected') &&
-                totalExportSelectedCount === 0)
+                totalExportSelectedCount === 0) ||
+              (exportScope === 'category' && exportCategories.length === 0)
             }
             onClick={() => void handleRunExport()}
             className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#EFECE5] dark:bg-[#2A2C29] hover:bg-[#E5E0D5] dark:hover:bg-[#353733] text-[#1E1F1C] dark:text-[#ECEAE4] disabled:opacity-40 cursor-pointer"

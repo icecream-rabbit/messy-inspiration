@@ -12,7 +12,7 @@ import {
 import { resolveReadableArchiveTranscript } from '../utils/conversationFormatter';
 import { isLocalEndpointUrl } from './aiBuddyService';
 import { stripFormattingMarkersForAudit } from './archiveBeautifier';
-import { assertAiModeAllowed } from './workspaceMode';
+import { assertAiModeAllowed, isAiModeRuntimeAllowed } from './workspaceMode';
 
 export type AiBeautifyErrorKind =
   | 'anti_ai_blocked'
@@ -45,6 +45,9 @@ export function listEligibleBeautifyProfiles(
   profiles: AiConnectionProfile[] = [],
   routing: AiFeatureRouting[] = []
 ): EligibleBeautifyProfile[] {
+  if (!isAiModeRuntimeAllowed()) {
+    return [];
+  }
   const routedSlot = routing.find((r) => r.slot === 'archive_context_reading');
   const routedId = routedSlot?.assignedProfileId ?? null;
 
@@ -578,6 +581,7 @@ export async function runAiAssistedBeautification(params: {
     }, timeoutMs);
 
     try {
+      assertAiModeAllowed();
       const res = await fetch(endpoint, {
         method: 'POST',
         headers,

@@ -1686,3 +1686,145 @@ export async function deleteMessageAnnotation(
     await enqueueSyncMutation('message_annotation', id, 'delete');
   }
 }
+
+// ---------------------------------------------------------------------------
+// Mode-Independent Raw Backup Dump & Atomic Multi-Store Restore Helpers
+// ---------------------------------------------------------------------------
+
+export interface RawWorkspaceDump {
+  messySpaces: MessySpaceDoc[];
+  canvasItems: CanvasItem[];
+  creativeCanvases: CreativeCanvasDoc[];
+  chatThreads: ChatThread[];
+  archiveRecords: ArchiveRecord[];
+  creativePreviews: CreativePreviewData[];
+  personalTemplates: PersonalTemplateDoc[];
+  aiSummaries: AiSummaryRecord[];
+  aiConnections: AiConnectionProfile[];
+  syncQueue: SyncQueueEntry[];
+  creativeVersions: CreativeVersionSnapshot[];
+  sourceReferences: SourceReferenceRecord[];
+  journalEntries: CreativeJournalEntry[];
+  messageAnnotations: MessageAnnotation[];
+  appMetaEntries: Array<{ key: string; value: unknown }>;
+}
+
+export interface RawStoreWrite {
+  storeName: (typeof STORES)[keyof typeof STORES];
+  record: unknown;
+}
+
+/**
+ * Reads ALL 15 IndexedDB object stores directly without seeding, localizing,
+ * mutating records, or filtering by active workspace mode.
+ */
+export async function readAllRawWorkspaceStores(): Promise<RawWorkspaceDump> {
+  const [
+    messySpaces,
+    canvasItems,
+    creativeCanvases,
+    chatThreads,
+    archiveRecords,
+    creativePreviews,
+    personalTemplates,
+    aiSummaries,
+    aiConnections,
+    syncQueue,
+    creativeVersions,
+    sourceReferences,
+    journalEntries,
+    messageAnnotations,
+    appMetaEntries,
+  ] = await Promise.all([
+    getAllFromStore<MessySpaceDoc>(STORES.SPACES),
+    getAllFromStore<CanvasItem>(STORES.CANVAS),
+    getAllFromStore<CreativeCanvasDoc>(STORES.CREATIVE_CANVASES),
+    getAllFromStore<ChatThread>(STORES.THREADS),
+    getAllFromStore<ArchiveRecord>(STORES.ARCHIVE),
+    getAllFromStore<CreativePreviewData>(STORES.PREVIEW),
+    getAllFromStore<PersonalTemplateDoc>(STORES.PERSONAL_TEMPLATES),
+    getAllFromStore<AiSummaryRecord>(STORES.AI_SUMMARIES),
+    getAllFromStore<AiConnectionProfile>(STORES.AI_CONNECTIONS),
+    getAllFromStore<SyncQueueEntry>(STORES.SYNC_QUEUE),
+    getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
+    getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
+    getAllFromStore<CreativeJournalEntry>(STORES.JOURNAL_ENTRIES),
+    getAllFromStore<MessageAnnotation>(STORES.MESSAGE_ANNOTATIONS),
+    getAllFromStore<{ key: string; value: unknown }>(STORES.META),
+  ]);
+
+  return {
+    messySpaces,
+    canvasItems,
+    creativeCanvases,
+    chatThreads,
+    archiveRecords,
+    creativePreviews,
+    personalTemplates,
+    aiSummaries,
+    aiConnections,
+    syncQueue,
+    creativeVersions,
+    sourceReferences,
+    journalEntries,
+    messageAnnotations,
+    appMetaEntries,
+  };
+}
+
+/**
+ * Executes a staged list of writes inside a SINGLE IndexedDB multi-store
+ * readwrite transaction so any failure aborts and rolls back all changes.
+ */
+export async function applyRawStoreBatchAtomic(
+  writes: RawStoreWrite[]
+): Promise<void> {
+  if (writes.length === 0) return;
+
+  const storeNames = Array.from(new Set(writes.map((w) => w.storeName)));
+  const db = await openDatabase();
+
+  await new Promise<void>((resolve, reject) => {
+    let tx: IDBTransaction;
+    try {
+      tx = db.transaction(storeNames, 'readwrite');
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    let aborted = false;
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => {
+      const err = tx.error;
+      if (err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message))) {
+        window.dispatchEvent(new CustomEvent('messy-storage-quota-error'));
+        reject(new StorageQuotaError(err.message));
+        return;
+      }
+      reject(err ?? new Error('Atomic restore transaction failed'));
+    };
+    tx.onabort = () => {
+      if (!aborted) {
+        aborted = true;
+        reject(tx.error ?? new Error('Atomic restore transaction aborted'));
+      }
+    };
+
+    try {
+      for (const write of writes) {
+        const store = tx.objectStore(write.storeName);
+        store.put(write.record);
+      }
+    } catch (err) {
+      aborted = true;
+      try {
+        tx.abort();
+      } catch {
+        // transaction may already be aborted
+      }
+      reject(err);
+    }
+  });
+}

@@ -895,6 +895,7 @@ async function run() {
       createdAt: 1000,
     };
 
+    setRuntimeWorkspaceMode('ai');
     const sorted = listEligibleBeautifyProfiles(
       [externalProfile, disabledProfile, localProfile],
       []

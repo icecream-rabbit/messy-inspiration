@@ -350,6 +350,7 @@ export async function fetchEndpointModels(
   language: AppLanguage = 'zh-TW',
   timeoutMs = 5000
 ): Promise<EndpointModelDiscoveryResult> {
+  assertAiModeAllowed();
   const t = getTranslations(language).services;
   const base = profile.endpointUrl.trim().replace(/\/+$/, '');
   if (!base) {

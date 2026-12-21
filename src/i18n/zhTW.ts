@@ -724,7 +724,7 @@ export const zhTW: TranslationSchema = {
     },
     experience: {
       title: '工作區體驗模式（Workspace Experience）',
-      desc: '選擇最適合你創作節奏的工作環境。你可以隨時在「AI 模式」與「Anti-AI 模式」之間安全切換，不會失去任何既有資料。',
+      desc: '切換模式僅改變 AI 存取權限，不會改變你已儲存的內容。所有資料與授權設定皆會完整保留。',
       currentBadge: '目前模式',
       activeModeLabel: (modeLabel) => `目前啟用：${modeLabel}`,
       aiTitle: 'AI 模式（AI Mode）',
@@ -980,6 +980,42 @@ export const zhTW: TranslationSchema = {
       catReferences: '來源與參考追蹤',
       catJournal: '手動創作歷程札記',
       catSettings: '設定與偏好配置',
+      catAnnotations: '訊息註記與個人備註',
+      catAiSummaries: 'AI 創作整合摘要',
+      catSyncQueue: '離線同步佇列',
+      modeIndependentNote:
+        '無論目前處於反 AI 模式或 AI 模式，備份與還原皆會涵蓋兩種模式下已儲存的資料。',
+      fullBackupSummary: (included, total) =>
+        `完整備份將包含全部 ${included}/${total} 項可攜資料類別（跨兩種模式），並自動排除暫時性執行狀態。`,
+      selectiveExcludedNote: (labels) => `本次排除的類別：${labels}`,
+      includeSecretsLabel: '一併匯出 API 金鑰與同步憑證（選填，明文儲存）',
+      includeSecretsWarning:
+        '警告：匯出檔案將以明文包含你的 API 金鑰與同步憑證。僅在你要存放於安全加密位置時才勾選此項。',
+      secretsRedactedNote:
+        '為保護帳號安全，預設不會匯出 API 金鑰與同步憑證；還原至新裝置後需重新填寫。',
+      backupManifestDate: (date) => `建立時間：${date}`,
+      backupManifestSchema: (ver) => `格式版本：v${ver}`,
+      backupManifestAppVer: (ver) => `應用版本：v${ver}`,
+      backupManifestSourceMode: (mode) => `來源模式：${mode}`,
+      backupManifestConflicts: (newCount, conflicts) =>
+        `${newCount} 筆新增 · ${conflicts} 筆相同 ID 衝突`,
+      backupUnsupportedWarning: (items) =>
+        `偵測到不支援或未知的欄位（將安全略過）：${items}`,
+      backupReferenceWarningTitle: (count) =>
+        `偵測到 ${count} 筆遺失關聯參照提醒`,
+      backupSecretsIncludedWarning:
+        '此備份檔包含明文 API 金鑰或同步憑證。',
+      backupSecretsPreservedNote: (count) =>
+        `備份未包含金鑰，已保留本機原有的 ${count} 組 API 金鑰／憑證。`,
+      backupModeUnchangedNote:
+        '還原不會切換目前工作模式、不會自動授予 Buddy 讀取權限，也不會觸發任何 AI 請求。',
+      importAnnotationsLabel: (count) => `訊息註記（${count}）`,
+      importAiSummariesLabel: (count) => `AI 摘要（${count}）`,
+      importConnectionsLabel: (count) => `AI 連線端點（${count}）`,
+      importSyncQueueLabel: (count) => `同步佇列（${count}）`,
+      importIncludeAiSummaries: '包含 AI 創作整合摘要',
+      importIncludeAnnotations: '包含訊息註記與個人備註',
+      importIncludeSyncQueue: '包含離線同步佇列',
       clearDataBtn: '清除資料',
       clearData: {
         modalTitle: '清除工作區資料',
@@ -1452,6 +1488,8 @@ export const zhTW: TranslationSchema = {
     summaryUnknownError: '產生 AI 摘要時發生未知錯誤。',
     zipMissingBackupJson: 'ZIP 備份檔缺少 backup.json，無法驗證內容結構。',
     invalidBackupIdentifier: '檔案不是有效的 Messy Inspiration 備份格式。',
+    unsupportedBackupVersion: (version) =>
+      `此版本不支援備份格式版本「${version}」。`,
     txtEmptyFile: '純文字檔案為空，沒有可匯入的內容。',
     invalidJsonFile: 'JSON 格式無效，請確認檔案未損毀。',
     quoteText: (quote) => `「${quote}」`,

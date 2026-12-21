@@ -45,6 +45,7 @@ import {
   getPreferredSummaryConnection,
   getSummarySectionMeta,
 } from '../../services/aiSummaryService';
+import { isAiModeRuntimeAllowed } from '../../services/workspaceMode';
 import { formatFullDateTime, formatRelativeOrDate } from '../../utils/formatters';
 import { AutoWrapBodyField } from './AutoWrapBodyField';
 
@@ -318,8 +319,21 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
     setSelectedSourceIds([]);
   };
 
+  const summaryAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      summaryAbortRef.current?.abort();
+      summaryAbortRef.current = null;
+    };
+  }, []);
+
   const handleGenerateSummary = async (asRegeneration: boolean) => {
-    if (!activeConnection) return;
+    if (!activeConnection || !isAiModeRuntimeAllowed()) return;
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+
     setGenerationError(null);
     setVersionNotice(null);
     setIsGenerating(true);
@@ -334,7 +348,12 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
         existingSummaries: aiSummaries,
         parentSummaryId: asRegeneration ? activeSummary?.id : undefined,
         language,
+        signal: controller.signal,
       });
+
+      if (controller.signal.aborted || !isAiModeRuntimeAllowed()) {
+        return;
+      }
 
       onSaveSummary(newSummary);
       setActiveSummaryId(newSummary.id);
@@ -360,10 +379,20 @@ export const CreativeAiSummaryMode: React.FC<CreativeAiSummaryModeProps> = ({
       }
       window.setTimeout(() => setVersionNotice(null), 6000);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error &&
+          (err.name === 'AbortError' || err.name === 'AiModeBlockedError'))
+      ) {
+        return;
+      }
       setGenerationError(
         err instanceof Error ? err.message : t.services.summaryUnknownError
       );
     } finally {
+      if (summaryAbortRef.current === controller) {
+        summaryAbortRef.current = null;
+      }
       setIsGenerating(false);
     }
   };

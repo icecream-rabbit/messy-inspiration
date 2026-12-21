@@ -9,6 +9,8 @@ import {
   ArchiveProject,
   ArchiveRecord,
   ArchiveTag,
+  BackupManifest,
+  BackupManifestCategorySummary,
   CanvasItem,
   ChatFolder,
   ChatTag,
@@ -21,38 +23,29 @@ import {
   ExportFormat,
   ExportScope,
   ImportConflictStrategy,
+  LegalNoticeState,
   MessageAnnotation,
   MessySpaceDoc,
   PersonalTemplateDoc,
+  PreviewMediaDisplayMode,
+  SerializedAiConnectionProfile,
   SerializedBlobPayload,
   SerializedCreativeCanvasDoc,
+  SerializedSyncServiceConfig,
   SourceReferenceRecord,
+  SyncConflictItem,
+  SyncQueueEntry,
+  SyncServiceConfig,
+  VersionHistoryConfig,
   WorkspaceExportBundle,
   WorkspaceMode,
 } from '../types/models';
 import {
-  initializeWorkspaceStorage,
-  saveAiConnectionProfile,
-  saveAiFeatureRouting,
-  saveAiSummary,
-  saveAppearanceMode,
-  saveArchiveFolders,
-  saveArchiveProjects,
-  saveArchiveRecord,
-  saveArchiveTags,
-  saveCanvasItem,
-  saveChatFolders,
-  saveChatTags,
-  saveChatThread,
-  saveCreativeCanvas,
-  saveCreativePreview,
-  saveCreativeVersionSnapshot,
-  saveJournalEntry,
-  saveMessageAnnotation,
-  saveMessySpace,
-  savePersonalTemplate,
-  saveSourceReference,
-  saveWorkspaceModePreference,
+  applyRawStoreBatchAtomic,
+  RawStoreWrite,
+  RawWorkspaceDump,
+  readAllRawWorkspaceStores,
+  STORES,
 } from './db';
 import { getTranslations } from '../i18n/I18nContext';
 import { getIntlLocale } from '../utils/formatters';
@@ -61,6 +54,118 @@ import {
   unescapeLiteralNewlines,
 } from '../utils/conversationFormatter';
 import { resolveAndAssignArchiveProjects } from './archiveProjectResolver';
+import { getRuntimeWorkspaceMode } from './workspaceMode';
+
+export const BACKUP_SCHEMA_ID = 'messy-inspiration-backup' as const;
+export const CURRENT_BACKUP_SCHEMA_VERSION = 6;
+export const MIN_SUPPORTED_BACKUP_VERSION = 1;
+export const BACKUP_APP_NAME = 'Messy Inspiration' as const;
+export const BACKUP_APP_VERSION = '0.0.0';
+
+/**
+ * Canonical ordered list of all portable backup categories across BOTH
+ * Anti-AI Mode and AI Mode. Never filtered by active workspace mode.
+ */
+export const ALL_EXPORT_CATEGORIES: readonly ExportCategory[] = [
+  'canvas',
+  'creative_canvas',
+  'chat',
+  'archive',
+  'annotations',
+  'preview',
+  'ai_summaries',
+  'personal_templates',
+  'versions',
+  'references',
+  'journal',
+  'settings',
+  'sync_queue',
+] as const;
+
+export const EXCLUDED_RUNTIME_ARTIFACTS: readonly string[] = [
+  'active_abort_controllers',
+  'pending_ui_requests',
+  'in_memory_react_state',
+  'transient_object_urls',
+  'internal_seed_flags',
+] as const;
+
+const KNOWN_BUNDLE_KEYS = new Set([
+  'schemaId',
+  'exportVersion',
+  'exportedAt',
+  'appName',
+  'appVersion',
+  'manifest',
+  'scope',
+  'categories',
+  'messySpaces',
+  'canvasItems',
+  'creativeCanvases',
+  'chatThreads',
+  'chatFolders',
+  'chatTags',
+  'archiveRecords',
+  'archiveProjects',
+  'archiveFolders',
+  'archiveTags',
+  'creativePreviews',
+  'creativePreview',
+  'personalTemplates',
+  'aiSummaries',
+  'creativeVersions',
+  'sourceReferences',
+  'journalEntries',
+  'messageAnnotations',
+  'aiConnections',
+  'aiFeatureRouting',
+  'appearance',
+  'appLanguage',
+  'previewMediaMode',
+  'versionHistoryConfig',
+  'legalNoticeState',
+  'syncServiceConfig',
+  'syncConflicts',
+  'syncQueue',
+  'workspaceMode',
+  'blobs',
+]);
+
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export interface BackupStorageAdapter {
+  readAll: () => Promise<RawWorkspaceDump>;
+  applyBatchAtomic: (writes: RawStoreWrite[]) => Promise<void>;
+}
+
+const defaultStorageAdapter: BackupStorageAdapter = {
+  readAll: readAllRawWorkspaceStores,
+  applyBatchAtomic: applyRawStoreBatchAtomic,
+};
+
+function sanitizeObject<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((entry) => sanitizeObject(entry)) as unknown as T;
+  }
+  if (typeof Blob !== 'undefined' && value instanceof Blob) {
+    return value;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    clean[key] = sanitizeObject((value as Record<string, unknown>)[key]);
+  }
+  return clean as T;
+}
+
+function getMetaValue<T>(
+  entries: Array<{ key: string; value: unknown }>,
+  key: string
+): T | undefined {
+  const hit = entries.find((e) => e.key === key);
+  return hit ? (hit.value as T) : undefined;
+}
 
 async function blobToBase64(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
@@ -83,6 +188,57 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
 }
 
+function sanitizeAiConnectionForExport(
+  conn: AiConnectionProfile,
+  includeSecrets: boolean
+): { profile: SerializedAiConnectionProfile; redacted: boolean } {
+  const { apiKeySecret, ...safe } = conn;
+  const hasSecret = Boolean(apiKeySecret && apiKeySecret.trim().length > 0);
+  if (includeSecrets) {
+    return {
+      profile: {
+        ...safe,
+        ...(hasSecret ? { apiKeySecret } : {}),
+        hasApiKeyConfigured: Boolean(conn.hasApiKeyConfigured || hasSecret),
+      },
+      redacted: false,
+    };
+  }
+  return {
+    profile: {
+      ...safe,
+      hasApiKeyConfigured: false,
+    },
+    redacted: hasSecret,
+  };
+}
+
+function sanitizeSyncConfigForExport(
+  cfg: SyncServiceConfig | undefined,
+  includeSecrets: boolean
+): { config: SerializedSyncServiceConfig | undefined; redacted: boolean } {
+  if (!cfg) return { config: undefined, redacted: false };
+  const { authTokenSecret, ...safe } = cfg;
+  const hasSecret = Boolean(authTokenSecret && authTokenSecret.trim().length > 0);
+  if (includeSecrets) {
+    return {
+      config: {
+        ...safe,
+        ...(hasSecret ? { authTokenSecret } : {}),
+        hasAuthTokenConfigured: Boolean(cfg.hasAuthTokenConfigured || hasSecret),
+      },
+      redacted: false,
+    };
+  }
+  return {
+    config: {
+      ...safe,
+      hasAuthTokenConfigured: false,
+    },
+    redacted: hasSecret,
+  };
+}
+
 export interface ExportOptions {
   scope: ExportScope;
   categories: ExportCategory[];
@@ -97,110 +253,253 @@ export interface ExportOptions {
   selectedVersionIds?: string[];
   selectedReferenceIds?: string[];
   selectedJournalIds?: string[];
+  /** Defaults to false: API keys and sync auth tokens are never exported accidentally. */
+  includeSecrets?: boolean;
   language?: AppLanguage;
+  /** Optional storage adapter override (used by automated tests). */
+  adapter?: BackupStorageAdapter;
 }
 
 export async function exportWorkspaceData(options: ExportOptions): Promise<{
   blob: Blob;
   filename: string;
+  manifest?: BackupManifest;
 }> {
+  const adapter = options.adapter ?? defaultStorageAdapter;
   const lang: AppLanguage = options.language ?? 'zh-TW';
-  const data = await initializeWorkspaceStorage();
-  const includeCanvas = options.categories.includes('canvas');
-  const includeCreativeCanvas = options.categories.includes('creative_canvas');
-  const includeChat = options.categories.includes('chat');
-  const includeArchive = options.categories.includes('archive');
-  const includePreview = options.categories.includes('preview');
-  const includePersonalTemplates = options.categories.includes('personal_templates');
-  const includeVersions = options.categories.includes('versions');
-  const includeReferences = options.categories.includes('references');
-  const includeJournal = options.categories.includes('journal');
-  const includeSettings = options.categories.includes('settings');
+  const includeSecrets = Boolean(options.includeSecrets);
+  const dump = await adapter.readAll();
+
+  // Extract portable appMeta entries (read-only, never mutates DB)
+  const meta = dump.appMetaEntries ?? [];
+  const chatFolders = getMetaValue<ChatFolder[]>(meta, 'chat_folders') ?? [];
+  const chatTags = getMetaValue<ChatTag[]>(meta, 'chat_tags') ?? [];
+  const archiveProjects = getMetaValue<ArchiveProject[]>(meta, 'archive_projects') ?? [];
+  const archiveFolders = getMetaValue<ArchiveFolder[]>(meta, 'archive_folders') ?? [];
+  const archiveTags = getMetaValue<ArchiveTag[]>(meta, 'archive_tags') ?? [];
+  const aiFeatureRouting = getMetaValue<AiFeatureRouting[]>(meta, 'ai_feature_routing');
+  const appearance = getMetaValue<AppearanceMode>(meta, 'appearance_mode');
+  const appLanguage = getMetaValue<AppLanguage>(meta, 'app_language');
+  const previewMediaMode = getMetaValue<PreviewMediaDisplayMode>(meta, 'preview_media_mode');
+  const versionHistoryConfig = getMetaValue<VersionHistoryConfig>(meta, 'version_history_config');
+  const legalNoticeState = getMetaValue<LegalNoticeState>(meta, 'legal_notice_state');
+  const rawSyncServiceConfig = getMetaValue<SyncServiceConfig>(meta, 'sync_service_config');
+  const syncConflicts = getMetaValue<SyncConflictItem[]>(meta, 'sync_conflicts');
+  const storedWorkspaceMode = getMetaValue<WorkspaceMode>(meta, 'workspace_mode');
+
+  // Full Backup is strictly mode-independent and always includes ALL categories.
+  const effectiveCategories: ExportCategory[] =
+    options.scope === 'full'
+      ? [...ALL_EXPORT_CATEGORIES]
+      : Array.from(new Set(options.categories));
+
+  const hasCat = (cat: ExportCategory) => effectiveCategories.includes(cat);
+  const includeCanvas = hasCat('canvas');
+  const includeCreativeCanvas = hasCat('creative_canvas');
+  const includeChat = hasCat('chat');
+  const includeArchive = hasCat('archive');
+  const includeAnnotations = hasCat('annotations');
+  const includePreview = hasCat('preview');
+  const includeAiSummaries = hasCat('ai_summaries');
+  const includePersonalTemplates = hasCat('personal_templates');
+  const includeVersions = hasCat('versions');
+  const includeReferences = hasCat('references');
+  const includeJournal = hasCat('journal');
+  const includeSettings = hasCat('settings');
+  const includeSyncQueue = hasCat('sync_queue');
 
   const isSelective = options.scope === 'single' || options.scope === 'selected';
 
   const filteredCreativeCanvases = !includeCreativeCanvas
     ? []
     : isSelective
-      ? data.creativeCanvases.filter((cc) =>
+      ? dump.creativeCanvases.filter((cc) =>
           options.selectedCreativeCanvasIds?.includes(cc.id)
         )
-      : data.creativeCanvases;
+      : dump.creativeCanvases;
 
   const filteredCanvas = !includeCanvas
     ? []
     : isSelective
-      ? data.canvasItems.filter((c) => options.selectedCanvasIds?.includes(c.id))
-      : data.canvasItems;
+      ? dump.canvasItems.filter((c) => options.selectedCanvasIds?.includes(c.id))
+      : dump.canvasItems;
 
   const filteredSpaces = !includeCanvas
     ? []
     : isSelective
       ? options.selectedSpaceIds && options.selectedSpaceIds.length > 0
-        ? data.messySpaces.filter((sp) => options.selectedSpaceIds!.includes(sp.id))
-        : data.messySpaces.filter((sp) =>
+        ? dump.messySpaces.filter((sp) => options.selectedSpaceIds!.includes(sp.id))
+        : dump.messySpaces.filter((sp) =>
             filteredCanvas.some((item) => item.spaceId === sp.id)
           )
-      : data.messySpaces;
+      : dump.messySpaces;
 
   const filteredPreviews = !includePreview
     ? []
     : isSelective && options.selectedPreviewIds && options.selectedPreviewIds.length > 0
-      ? data.creativePreviews.filter((pv) =>
+      ? dump.creativePreviews.filter((pv) =>
           options.selectedPreviewIds!.includes(pv.id)
         )
-      : data.creativePreviews;
+      : dump.creativePreviews;
+
+  const filteredAiSummaries = !includeAiSummaries ? [] : dump.aiSummaries;
 
   const filteredPersonalTemplates = !includePersonalTemplates
     ? []
     : isSelective &&
         options.selectedPersonalTemplateIds &&
         options.selectedPersonalTemplateIds.length > 0
-      ? data.personalTemplates.filter((tp) =>
+      ? dump.personalTemplates.filter((tp) =>
           options.selectedPersonalTemplateIds!.includes(tp.id)
         )
-      : data.personalTemplates;
+      : dump.personalTemplates;
 
   const filteredThreads = !includeChat
     ? []
     : isSelective
-      ? data.chatThreads.filter((t) => options.selectedThreadIds?.includes(t.id))
-      : data.chatThreads;
+      ? dump.chatThreads.filter((t) => options.selectedThreadIds?.includes(t.id))
+      : dump.chatThreads;
 
   const filteredArchive = !includeArchive
     ? []
     : isSelective
-      ? data.archiveRecords.filter((a) => options.selectedArchiveIds?.includes(a.id))
-      : data.archiveRecords;
+      ? dump.archiveRecords.filter((a) => options.selectedArchiveIds?.includes(a.id))
+      : dump.archiveRecords;
 
   const filteredVersions = !includeVersions
     ? []
     : isSelective
-      ? data.creativeVersions.filter((v) => options.selectedVersionIds?.includes(v.id))
-      : data.creativeVersions;
+      ? dump.creativeVersions.filter((v) => options.selectedVersionIds?.includes(v.id))
+      : dump.creativeVersions;
 
   const filteredReferences = !includeReferences
     ? []
     : isSelective
-      ? data.sourceReferences.filter((r) => options.selectedReferenceIds?.includes(r.id))
-      : data.sourceReferences;
+      ? dump.sourceReferences.filter((r) => options.selectedReferenceIds?.includes(r.id))
+      : dump.sourceReferences;
 
   const filteredJournal = !includeJournal
     ? []
     : isSelective
-      ? data.journalEntries.filter((j) => options.selectedJournalIds?.includes(j.id))
-      : data.journalEntries;
+      ? dump.journalEntries.filter((j) => options.selectedJournalIds?.includes(j.id))
+      : dump.journalEntries;
 
+  // Include annotations when 'annotations' is explicitly selected OR attached to exported chats/archives
   const filteredThreadIdSet = new Set(filteredThreads.map((th) => th.id));
   const filteredArchiveIdSet = new Set(filteredArchive.map((ar) => ar.id));
-  const filteredAnnotations = data.messageAnnotations.filter(
-    (ann) =>
-      (ann.targetKind === 'chat_message' && filteredThreadIdSet.has(ann.containerId)) ||
-      (ann.targetKind === 'archive_message' && filteredArchiveIdSet.has(ann.containerId))
+  const filteredAnnotations =
+    options.scope === 'full' || (includeAnnotations && !isSelective)
+      ? dump.messageAnnotations
+      : dump.messageAnnotations.filter(
+          (ann) =>
+            (ann.targetKind === 'chat_message' && filteredThreadIdSet.has(ann.containerId)) ||
+            (ann.targetKind === 'archive_message' && filteredArchiveIdSet.has(ann.containerId))
+        );
+
+  const filteredSyncQueue = includeSyncQueue ? dump.syncQueue : [];
+
+  // Secret handling (strictly stripped unless includeSecrets === true)
+  let redactedSecretsCount = 0;
+  const serializedAiConnections: SerializedAiConnectionProfile[] = includeSettings
+    ? dump.aiConnections.map((conn) => {
+        const res = sanitizeAiConnectionForExport(conn, includeSecrets);
+        if (res.redacted) redactedSecretsCount += 1;
+        return res.profile;
+      })
+    : [];
+
+  const syncSanitized = includeSettings
+    ? sanitizeSyncConfigForExport(rawSyncServiceConfig, includeSecrets)
+    : { config: undefined, redacted: false };
+  if (syncSanitized.redacted) redactedSecretsCount += 1;
+
+  const exportedAt = new Date().toISOString();
+  const dateStamp = exportedAt.slice(0, 10);
+
+  const excludedCategories = ALL_EXPORT_CATEGORIES.filter(
+    (cat) => !effectiveCategories.includes(cat)
   );
 
-  const dateStamp = new Date().toISOString().slice(0, 10);
+  const manifestCounts: Record<string, number> = {
+    messySpaces: filteredSpaces.length,
+    canvasItems: filteredCanvas.length,
+    creativeCanvases: filteredCreativeCanvases.length,
+    chatThreads: filteredThreads.length,
+    chatFolders: includeChat ? chatFolders.length : 0,
+    chatTags: includeChat ? chatTags.length : 0,
+    archiveRecords: filteredArchive.length,
+    archiveProjects: includeArchive ? archiveProjects.length : 0,
+    archiveFolders: includeArchive ? archiveFolders.length : 0,
+    archiveTags: includeArchive ? archiveTags.length : 0,
+    messageAnnotations: filteredAnnotations.length,
+    creativePreviews: filteredPreviews.length,
+    aiSummaries: filteredAiSummaries.length,
+    personalTemplates: filteredPersonalTemplates.length,
+    creativeVersions: filteredVersions.length,
+    sourceReferences: filteredReferences.length,
+    journalEntries: filteredJournal.length,
+    aiConnections: serializedAiConnections.length,
+    syncQueue: filteredSyncQueue.length,
+  };
 
+  const countByCat: Record<ExportCategory, number> = {
+    canvas: filteredSpaces.length + filteredCanvas.length,
+    creative_canvas: filteredCreativeCanvases.length,
+    chat: filteredThreads.length,
+    archive: filteredArchive.length,
+    annotations: filteredAnnotations.length,
+    preview: filteredPreviews.length,
+    ai_summaries: filteredAiSummaries.length,
+    personal_templates: filteredPersonalTemplates.length,
+    versions: filteredVersions.length,
+    references: filteredReferences.length,
+    journal: filteredJournal.length,
+    settings:
+      includeSettings
+        ? serializedAiConnections.length +
+          (aiFeatureRouting?.length ? 1 : 0) +
+          (appearance ? 1 : 0) +
+          (appLanguage ? 1 : 0) +
+          (previewMediaMode ? 1 : 0) +
+          (versionHistoryConfig ? 1 : 0) +
+          (legalNoticeState ? 1 : 0) +
+          (syncSanitized.config ? 1 : 0) +
+          (syncConflicts?.length ?? 0)
+        : 0,
+    sync_queue: filteredSyncQueue.length,
+  };
+
+  const buildManifest = (blobCount: number): BackupManifest => {
+    const categorySummaries: BackupManifestCategorySummary[] = ALL_EXPORT_CATEGORIES.map(
+      (cat) => ({
+        category: cat,
+        recordCount: countByCat[cat],
+        blobCount: cat === 'canvas' || cat === 'creative_canvas' || cat === 'references' ? blobCount : undefined,
+        included: effectiveCategories.includes(cat),
+      })
+    );
+    return {
+      schemaId: BACKUP_SCHEMA_ID,
+      schemaVersion: CURRENT_BACKUP_SCHEMA_VERSION,
+      appName: BACKUP_APP_NAME,
+      appVersion: BACKUP_APP_VERSION,
+      createdAt: exportedAt,
+      sourceWorkspaceMode: storedWorkspaceMode ?? getRuntimeWorkspaceMode(),
+      scope: options.scope,
+      includedCategories: effectiveCategories,
+      excludedCategories,
+      counts: manifestCounts,
+      categorySummaries,
+      includesSecrets: includeSecrets,
+      redactedSecretsCount,
+      excludedRuntimeArtifacts: [
+        ...EXCLUDED_RUNTIME_ARTIFACTS,
+        ...(includeSecrets ? [] : ['api_keys_and_sync_tokens']),
+      ],
+    };
+  };
+
+  // TXT human-readable export
   if (options.format === 'txt') {
     const t = getTranslations(lang);
     const sections: string[] = [];
@@ -217,9 +516,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
 
     if (filteredSpaces.length > 0) {
       sections.push(`\n[${t.space.title}]`);
-      filteredSpaces.forEach((sp) => {
-        sections.push(`- ${sp.title} (${sp.id})`);
-      });
+      filteredSpaces.forEach((sp) => sections.push(`- ${sp.title} (${sp.id})`));
     }
 
     if (filteredCanvas.length > 0) {
@@ -245,8 +542,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
         );
         sections.push(`${'-'.repeat(48)}`);
         th.messages.forEach((m, idx) => {
-          const speaker =
-            m.role === 'user' ? t.chat.senderUser : t.chat.headerTitle;
+          const speaker = m.role === 'user' ? t.chat.senderUser : t.chat.headerTitle;
           const timeLabel = new Date(m.createdAt).toLocaleString(locale);
           const modelMeta = m.role === 'assistant' && m.modelLabel ? ` · ${m.modelLabel}` : '';
           sections.push(`\n### ${speaker} (#${idx + 1}) · ${timeLabel}${modelMeta}`);
@@ -296,15 +592,20 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       });
     }
 
+    if (filteredAnnotations.length > 0) {
+      sections.push(`\n\n[${t.settings.data.catAnnotations}]`);
+      filteredAnnotations.forEach((ann) => {
+        sections.push(`- [${ann.category} / ${ann.visibilityMode}] ${ann.content}`);
+      });
+    }
+
     if (filteredCreativeCanvases.length > 0) {
       sections.push(`\n\n[${t.creativeCanvas.title}]`);
       filteredCreativeCanvases.forEach((cc) => {
         sections.push(`\n## ${cc.title} (${cc.elements.length} items, ${cc.strokes.length} strokes)`);
         cc.elements.forEach((el) => {
           const textBody = el.text || el.title || el.fileName || '';
-          if (textBody) {
-            sections.push(`- (${el.kind}) ${textBody}`);
-          }
+          if (textBody) sections.push(`- (${el.kind}) ${textBody}`);
         });
       });
     }
@@ -317,9 +618,14 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
         if (pv.conceptSummary) {
           sections.push(`${t.preview.conceptSummaryAria}: ${pv.conceptSummary}`);
         }
-        pv.fragments.forEach((fr) => {
-          sections.push(`- ${fr.name}: ${fr.summary}`);
-        });
+        pv.fragments.forEach((fr) => sections.push(`- ${fr.name}: ${fr.summary}`));
+      });
+    }
+
+    if (filteredAiSummaries.length > 0) {
+      sections.push(`\n\n[${t.settings.data.catAiSummaries}]`);
+      filteredAiSummaries.forEach((sum) => {
+        sections.push(`- ${sum.title} (v${sum.versionNumber})`);
       });
     }
 
@@ -336,9 +642,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
         sections.push(
           `\n## ${v.title} (${v.snapshotType} · ${new Date(v.createdAt).toLocaleString(locale)})`
         );
-        if (v.changeDescription) {
-          sections.push(v.changeDescription);
-        }
+        if (v.changeDescription) sections.push(v.changeDescription);
         sections.push(v.plainTextSnapshot);
       });
     }
@@ -372,12 +676,15 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     return {
       blob: new Blob([sections.join('\n')], { type: 'text/plain;charset=utf-8' }),
       filename: `messy-inspiration-${dateStamp}.txt`,
+      manifest: buildManifest(0),
     };
   }
 
+  // ZIP Complete Backup
   if (options.format === 'zip') {
     const zip = new JSZip();
     const assetsFolder = zip.folder('assets');
+    let blobCount = 0;
 
     const serializedCanvas = filteredCanvas.map(({ blob, ...rest }) => {
       let blobAssetKey: string | undefined;
@@ -385,6 +692,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
         const safeName = (rest.fileName || `${rest.id}.bin`).replace(/[^\w.-]/g, '_');
         blobAssetKey = `assets/${rest.id}_${safeName}`;
         assetsFolder.file(`${rest.id}_${safeName}`, blob);
+        blobCount += 1;
       }
       return {
         ...rest,
@@ -403,6 +711,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
             const safeName = attRest.name.replace(/[^\w.-]/g, '_');
             blobAssetKey = `assets/${attRest.id}_${safeName}`;
             assetsFolder.file(`${attRest.id}_${safeName}`, blob);
+            blobCount += 1;
           }
           return {
             ...attRest,
@@ -425,6 +734,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
             );
             blobAssetKey = `assets/cc_${cc.id}_${elRest.id}_${safeName}`;
             assetsFolder.file(`cc_${cc.id}_${elRest.id}_${safeName}`, blob);
+            blobCount += 1;
           }
           return {
             ...elRest,
@@ -443,6 +753,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
         );
         blobAssetKey = `assets/ref_${rest.id}_${safeName}`;
         assetsFolder.file(`ref_${rest.id}_${safeName}`, imageBlob);
+        blobCount += 1;
       }
       return {
         ...rest,
@@ -451,41 +762,47 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       };
     });
 
+    const manifest = buildManifest(blobCount);
     const bundle: WorkspaceExportBundle = {
-      exportVersion: 5,
-      exportedAt: new Date().toISOString(),
-      appName: 'Messy Inspiration',
+      schemaId: BACKUP_SCHEMA_ID,
+      exportVersion: CURRENT_BACKUP_SCHEMA_VERSION,
+      exportedAt,
+      appName: BACKUP_APP_NAME,
+      appVersion: BACKUP_APP_VERSION,
+      manifest,
       scope: options.scope,
-      categories: options.categories,
+      categories: effectiveCategories,
       messySpaces: includeCanvas ? filteredSpaces : undefined,
       canvasItems: serializedCanvas,
-      creativeCanvases: serializedCreativeCanvases,
+      creativeCanvases: includeCreativeCanvas ? serializedCreativeCanvases : undefined,
       chatThreads: serializedThreads,
-      chatFolders: includeChat ? data.chatFolders : undefined,
-      chatTags: includeChat ? data.chatTags : undefined,
+      chatFolders: includeChat ? chatFolders : undefined,
+      chatTags: includeChat ? chatTags : undefined,
       archiveRecords: filteredArchive,
-      archiveProjects: includeArchive ? data.archiveProjects : undefined,
-      archiveFolders: includeArchive ? data.archiveFolders : undefined,
-      archiveTags: includeArchive ? data.archiveTags : undefined,
+      archiveProjects: includeArchive ? archiveProjects : undefined,
+      archiveFolders: includeArchive ? archiveFolders : undefined,
+      archiveTags: includeArchive ? archiveTags : undefined,
       creativePreviews: includePreview ? filteredPreviews : undefined,
       creativePreview: includePreview ? filteredPreviews[0] : undefined,
       personalTemplates: includePersonalTemplates ? filteredPersonalTemplates : undefined,
-      aiSummaries: includePreview && includeChat ? data.aiSummaries : undefined,
+      aiSummaries: includeAiSummaries ? filteredAiSummaries : undefined,
       creativeVersions: includeVersions ? filteredVersions : undefined,
       sourceReferences: includeReferences ? serializedReferences : undefined,
       journalEntries: includeJournal ? filteredJournal : undefined,
-      messageAnnotations:
-        includeChat || includeArchive ? filteredAnnotations : undefined,
-      aiConnections:
-        includeSettings && (includeChat || includeArchive)
-          ? data.aiConnections.map(({ apiKeySecret: _secret, ...safe }) => safe)
-          : undefined,
-      aiFeatureRouting:
-        includeSettings && (includeChat || includeArchive)
-          ? data.aiFeatureRouting
-          : undefined,
-      appearance: includeSettings ? data.appearance : undefined,
-      workspaceMode: includeSettings ? data.workspaceMode : undefined,
+      messageAnnotations: filteredAnnotations.length > 0 || includeAnnotations
+        ? filteredAnnotations
+        : undefined,
+      aiConnections: includeSettings ? serializedAiConnections : undefined,
+      aiFeatureRouting: includeSettings ? aiFeatureRouting : undefined,
+      appearance: includeSettings ? appearance : undefined,
+      appLanguage: includeSettings ? appLanguage : undefined,
+      previewMediaMode: includeSettings ? previewMediaMode : undefined,
+      versionHistoryConfig: includeSettings ? versionHistoryConfig : undefined,
+      legalNoticeState: includeSettings ? legalNoticeState : undefined,
+      syncServiceConfig: includeSettings ? syncSanitized.config : undefined,
+      syncConflicts: includeSettings ? syncConflicts : undefined,
+      syncQueue: includeSyncQueue ? filteredSyncQueue : undefined,
+      workspaceMode: includeSettings ? storedWorkspaceMode : undefined,
     };
 
     zip.file('backup.json', JSON.stringify(bundle, null, 2));
@@ -493,11 +810,13 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     return {
       blob: zipBlob,
       filename: `messy-inspiration-backup-${dateStamp}.zip`,
+      manifest,
     };
   }
 
-  // Default: JSON with embedded base64 blobs for complete single-file portability
+  // JSON Portable Backup (single-file with embedded base64 blobs)
   const blobsMap: Record<string, SerializedBlobPayload> = {};
+  let blobCount = 0;
 
   const serializedCanvas = await Promise.all(
     filteredCanvas.map(async ({ blob, ...rest }) => {
@@ -509,6 +828,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
           mimeType: blob.type || rest.mimeType || 'application/octet-stream',
           base64: await blobToBase64(blob),
         };
+        blobCount += 1;
       }
       return {
         ...rest,
@@ -536,6 +856,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
                         blob.type || attRest.mimeType || 'application/octet-stream',
                       base64: await blobToBase64(blob),
                     };
+                    blobCount += 1;
                   }
                   return {
                     ...attRest,
@@ -564,6 +885,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
                 mimeType: blob.type || elRest.mimeType || 'application/octet-stream',
                 base64: await blobToBase64(blob),
               };
+              blobCount += 1;
             }
             return {
               ...elRest,
@@ -585,6 +907,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
           mimeType: imageBlob.type || rest.imageMimeType || 'application/octet-stream',
           base64: await blobToBase64(imageBlob),
         };
+        blobCount += 1;
       }
       return {
         ...rest,
@@ -594,41 +917,47 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     })
   );
 
+  const manifest = buildManifest(blobCount);
   const bundle: WorkspaceExportBundle = {
-    exportVersion: 5,
-    exportedAt: new Date().toISOString(),
-    appName: 'Messy Inspiration',
+    schemaId: BACKUP_SCHEMA_ID,
+    exportVersion: CURRENT_BACKUP_SCHEMA_VERSION,
+    exportedAt,
+    appName: BACKUP_APP_NAME,
+    appVersion: BACKUP_APP_VERSION,
+    manifest,
     scope: options.scope,
-    categories: options.categories,
+    categories: effectiveCategories,
     messySpaces: includeCanvas ? filteredSpaces : undefined,
     canvasItems: serializedCanvas,
-    creativeCanvases: serializedCreativeCanvases,
+    creativeCanvases: includeCreativeCanvas ? serializedCreativeCanvases : undefined,
     chatThreads: serializedThreads,
-    chatFolders: includeChat ? data.chatFolders : undefined,
-    chatTags: includeChat ? data.chatTags : undefined,
+    chatFolders: includeChat ? chatFolders : undefined,
+    chatTags: includeChat ? chatTags : undefined,
     archiveRecords: filteredArchive,
-    archiveProjects: includeArchive ? data.archiveProjects : undefined,
-    archiveFolders: includeArchive ? data.archiveFolders : undefined,
-    archiveTags: includeArchive ? data.archiveTags : undefined,
+    archiveProjects: includeArchive ? archiveProjects : undefined,
+    archiveFolders: includeArchive ? archiveFolders : undefined,
+    archiveTags: includeArchive ? archiveTags : undefined,
     creativePreviews: includePreview ? filteredPreviews : undefined,
     creativePreview: includePreview ? filteredPreviews[0] : undefined,
     personalTemplates: includePersonalTemplates ? filteredPersonalTemplates : undefined,
-    aiSummaries: includePreview && includeChat ? data.aiSummaries : undefined,
+    aiSummaries: includeAiSummaries ? filteredAiSummaries : undefined,
     creativeVersions: includeVersions ? filteredVersions : undefined,
     sourceReferences: includeReferences ? serializedReferences : undefined,
     journalEntries: includeJournal ? filteredJournal : undefined,
-    messageAnnotations:
-      includeChat || includeArchive ? filteredAnnotations : undefined,
-    aiConnections:
-      includeSettings && (includeChat || includeArchive)
-        ? data.aiConnections.map(({ apiKeySecret: _secret, ...safe }) => safe)
-        : undefined,
-    aiFeatureRouting:
-      includeSettings && (includeChat || includeArchive)
-        ? data.aiFeatureRouting
-        : undefined,
-    appearance: includeSettings ? data.appearance : undefined,
-    workspaceMode: includeSettings ? data.workspaceMode : undefined,
+    messageAnnotations: filteredAnnotations.length > 0 || includeAnnotations
+      ? filteredAnnotations
+      : undefined,
+    aiConnections: includeSettings ? serializedAiConnections : undefined,
+    aiFeatureRouting: includeSettings ? aiFeatureRouting : undefined,
+    appearance: includeSettings ? appearance : undefined,
+    appLanguage: includeSettings ? appLanguage : undefined,
+    previewMediaMode: includeSettings ? previewMediaMode : undefined,
+    versionHistoryConfig: includeSettings ? versionHistoryConfig : undefined,
+    legalNoticeState: includeSettings ? legalNoticeState : undefined,
+    syncServiceConfig: includeSettings ? syncSanitized.config : undefined,
+    syncConflicts: includeSettings ? syncConflicts : undefined,
+    syncQueue: includeSyncQueue ? filteredSyncQueue : undefined,
+    workspaceMode: includeSettings ? storedWorkspaceMode : undefined,
     blobs: blobsMap,
   };
 
@@ -637,11 +966,24 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       type: 'application/json;charset=utf-8',
     }),
     filename: `messy-inspiration-${dateStamp}.json`,
+    manifest,
   };
 }
 
+// ---------------------------------------------------------------------------
+// Parsing, Validation & Manifest Normalization (v1..v6 Backward-Compatible)
+// ---------------------------------------------------------------------------
+
 export interface ParsedBackupPackage {
   format: 'json' | 'txt' | 'zip';
+  schemaVersion: number;
+  exportedAt?: string;
+  appVersion?: string;
+  sourceWorkspaceMode?: WorkspaceMode;
+  includesSecrets: boolean;
+  manifest?: BackupManifest;
+  unsupportedCategories: string[];
+  parseWarnings: string[];
   messySpaces?: MessySpaceDoc[];
   canvasItems: CanvasItem[];
   creativeCanvases?: CreativeCanvasDoc[];
@@ -663,7 +1005,219 @@ export interface ParsedBackupPackage {
   aiConnections?: AiConnectionProfile[];
   aiFeatureRouting?: AiFeatureRouting[];
   appearance?: AppearanceMode;
+  appLanguage?: AppLanguage;
+  previewMediaMode?: PreviewMediaDisplayMode;
+  versionHistoryConfig?: VersionHistoryConfig;
+  legalNoticeState?: LegalNoticeState;
+  syncServiceConfig?: SyncServiceConfig;
+  syncConflicts?: SyncConflictItem[];
+  syncQueue?: SyncQueueEntry[];
   workspaceMode?: WorkspaceMode;
+}
+
+function validateAndNormalizeBundleObject(
+  rawParsed: unknown,
+  language: AppLanguage
+): {
+  bundle: WorkspaceExportBundle;
+  schemaVersion: number;
+  unsupportedCategories: string[];
+} {
+  const svc = getTranslations(language).services;
+
+  if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+    throw new Error(svc.invalidBackupIdentifier);
+  }
+
+  const sanitized = sanitizeObject(rawParsed) as Record<string, unknown>;
+  if (sanitized.appName !== BACKUP_APP_NAME) {
+    throw new Error(svc.invalidBackupIdentifier);
+  }
+
+  const rawVersion = sanitized.exportVersion;
+  const schemaVersion =
+    rawVersion === undefined || rawVersion === null
+      ? 1
+      : typeof rawVersion === 'number' && Number.isFinite(rawVersion)
+        ? Math.floor(rawVersion)
+        : NaN;
+
+  if (
+    Number.isNaN(schemaVersion) ||
+    schemaVersion < MIN_SUPPORTED_BACKUP_VERSION ||
+    schemaVersion > CURRENT_BACKUP_SCHEMA_VERSION
+  ) {
+    throw new Error(svc.unsupportedBackupVersion(String(rawVersion)));
+  }
+
+  const arrayFields = [
+    'messySpaces',
+    'canvasItems',
+    'creativeCanvases',
+    'chatThreads',
+    'chatFolders',
+    'chatTags',
+    'archiveRecords',
+    'archiveProjects',
+    'archiveFolders',
+    'archiveTags',
+    'creativePreviews',
+    'personalTemplates',
+    'aiSummaries',
+    'creativeVersions',
+    'sourceReferences',
+    'journalEntries',
+    'messageAnnotations',
+    'aiConnections',
+    'aiFeatureRouting',
+    'syncConflicts',
+    'syncQueue',
+  ];
+  for (const field of arrayFields) {
+    if (sanitized[field] !== undefined && !Array.isArray(sanitized[field])) {
+      throw new Error(svc.invalidBackupIdentifier);
+    }
+  }
+
+  const unsupportedCategories: string[] = [];
+  for (const key of Object.keys(sanitized)) {
+    if (!KNOWN_BUNDLE_KEYS.has(key)) {
+      unsupportedCategories.push(key);
+    }
+  }
+  if (Array.isArray(sanitized.categories)) {
+    for (const c of sanitized.categories) {
+      if (
+        typeof c === 'string' &&
+        !(ALL_EXPORT_CATEGORIES as readonly string[]).includes(c)
+      ) {
+        if (!unsupportedCategories.includes(c)) unsupportedCategories.push(c);
+      }
+    }
+  }
+
+  return {
+    bundle: sanitized as unknown as WorkspaceExportBundle,
+    schemaVersion,
+    unsupportedCategories,
+  };
+}
+
+function synthesizeManifestIfMissing(
+  pkg: Omit<ParsedBackupPackage, 'manifest'>,
+  embedded?: BackupManifest
+): BackupManifest {
+  if (embedded && typeof embedded === 'object' && embedded.schemaId === BACKUP_SCHEMA_ID) {
+    return embedded;
+  }
+  const counts: Record<string, number> = {
+    messySpaces: pkg.messySpaces?.length ?? 0,
+    canvasItems: pkg.canvasItems.length,
+    creativeCanvases: pkg.creativeCanvases?.length ?? 0,
+    chatThreads: pkg.chatThreads.length,
+    chatFolders: pkg.chatFolders?.length ?? 0,
+    chatTags: pkg.chatTags?.length ?? 0,
+    archiveRecords: pkg.archiveRecords.length,
+    archiveProjects: pkg.archiveProjects?.length ?? 0,
+    archiveFolders: pkg.archiveFolders?.length ?? 0,
+    archiveTags: pkg.archiveTags?.length ?? 0,
+    messageAnnotations: pkg.messageAnnotations?.length ?? 0,
+    creativePreviews:
+      pkg.creativePreviews?.length ?? (pkg.creativePreview ? 1 : 0),
+    aiSummaries: pkg.aiSummaries?.length ?? 0,
+    personalTemplates: pkg.personalTemplates?.length ?? 0,
+    creativeVersions: pkg.creativeVersions?.length ?? 0,
+    sourceReferences: pkg.sourceReferences?.length ?? 0,
+    journalEntries: pkg.journalEntries?.length ?? 0,
+    aiConnections: pkg.aiConnections?.length ?? 0,
+    syncQueue: pkg.syncQueue?.length ?? 0,
+  };
+
+  const hasCatData: Record<ExportCategory, boolean> = {
+    canvas: counts.messySpaces > 0 || counts.canvasItems > 0,
+    creative_canvas: counts.creativeCanvases > 0,
+    chat: counts.chatThreads > 0 || counts.chatFolders > 0 || counts.chatTags > 0,
+    archive:
+      counts.archiveRecords > 0 ||
+      counts.archiveProjects > 0 ||
+      counts.archiveFolders > 0 ||
+      counts.archiveTags > 0,
+    annotations: counts.messageAnnotations > 0,
+    preview: counts.creativePreviews > 0,
+    ai_summaries: counts.aiSummaries > 0,
+    personal_templates: counts.personalTemplates > 0,
+    versions: counts.creativeVersions > 0,
+    references: counts.sourceReferences > 0,
+    journal: counts.journalEntries > 0,
+    settings: Boolean(
+      counts.aiConnections > 0 ||
+        pkg.aiFeatureRouting?.length ||
+        pkg.appearance ||
+        pkg.appLanguage ||
+        pkg.previewMediaMode ||
+        pkg.versionHistoryConfig ||
+        pkg.legalNoticeState ||
+        pkg.syncServiceConfig ||
+        pkg.syncConflicts?.length
+    ),
+    sync_queue: counts.syncQueue > 0,
+  };
+
+  const includedCategories = ALL_EXPORT_CATEGORIES.filter((c) => hasCatData[c]);
+  const excludedCategories = ALL_EXPORT_CATEGORIES.filter((c) => !hasCatData[c]);
+
+  return {
+    schemaId: BACKUP_SCHEMA_ID,
+    schemaVersion: pkg.schemaVersion,
+    appName: BACKUP_APP_NAME,
+    appVersion: pkg.appVersion ?? 'legacy',
+    createdAt: pkg.exportedAt ?? '',
+    sourceWorkspaceMode: pkg.sourceWorkspaceMode,
+    scope: 'full',
+    includedCategories,
+    excludedCategories,
+    counts,
+    categorySummaries: ALL_EXPORT_CATEGORIES.map((cat) => ({
+      category: cat,
+      recordCount:
+        cat === 'canvas'
+          ? counts.messySpaces + counts.canvasItems
+          : cat === 'creative_canvas'
+            ? counts.creativeCanvases
+            : cat === 'chat'
+              ? counts.chatThreads
+              : cat === 'archive'
+                ? counts.archiveRecords
+                : cat === 'annotations'
+                  ? counts.messageAnnotations
+                  : cat === 'preview'
+                    ? counts.creativePreviews
+                    : cat === 'ai_summaries'
+                      ? counts.aiSummaries
+                      : cat === 'personal_templates'
+                        ? counts.personalTemplates
+                        : cat === 'versions'
+                          ? counts.creativeVersions
+                          : cat === 'references'
+                            ? counts.sourceReferences
+                            : cat === 'journal'
+                              ? counts.journalEntries
+                              : cat === 'sync_queue'
+                                ? counts.syncQueue
+                                : counts.aiConnections,
+      included: hasCatData[cat],
+    })),
+    includesSecrets: pkg.includesSecrets,
+    redactedSecretsCount: 0,
+    excludedRuntimeArtifacts: [...EXCLUDED_RUNTIME_ARTIFACTS],
+  };
+}
+
+function detectIncludesSecrets(bundle: WorkspaceExportBundle): boolean {
+  if (bundle.manifest?.includesSecrets) return true;
+  if (bundle.aiConnections?.some((c) => Boolean(c.apiKeySecret?.trim()))) return true;
+  if (bundle.syncServiceConfig?.authTokenSecret?.trim()) return true;
+  return false;
 }
 
 export async function parseBackupImportFile(
@@ -671,23 +1225,31 @@ export async function parseBackupImportFile(
   language: AppLanguage = 'zh-TW'
 ): Promise<ParsedBackupPackage> {
   const lower = file.name.toLowerCase();
-
   const svc = getTranslations(language).services;
+  const parseWarnings: string[] = [];
 
   if (lower.endsWith('.zip')) {
-    const zip = await JSZip.loadAsync(file);
+    let zip: JSZip;
+    try {
+      zip = await JSZip.loadAsync(file);
+    } catch {
+      throw new Error(svc.invalidJsonFile);
+    }
     const jsonFile = zip.file('backup.json');
     if (!jsonFile) {
       throw new Error(svc.zipMissingBackupJson);
     }
-    const rawJson = await jsonFile.async('string');
-    const parsed = JSON.parse(rawJson) as WorkspaceExportBundle;
-    if (parsed.appName !== 'Messy Inspiration') {
-      throw new Error(svc.invalidBackupIdentifier);
+    let rawObj: unknown;
+    try {
+      rawObj = JSON.parse(await jsonFile.async('string'));
+    } catch {
+      throw new Error(svc.invalidJsonFile);
     }
+    const { bundle, schemaVersion, unsupportedCategories } =
+      validateAndNormalizeBundleObject(rawObj, language);
 
     const canvasItems: CanvasItem[] = await Promise.all(
-      (parsed.canvasItems ?? []).map(async (item) => {
+      (bundle.canvasItems ?? []).map(async (item) => {
         let blob: Blob | undefined;
         if (item.blobAssetKey) {
           const entry = zip.file(item.blobAssetKey);
@@ -696,6 +1258,8 @@ export async function parseBackupImportFile(
             blob = new Blob([ab], {
               type: item.mimeType || 'application/octet-stream',
             });
+          } else {
+            parseWarnings.push(`Missing ZIP asset: ${item.blobAssetKey}`);
           }
         }
         const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = item;
@@ -704,10 +1268,10 @@ export async function parseBackupImportFile(
     );
 
     const chatThreads: ChatThread[] = await Promise.all(
-      (parsed.chatThreads ?? []).map(async (thread) => ({
+      (bundle.chatThreads ?? []).map(async (thread) => ({
         ...thread,
         messages: await Promise.all(
-          thread.messages.map(async (msg) => ({
+          (thread.messages ?? []).map(async (msg) => ({
             ...msg,
             attachments: msg.attachments
               ? await Promise.all(
@@ -720,6 +1284,8 @@ export async function parseBackupImportFile(
                         blob = new Blob([ab], {
                           type: att.mimeType || 'application/octet-stream',
                         });
+                      } else {
+                        parseWarnings.push(`Missing ZIP asset: ${att.blobAssetKey}`);
                       }
                     }
                     const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = att;
@@ -733,10 +1299,10 @@ export async function parseBackupImportFile(
     );
 
     const creativeCanvases: CreativeCanvasDoc[] = await Promise.all(
-      (parsed.creativeCanvases ?? []).map(async (cc) => ({
+      (bundle.creativeCanvases ?? []).map(async (cc) => ({
         ...cc,
         elements: await Promise.all(
-          cc.elements.map(async (el) => {
+          (cc.elements ?? []).map(async (el) => {
             let blob: Blob | undefined;
             if (el.blobAssetKey) {
               const entry = zip.file(el.blobAssetKey);
@@ -745,6 +1311,8 @@ export async function parseBackupImportFile(
                 blob = new Blob([ab], {
                   type: el.mimeType || 'application/octet-stream',
                 });
+              } else {
+                parseWarnings.push(`Missing ZIP asset: ${el.blobAssetKey}`);
               }
             }
             const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = el;
@@ -755,7 +1323,7 @@ export async function parseBackupImportFile(
     );
 
     const sourceReferences: SourceReferenceRecord[] = await Promise.all(
-      (parsed.sourceReferences ?? []).map(async (ref) => {
+      (bundle.sourceReferences ?? []).map(async (ref) => {
         let imageBlob: Blob | undefined;
         if (ref.blobAssetKey) {
           const entry = zip.file(ref.blobAssetKey);
@@ -764,6 +1332,8 @@ export async function parseBackupImportFile(
             imageBlob = new Blob([ab], {
               type: ref.imageMimeType || 'application/octet-stream',
             });
+          } else {
+            parseWarnings.push(`Missing ZIP asset: ${ref.blobAssetKey}`);
           }
         }
         const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = ref;
@@ -772,36 +1342,55 @@ export async function parseBackupImportFile(
     );
 
     const creativePreviews: CreativePreviewData[] | undefined =
-      Array.isArray(parsed.creativePreviews) && parsed.creativePreviews.length > 0
-        ? parsed.creativePreviews
-        : parsed.creativePreview
-          ? [parsed.creativePreview]
+      Array.isArray(bundle.creativePreviews) && bundle.creativePreviews.length > 0
+        ? bundle.creativePreviews
+        : bundle.creativePreview
+          ? [bundle.creativePreview]
           : undefined;
 
-    return {
+    const basePkg: Omit<ParsedBackupPackage, 'manifest'> = {
       format: 'zip',
-      messySpaces: parsed.messySpaces,
+      schemaVersion,
+      exportedAt: bundle.exportedAt,
+      appVersion: bundle.appVersion,
+      sourceWorkspaceMode: bundle.manifest?.sourceWorkspaceMode ?? bundle.workspaceMode,
+      includesSecrets: detectIncludesSecrets(bundle),
+      unsupportedCategories,
+      parseWarnings,
+      messySpaces: bundle.messySpaces,
       canvasItems,
       creativeCanvases,
       chatThreads,
-      chatFolders: parsed.chatFolders,
-      chatTags: parsed.chatTags,
-      archiveRecords: parsed.archiveRecords ?? [],
-      archiveProjects: parsed.archiveProjects,
-      archiveFolders: parsed.archiveFolders,
-      archiveTags: parsed.archiveTags,
+      chatFolders: bundle.chatFolders,
+      chatTags: bundle.chatTags,
+      archiveRecords: bundle.archiveRecords ?? [],
+      archiveProjects: bundle.archiveProjects,
+      archiveFolders: bundle.archiveFolders,
+      archiveTags: bundle.archiveTags,
       creativePreviews,
-      creativePreview: parsed.creativePreview ?? creativePreviews?.[0],
-      personalTemplates: parsed.personalTemplates,
-      aiSummaries: parsed.aiSummaries,
-      creativeVersions: parsed.creativeVersions,
+      creativePreview: bundle.creativePreview ?? creativePreviews?.[0],
+      personalTemplates: bundle.personalTemplates,
+      aiSummaries: bundle.aiSummaries,
+      creativeVersions: bundle.creativeVersions,
       sourceReferences,
-      journalEntries: parsed.journalEntries,
-      messageAnnotations: parsed.messageAnnotations,
-      aiConnections: parsed.aiConnections as AiConnectionProfile[] | undefined,
-      aiFeatureRouting: parsed.aiFeatureRouting,
-      appearance: parsed.appearance,
-      workspaceMode: parsed.workspaceMode,
+      journalEntries: bundle.journalEntries,
+      messageAnnotations: bundle.messageAnnotations,
+      aiConnections: bundle.aiConnections as AiConnectionProfile[] | undefined,
+      aiFeatureRouting: bundle.aiFeatureRouting,
+      appearance: bundle.appearance,
+      appLanguage: bundle.appLanguage,
+      previewMediaMode: bundle.previewMediaMode,
+      versionHistoryConfig: bundle.versionHistoryConfig,
+      legalNoticeState: bundle.legalNoticeState,
+      syncServiceConfig: bundle.syncServiceConfig as SyncServiceConfig | undefined,
+      syncConflicts: bundle.syncConflicts,
+      syncQueue: bundle.syncQueue,
+      workspaceMode: bundle.workspaceMode,
+    };
+
+    return {
+      ...basePkg,
+      manifest: synthesizeManifestIfMissing(basePkg, bundle.manifest),
     };
   }
 
@@ -825,49 +1414,62 @@ export async function parseBackupImportFile(
       createdAt: now,
       updatedAt: now,
     };
-    return {
+    const basePkg: Omit<ParsedBackupPackage, 'manifest'> = {
       format: 'txt',
+      schemaVersion: 1,
+      includesSecrets: false,
+      unsupportedCategories: [],
+      parseWarnings: [],
       canvasItems: [note],
       chatThreads: [],
       archiveRecords: [],
+    };
+    return {
+      ...basePkg,
+      manifest: synthesizeManifestIfMissing(basePkg),
     };
   }
 
   // JSON format
   const raw = await file.text();
-  let parsed: WorkspaceExportBundle;
+  let rawObj: unknown;
   try {
-    parsed = JSON.parse(raw) as WorkspaceExportBundle;
+    rawObj = JSON.parse(raw);
   } catch {
     throw new Error(svc.invalidJsonFile);
   }
 
-  if (!parsed || parsed.appName !== 'Messy Inspiration') {
-    throw new Error(svc.invalidBackupIdentifier);
-  }
+  const { bundle, schemaVersion, unsupportedCategories } =
+    validateAndNormalizeBundleObject(rawObj, language);
 
-  const blobsMap = parsed.blobs ?? {};
-
-  const canvasItems: CanvasItem[] = (parsed.canvasItems ?? []).map((item) => {
-    let blob: Blob | undefined;
-    if (item.blobAssetKey && blobsMap[item.blobAssetKey]) {
-      const payload = blobsMap[item.blobAssetKey];
-      blob = base64ToBlob(payload.base64, payload.mimeType);
+  const blobsMap = bundle.blobs ?? {};
+  const decodeBlobSafely = (key: string | undefined): Blob | undefined => {
+    if (!key) return undefined;
+    const payload = blobsMap[key];
+    if (!payload || typeof payload.base64 !== 'string') {
+      parseWarnings.push(`Missing JSON blob: ${key}`);
+      return undefined;
     }
+    try {
+      return base64ToBlob(payload.base64, payload.mimeType);
+    } catch {
+      parseWarnings.push(`Corrupted base64 blob skipped: ${key}`);
+      return undefined;
+    }
+  };
+
+  const canvasItems: CanvasItem[] = (bundle.canvasItems ?? []).map((item) => {
+    const blob = decodeBlobSafely(item.blobAssetKey);
     const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = item;
     return { ...rest, blob };
   });
 
-  const chatThreads: ChatThread[] = (parsed.chatThreads ?? []).map((thread) => ({
+  const chatThreads: ChatThread[] = (bundle.chatThreads ?? []).map((thread) => ({
     ...thread,
-    messages: thread.messages.map((msg) => ({
+    messages: (thread.messages ?? []).map((msg) => ({
       ...msg,
       attachments: msg.attachments?.map((att) => {
-        let blob: Blob | undefined;
-        if (att.blobAssetKey && blobsMap[att.blobAssetKey]) {
-          const payload = blobsMap[att.blobAssetKey];
-          blob = base64ToBlob(payload.base64, payload.mimeType);
-        }
+        const blob = decodeBlobSafely(att.blobAssetKey);
         const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = att;
         return { ...rest, blob };
       }),
@@ -875,69 +1477,183 @@ export async function parseBackupImportFile(
   }));
 
   const creativeCanvases: CreativeCanvasDoc[] = (
-    parsed.creativeCanvases ?? []
+    bundle.creativeCanvases ?? []
   ).map((cc) => ({
     ...cc,
-    elements: cc.elements.map((el) => {
-      let blob: Blob | undefined;
-      if (el.blobAssetKey && blobsMap[el.blobAssetKey]) {
-        const payload = blobsMap[el.blobAssetKey];
-        blob = base64ToBlob(payload.base64, payload.mimeType);
-      }
+    elements: (cc.elements ?? []).map((el) => {
+      const blob = decodeBlobSafely(el.blobAssetKey);
       const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = el;
       return { ...rest, blob };
     }),
   }));
 
   const sourceReferences: SourceReferenceRecord[] = (
-    parsed.sourceReferences ?? []
+    bundle.sourceReferences ?? []
   ).map((ref) => {
-    let imageBlob: Blob | undefined;
-    if (ref.blobAssetKey && blobsMap[ref.blobAssetKey]) {
-      const payload = blobsMap[ref.blobAssetKey];
-      imageBlob = base64ToBlob(payload.base64, payload.mimeType);
-    }
+    const imageBlob = decodeBlobSafely(ref.blobAssetKey);
     const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = ref;
     return { ...rest, imageBlob };
   });
 
   const creativePreviews: CreativePreviewData[] | undefined =
-    Array.isArray(parsed.creativePreviews) && parsed.creativePreviews.length > 0
-      ? parsed.creativePreviews
-      : parsed.creativePreview
-        ? [parsed.creativePreview]
+    Array.isArray(bundle.creativePreviews) && bundle.creativePreviews.length > 0
+      ? bundle.creativePreviews
+      : bundle.creativePreview
+        ? [bundle.creativePreview]
         : undefined;
 
-  return {
+  const basePkg: Omit<ParsedBackupPackage, 'manifest'> = {
     format: 'json',
-    messySpaces: parsed.messySpaces,
+    schemaVersion,
+    exportedAt: bundle.exportedAt,
+    appVersion: bundle.appVersion,
+    sourceWorkspaceMode: bundle.manifest?.sourceWorkspaceMode ?? bundle.workspaceMode,
+    includesSecrets: detectIncludesSecrets(bundle),
+    unsupportedCategories,
+    parseWarnings,
+    messySpaces: bundle.messySpaces,
     canvasItems,
     creativeCanvases,
     chatThreads,
-    chatFolders: parsed.chatFolders,
-    chatTags: parsed.chatTags,
-    archiveRecords: parsed.archiveRecords ?? [],
-    archiveProjects: parsed.archiveProjects,
-    archiveFolders: parsed.archiveFolders,
-    archiveTags: parsed.archiveTags,
+    chatFolders: bundle.chatFolders,
+    chatTags: bundle.chatTags,
+    archiveRecords: bundle.archiveRecords ?? [],
+    archiveProjects: bundle.archiveProjects,
+    archiveFolders: bundle.archiveFolders,
+    archiveTags: bundle.archiveTags,
     creativePreviews,
-    creativePreview: parsed.creativePreview ?? creativePreviews?.[0],
-    personalTemplates: parsed.personalTemplates,
-    aiSummaries: parsed.aiSummaries,
-    creativeVersions: parsed.creativeVersions,
+    creativePreview: bundle.creativePreview ?? creativePreviews?.[0],
+    personalTemplates: bundle.personalTemplates,
+    aiSummaries: bundle.aiSummaries,
+    creativeVersions: bundle.creativeVersions,
     sourceReferences,
-    journalEntries: parsed.journalEntries,
-    messageAnnotations: parsed.messageAnnotations,
-    aiConnections: parsed.aiConnections as AiConnectionProfile[] | undefined,
-    aiFeatureRouting: parsed.aiFeatureRouting,
-    appearance: parsed.appearance,
-    workspaceMode: parsed.workspaceMode,
+    journalEntries: bundle.journalEntries,
+    messageAnnotations: bundle.messageAnnotations,
+    aiConnections: bundle.aiConnections as AiConnectionProfile[] | undefined,
+    aiFeatureRouting: bundle.aiFeatureRouting,
+    appearance: bundle.appearance,
+    appLanguage: bundle.appLanguage,
+    previewMediaMode: bundle.previewMediaMode,
+    versionHistoryConfig: bundle.versionHistoryConfig,
+    legalNoticeState: bundle.legalNoticeState,
+    syncServiceConfig: bundle.syncServiceConfig as SyncServiceConfig | undefined,
+    syncConflicts: bundle.syncConflicts,
+    syncQueue: bundle.syncQueue,
+    workspaceMode: bundle.workspaceMode,
+  };
+
+  return {
+    ...basePkg,
+    manifest: synthesizeManifestIfMissing(basePkg, bundle.manifest),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Pre-Restore Conflict & Reference Inspection
+// ---------------------------------------------------------------------------
+
+export interface BackupConflictReport {
+  totalIncoming: number;
+  totalNew: number;
+  totalConflicts: number;
+  byCategory: Record<string, { incoming: number; conflicts: number }>;
+  referenceWarnings: string[];
+}
+
+export async function inspectBackupConflicts(
+  pkg: ParsedBackupPackage,
+  adapter: BackupStorageAdapter = defaultStorageAdapter
+): Promise<BackupConflictReport> {
+  const existing = await adapter.readAll();
+  const byCategory: Record<string, { incoming: number; conflicts: number }> = {};
+  const referenceWarnings: string[] = [];
+
+  const tally = (
+    name: string,
+    incoming: Array<{ id?: string }> | undefined,
+    existingList: Array<{ id: string }>
+  ) => {
+    const arr = incoming ?? [];
+    if (arr.length === 0) return;
+    const idSet = new Set(existingList.map((e) => e.id));
+    let conflicts = 0;
+    for (const item of arr) {
+      if (item?.id && idSet.has(item.id)) conflicts += 1;
+    }
+    byCategory[name] = { incoming: arr.length, conflicts };
+  };
+
+  tally('messySpaces', pkg.messySpaces, existing.messySpaces);
+  tally('canvasItems', pkg.canvasItems, existing.canvasItems);
+  tally('creativeCanvases', pkg.creativeCanvases, existing.creativeCanvases);
+  tally('chatThreads', pkg.chatThreads, existing.chatThreads);
+  tally('archiveRecords', pkg.archiveRecords, existing.archiveRecords);
+  tally(
+    'creativePreviews',
+    pkg.creativePreviews ?? (pkg.creativePreview ? [pkg.creativePreview] : []),
+    existing.creativePreviews
+  );
+  tally('aiSummaries', pkg.aiSummaries, existing.aiSummaries);
+  tally('personalTemplates', pkg.personalTemplates, existing.personalTemplates);
+  tally('creativeVersions', pkg.creativeVersions, existing.creativeVersions);
+  tally('sourceReferences', pkg.sourceReferences, existing.sourceReferences);
+  tally('journalEntries', pkg.journalEntries, existing.journalEntries);
+  tally('messageAnnotations', pkg.messageAnnotations, existing.messageAnnotations);
+  tally('aiConnections', pkg.aiConnections, existing.aiConnections);
+  tally('syncQueue', pkg.syncQueue, existing.syncQueue);
+
+  // Check dangling references (informational warnings — never auto-deletes)
+  const knownSpaceIds = new Set([
+    ...existing.messySpaces.map((s) => s.id),
+    ...(pkg.messySpaces ?? []).map((s) => s.id),
+  ]);
+  for (const item of pkg.canvasItems) {
+    if (item.spaceId && !knownSpaceIds.has(item.spaceId)) {
+      referenceWarnings.push(`Canvas item "${item.title || item.id}" references missing space "${item.spaceId}".`);
+    }
+  }
+
+  const knownThreadIds = new Set([
+    ...existing.chatThreads.map((t) => t.id),
+    ...pkg.chatThreads.map((t) => t.id),
+  ]);
+  const knownArchiveIds = new Set([
+    ...existing.archiveRecords.map((a) => a.id),
+    ...pkg.archiveRecords.map((a) => a.id),
+  ]);
+  for (const ann of pkg.messageAnnotations ?? []) {
+    if (ann.targetKind === 'chat_message' && !knownThreadIds.has(ann.containerId)) {
+      referenceWarnings.push(`Annotation "${ann.id}" references missing chat thread "${ann.containerId}".`);
+    }
+    if (ann.targetKind === 'archive_message' && !knownArchiveIds.has(ann.containerId)) {
+      referenceWarnings.push(`Annotation "${ann.id}" references missing archive record "${ann.containerId}".`);
+    }
+  }
+
+  let totalIncoming = 0;
+  let totalConflicts = 0;
+  for (const entry of Object.values(byCategory)) {
+    totalIncoming += entry.incoming;
+    totalConflicts += entry.conflicts;
+  }
+
+  return {
+    totalIncoming,
+    totalNew: Math.max(0, totalIncoming - totalConflicts),
+    totalConflicts,
+    byCategory,
+    referenceWarnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Mode-Independent, Atomic Backup Restore
+// ---------------------------------------------------------------------------
 
 export interface ApplyImportSelection {
   selectedSpaceIds?: string[];
   selectedCanvasIds: string[];
+  selectedCreativeCanvasIds?: string[];
   selectedThreadIds: string[];
   selectedArchiveIds: string[];
   selectedPreviewIds?: string[];
@@ -946,6 +1662,9 @@ export interface ApplyImportSelection {
   selectedReferenceIds?: string[];
   selectedJournalIds?: string[];
   includePreview: boolean;
+  includeAiSummaries?: boolean;
+  includeAnnotations?: boolean;
+  includeSyncQueue?: boolean;
   includeSettings: boolean;
   conflictStrategy: ImportConflictStrategy;
 }
@@ -954,17 +1673,57 @@ export interface ImportSummaryReport {
   added: number;
   updated: number;
   skipped: number;
+  secretsPreservedLocalCount: number;
+  workspaceModeUnchanged: true;
+  warnings: string[];
 }
 
+function hasValidId(record: unknown): record is { id: string } {
+  return Boolean(
+    record &&
+      typeof record === 'object' &&
+      typeof (record as { id?: unknown }).id === 'string' &&
+      (record as { id: string }).id.trim().length > 0
+  );
+}
+
+/**
+ * Restores a validated backup package into IndexedDB inside a single atomic
+ * multi-store transaction.
+ * - Completely independent of active workspace mode.
+ * - Never changes the user's active workspace mode.
+ * - Never grants or widens Buddy Read Permissions.
+ * - Never triggers AI requests.
+ * - Never overwrites existing records unless explicitly chosen by conflictStrategy.
+ */
 export async function applyBackupImportPackage(
   pkg: ParsedBackupPackage,
-  selection: ApplyImportSelection
+  selection: ApplyImportSelection,
+  adapter: BackupStorageAdapter = defaultStorageAdapter
 ): Promise<ImportSummaryReport> {
-  const existing = await initializeWorkspaceStorage();
-  const report: ImportSummaryReport = { added: 0, updated: 0, skipped: 0 };
+  const existing = await adapter.readAll();
+  const meta = existing.appMetaEntries ?? [];
+  const existingChatFolders = getMetaValue<ChatFolder[]>(meta, 'chat_folders') ?? [];
+  const existingChatTags = getMetaValue<ChatTag[]>(meta, 'chat_tags') ?? [];
+  const existingArchiveProjects = getMetaValue<ArchiveProject[]>(meta, 'archive_projects') ?? [];
+  const existingArchiveFolders = getMetaValue<ArchiveFolder[]>(meta, 'archive_folders') ?? [];
+  const existingArchiveTags = getMetaValue<ArchiveTag[]>(meta, 'archive_tags') ?? [];
+  const existingLanguage = getMetaValue<AppLanguage>(meta, 'app_language') ?? 'zh-TW';
+  const existingSyncConfig = getMetaValue<SyncServiceConfig>(meta, 'sync_service_config');
+
+  const writes: RawStoreWrite[] = [];
+  const report: ImportSummaryReport = {
+    added: 0,
+    updated: 0,
+    skipped: 0,
+    secretsPreservedLocalCount: 0,
+    workspaceModeUnchanged: true,
+    warnings: [...(pkg.parseWarnings ?? [])],
+  };
 
   const existingSpaceMap = new Map(existing.messySpaces.map((s) => [s.id, s]));
   const existingCanvasMap = new Map(existing.canvasItems.map((i) => [i.id, i]));
+  const existingCreativeMap = new Map(existing.creativeCanvases.map((cc) => [cc.id, cc]));
   const existingThreadMap = new Map(existing.chatThreads.map((t) => [t.id, t]));
   const existingArchiveMap = new Map(existing.archiveRecords.map((a) => [a.id, a]));
 
@@ -974,18 +1733,22 @@ export async function applyBackupImportPackage(
       ? new Set(selection.selectedSpaceIds)
       : null;
     for (const sp of pkg.messySpaces) {
+      if (!hasValidId(sp)) {
+        report.warnings.push('Skipped invalid MessySpace record missing id.');
+        continue;
+      }
       if (allowedSpaceIds && !allowedSpaceIds.has(sp.id)) continue;
       const prev = existingSpaceMap.get(sp.id);
       if (!prev) {
-        await saveMessySpace(sp);
+        writes.push({ storeName: STORES.SPACES, record: sp });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace') {
-        await saveMessySpace(sp);
+        writes.push({ storeName: STORES.SPACES, record: sp });
         report.updated++;
-      } else if (sp.updatedAt > prev.updatedAt) {
-        await saveMessySpace({ ...prev, ...sp });
+      } else if ((sp.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        writes.push({ storeName: STORES.SPACES, record: { ...prev, ...sp } });
         report.updated++;
       } else {
         report.skipped++;
@@ -993,54 +1756,74 @@ export async function applyBackupImportPackage(
     }
   }
 
-  // 1. Canvas Items
+  // 1. Canvas Items (preserves prev.buddyAccess on merge — never widens permissions!)
+  const allowedCanvasIds = new Set(selection.selectedCanvasIds);
   for (const item of pkg.canvasItems) {
-    if (!selection.selectedCanvasIds.includes(item.id)) continue;
+    if (!hasValidId(item)) {
+      report.warnings.push('Skipped invalid CanvasItem record missing id.');
+      continue;
+    }
+    if (!allowedCanvasIds.has(item.id)) continue;
     const prev = existingCanvasMap.get(item.id);
     if (!prev) {
-      await saveCanvasItem(item);
+      writes.push({ storeName: STORES.CANVAS, record: item });
       report.added++;
     } else if (selection.conflictStrategy === 'skip') {
       report.skipped++;
     } else if (selection.conflictStrategy === 'replace') {
-      await saveCanvasItem(item);
+      writes.push({ storeName: STORES.CANVAS, record: item });
       report.updated++;
-    } else {
-      await saveCanvasItem({
-        ...prev,
-        ...item,
-        blob: item.blob ?? prev.blob,
-        updatedAt: Math.max(prev.updatedAt, item.updatedAt),
+    } else if ((item.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+      writes.push({
+        storeName: STORES.CANVAS,
+        record: {
+          ...prev,
+          ...item,
+          blob: item.blob ?? prev.blob,
+          buddyAccess: prev.buddyAccess ?? item.buddyAccess,
+          updatedAt: Math.max(prev.updatedAt, item.updatedAt),
+        },
       });
       report.updated++;
+    } else {
+      report.skipped++;
     }
   }
 
-  // 1b. Creative Canvases
+  // 1b. Creative Canvases (respects selectedCreativeCanvasIds when provided)
   if (pkg.creativeCanvases?.length) {
-    const existingCreativeMap = new Map(
-      existing.creativeCanvases.map((cc) => [cc.id, cc])
-    );
+    const allowedCcIds = selection.selectedCreativeCanvasIds
+      ? new Set(selection.selectedCreativeCanvasIds)
+      : null;
     for (const cc of pkg.creativeCanvases) {
+      if (!hasValidId(cc)) {
+        report.warnings.push('Skipped invalid CreativeCanvas record missing id.');
+        continue;
+      }
+      if (allowedCcIds && !allowedCcIds.has(cc.id)) continue;
       const prev = existingCreativeMap.get(cc.id);
       if (!prev) {
-        await saveCreativeCanvas(cc);
+        writes.push({ storeName: STORES.CREATIVE_CANVASES, record: cc });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace') {
-        await saveCreativeCanvas(cc);
+        writes.push({ storeName: STORES.CREATIVE_CANVASES, record: cc });
         report.updated++;
-      } else if (cc.updatedAt > prev.updatedAt) {
+      } else if ((cc.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
         const prevBlobs = new Map(
           prev.elements.filter((el) => el.blob).map((el) => [el.id, el.blob])
         );
-        await saveCreativeCanvas({
-          ...cc,
-          elements: cc.elements.map((el) => ({
-            ...el,
-            blob: el.blob ?? prevBlobs.get(el.id),
-          })),
+        writes.push({
+          storeName: STORES.CREATIVE_CANVASES,
+          record: {
+            ...cc,
+            buddyAccess: prev.buddyAccess ?? cc.buddyAccess,
+            elements: cc.elements.map((el) => ({
+              ...el,
+              blob: el.blob ?? prevBlobs.get(el.id),
+            })),
+          },
         });
         report.updated++;
       } else {
@@ -1049,57 +1832,73 @@ export async function applyBackupImportPackage(
     }
   }
 
-  // 2. Chat with Buddies Threads
+  // 2. Chat with Buddies Threads (preserves permissions & deduplicates messages on merge)
+  const allowedThreadIds = new Set(selection.selectedThreadIds);
   for (const thread of pkg.chatThreads) {
-    if (!selection.selectedThreadIds.includes(thread.id)) continue;
+    if (!hasValidId(thread)) {
+      report.warnings.push('Skipped invalid ChatThread record missing id.');
+      continue;
+    }
+    if (!allowedThreadIds.has(thread.id)) continue;
     const prev = existingThreadMap.get(thread.id);
     if (!prev) {
-      await saveChatThread(thread);
+      writes.push({ storeName: STORES.THREADS, record: thread });
       report.added++;
     } else if (selection.conflictStrategy === 'skip') {
       report.skipped++;
     } else if (selection.conflictStrategy === 'replace') {
-      await saveChatThread(thread);
+      writes.push({ storeName: STORES.THREADS, record: thread });
       report.updated++;
     } else {
       const seenMsgIds = new Set(prev.messages.map((m) => m.id));
-      const mergedMessages = [
-        ...prev.messages,
-        ...thread.messages.filter((m) => !seenMsgIds.has(m.id)),
-      ].sort((a, b) => a.createdAt - b.createdAt);
-      await saveChatThread({
-        ...prev,
-        messages: mergedMessages,
-        updatedAt: Math.max(prev.updatedAt, thread.updatedAt),
-      });
-      report.updated++;
+      const newMsgs = thread.messages.filter((m) => !seenMsgIds.has(m.id));
+      if (newMsgs.length === 0 && (thread.updatedAt ?? 0) <= (prev.updatedAt ?? 0)) {
+        report.skipped++;
+      } else {
+        const mergedMessages = [...prev.messages, ...newMsgs].sort(
+          (a, b) => a.createdAt - b.createdAt
+        );
+        writes.push({
+          storeName: STORES.THREADS,
+          record: {
+            ...prev,
+            messages: mergedMessages,
+            buddyAccess: prev.buddyAccess ?? thread.buddyAccess,
+            updatedAt: Math.max(prev.updatedAt, thread.updatedAt),
+          },
+        });
+        report.updated++;
+      }
     }
   }
 
-  // 2b. Buddy Chat Folders & Tags (independent of External Archive)
-  if (selection.selectedThreadIds.length > 0 && pkg.chatFolders?.length) {
-    const existingIds = new Set(existing.chatFolders.map((f) => f.id));
+  // 2b. Buddy Chat Folders & Tags
+  if (allowedThreadIds.size > 0 && pkg.chatFolders?.length) {
+    const existingIds = new Set(existingChatFolders.map((f) => f.id));
     const merged = [
-      ...existing.chatFolders,
-      ...pkg.chatFolders.filter((f) => !existingIds.has(f.id)),
+      ...existingChatFolders,
+      ...pkg.chatFolders.filter((f) => hasValidId(f) && !existingIds.has(f.id)),
     ];
-    await saveChatFolders(merged);
+    writes.push({ storeName: STORES.META, record: { key: 'chat_folders', value: merged } });
   }
-  if (selection.selectedThreadIds.length > 0 && pkg.chatTags?.length) {
-    const existingIds = new Set(existing.chatTags.map((tg) => tg.id));
+  if (allowedThreadIds.size > 0 && pkg.chatTags?.length) {
+    const existingIds = new Set(existingChatTags.map((tg) => tg.id));
     const merged = [
-      ...existing.chatTags,
-      ...pkg.chatTags.filter((tg) => !existingIds.has(tg.id)),
+      ...existingChatTags,
+      ...pkg.chatTags.filter((tg) => hasValidId(tg) && !existingIds.has(tg.id)),
     ];
-    await saveChatTags(merged);
+    writes.push({ storeName: STORES.META, record: { key: 'chat_tags', value: merged } });
   }
 
-  // 3a. Merge Archive Projects first (deduplicating by id OR matching sourcePlatform + sourceProjectId)
-  const mergedArchiveProjects = [...existing.archiveProjects];
+  // 3a. Merge Archive Projects (dedup by id OR sourcePlatform + sourceProjectId)
+  const mergedArchiveProjects = [...existingArchiveProjects];
   const remappedProjectIds = new Map<string, string>();
-  if (selection.selectedArchiveIds.length > 0 && pkg.archiveProjects?.length) {
+  const allowedArchiveIds = new Set(selection.selectedArchiveIds);
+  let archiveProjectsDirty = false;
+  if (allowedArchiveIds.size > 0 && pkg.archiveProjects?.length) {
     const existingIds = new Set(mergedArchiveProjects.map((p) => p.id));
     for (const incomingProj of pkg.archiveProjects) {
+      if (!hasValidId(incomingProj)) continue;
       if (existingIds.has(incomingProj.id)) continue;
       const bySource = incomingProj.sourceProjectId
         ? mergedArchiveProjects.find(
@@ -1116,13 +1915,13 @@ export async function applyBackupImportPackage(
       }
       mergedArchiveProjects.push(incomingProj);
       existingIds.add(incomingProj.id);
+      archiveProjectsDirty = true;
     }
-    await saveArchiveProjects(mergedArchiveProjects);
   }
 
-  // 3b. External AI Archive Records (resolving project assignments idempotently)
+  // 3b. External AI Archive Records
   const selectedIncomingArchive = pkg.archiveRecords
-    .filter((rec) => selection.selectedArchiveIds.includes(rec.id))
+    .filter((rec) => hasValidId(rec) && allowedArchiveIds.has(rec.id))
     .map((rec) =>
       rec.projectId && remappedProjectIds.has(rec.projectId)
         ? { ...rec, projectId: remappedProjectIds.get(rec.projectId)! }
@@ -1131,59 +1930,68 @@ export async function applyBackupImportPackage(
   const archiveResolution = resolveAndAssignArchiveProjects({
     records: selectedIncomingArchive,
     existingProjects: mergedArchiveProjects,
-    language: existing.appLanguage,
+    language: existingLanguage,
     assignmentMode: 'migrated',
   });
-  if (archiveResolution.projectsChanged) {
-    await saveArchiveProjects(archiveResolution.projects);
+  if (archiveProjectsDirty || archiveResolution.projectsChanged) {
+    writes.push({
+      storeName: STORES.META,
+      record: { key: 'archive_projects', value: archiveResolution.projects },
+    });
   }
 
   for (const rec of archiveResolution.records) {
     const prev = existingArchiveMap.get(rec.id);
     if (!prev) {
-      await saveArchiveRecord(rec);
+      writes.push({ storeName: STORES.ARCHIVE, record: rec });
       report.added++;
     } else if (selection.conflictStrategy === 'skip') {
       report.skipped++;
     } else if (selection.conflictStrategy === 'replace') {
-      await saveArchiveRecord(rec);
+      writes.push({ storeName: STORES.ARCHIVE, record: rec });
       report.updated++;
-    } else {
-      await saveArchiveRecord({
-        ...prev,
-        ...rec,
-        rawMessages: prev.rawMessages.length > 0 ? prev.rawMessages : rec.rawMessages,
-        userNotes: prev.userNotes || rec.userNotes,
-        buddyAccess: prev.buddyAccess ?? rec.buddyAccess,
+    } else if ((rec.updatedAt ?? 0) > (prev.updatedAt ?? 0) || prev.rawMessages.length === 0) {
+      writes.push({
+        storeName: STORES.ARCHIVE,
+        record: {
+          ...prev,
+          ...rec,
+          rawMessages: prev.rawMessages.length > 0 ? prev.rawMessages : rec.rawMessages,
+          raw_json: prev.raw_json ?? rec.raw_json,
+          userNotes: prev.userNotes || rec.userNotes,
+          buddyAccess: prev.buddyAccess ?? rec.buddyAccess,
+        },
       });
       report.updated++;
+    } else {
+      report.skipped++;
     }
   }
 
-  if (selection.selectedArchiveIds.length > 0 && pkg.archiveFolders?.length) {
-    const existingIds = new Set(existing.archiveFolders.map((f) => f.id));
+  if (allowedArchiveIds.size > 0 && pkg.archiveFolders?.length) {
+    const existingIds = new Set(existingArchiveFolders.map((f) => f.id));
     const merged = [
-      ...existing.archiveFolders,
+      ...existingArchiveFolders,
       ...pkg.archiveFolders
-        .filter((f) => !existingIds.has(f.id))
+        .filter((f) => hasValidId(f) && !existingIds.has(f.id))
         .map((f) =>
           f.projectId && remappedProjectIds.has(f.projectId)
             ? { ...f, projectId: remappedProjectIds.get(f.projectId)! }
             : f
         ),
     ];
-    await saveArchiveFolders(merged);
+    writes.push({ storeName: STORES.META, record: { key: 'archive_folders', value: merged } });
   }
-  if (selection.selectedArchiveIds.length > 0 && pkg.archiveTags?.length) {
-    const existingIds = new Set(existing.archiveTags.map((tg) => tg.id));
+  if (allowedArchiveIds.size > 0 && pkg.archiveTags?.length) {
+    const existingIds = new Set(existingArchiveTags.map((tg) => tg.id));
     const merged = [
-      ...existing.archiveTags,
-      ...pkg.archiveTags.filter((tg) => !existingIds.has(tg.id)),
+      ...existingArchiveTags,
+      ...pkg.archiveTags.filter((tg) => hasValidId(tg) && !existingIds.has(tg.id)),
     ];
-    await saveArchiveTags(merged);
+    writes.push({ storeName: STORES.META, record: { key: 'archive_tags', value: merged } });
   }
 
-  // 4. Creative Previews (multi-preview with v1-v4 fallback) & Mode 2 AI Summaries
+  // 4. Creative Previews
   const previewsToImport =
     pkg.creativePreviews && pkg.creativePreviews.length > 0
       ? pkg.creativePreviews
@@ -1191,58 +1999,66 @@ export async function applyBackupImportPackage(
         ? [pkg.creativePreview]
         : [];
   if (selection.includePreview && previewsToImport.length > 0) {
-    const existingPreviewMap = new Map(
-      existing.creativePreviews.map((pv) => [pv.id, pv])
-    );
+    const existingPreviewMap = new Map(existing.creativePreviews.map((pv) => [pv.id, pv]));
     const allowedPreviewIds = selection.selectedPreviewIds
       ? new Set(selection.selectedPreviewIds)
       : null;
 
     for (const incomingPreview of previewsToImport) {
+      if (!hasValidId(incomingPreview)) continue;
       if (allowedPreviewIds && !allowedPreviewIds.has(incomingPreview.id)) continue;
       const prev = existingPreviewMap.get(incomingPreview.id);
       if (!prev) {
-        await saveCreativePreview(incomingPreview);
+        writes.push({ storeName: STORES.PREVIEW, record: incomingPreview });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace') {
-        await saveCreativePreview(incomingPreview);
+        writes.push({ storeName: STORES.PREVIEW, record: incomingPreview });
         report.updated++;
-      } else {
-        await saveCreativePreview({
-          ...prev,
-          conceptTitle: prev.conceptTitle || incomingPreview.conceptTitle,
-          conceptSummary: prev.conceptSummary || incomingPreview.conceptSummary,
-          fragments:
-            prev.fragments.length >= incomingPreview.fragments.length
-              ? prev.fragments
-              : incomingPreview.fragments,
-          customSections:
-            (prev.customSections?.length ?? 0) >= (incomingPreview.customSections?.length ?? 0)
-              ? prev.customSections
-              : incomingPreview.customSections,
-          updatedAt: Math.max(prev.updatedAt, incomingPreview.updatedAt),
+      } else if ((incomingPreview.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        writes.push({
+          storeName: STORES.PREVIEW,
+          record: {
+            ...prev,
+            conceptTitle: prev.conceptTitle || incomingPreview.conceptTitle,
+            conceptSummary: prev.conceptSummary || incomingPreview.conceptSummary,
+            fragments:
+              prev.fragments.length >= incomingPreview.fragments.length
+                ? prev.fragments
+                : incomingPreview.fragments,
+            customSections:
+              (prev.customSections?.length ?? 0) >=
+              (incomingPreview.customSections?.length ?? 0)
+                ? prev.customSections
+                : incomingPreview.customSections,
+            updatedAt: Math.max(prev.updatedAt, incomingPreview.updatedAt),
+          },
         });
         report.updated++;
+      } else {
+        report.skipped++;
       }
     }
   }
 
-  if (selection.includePreview && pkg.aiSummaries?.length) {
+  // 4a. AI Summaries (independent toggle, falls back to includePreview for backward compatibility)
+  const shouldImportSummaries = selection.includeAiSummaries ?? selection.includePreview;
+  if (shouldImportSummaries && pkg.aiSummaries?.length) {
     const existingSummaryMap = new Map(existing.aiSummaries.map((s) => [s.id, s]));
     for (const summary of pkg.aiSummaries) {
+      if (!hasValidId(summary)) continue;
       const prev = existingSummaryMap.get(summary.id);
       if (!prev) {
-        await saveAiSummary(summary);
+        writes.push({ storeName: STORES.AI_SUMMARIES, record: summary });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace') {
-        await saveAiSummary(summary);
+        writes.push({ storeName: STORES.AI_SUMMARIES, record: summary });
         report.updated++;
-      } else if (!prev.isUserEdited && summary.updatedAt > prev.updatedAt) {
-        await saveAiSummary(summary);
+      } else if (!prev.isUserEdited && (summary.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        writes.push({ storeName: STORES.AI_SUMMARIES, record: summary });
         report.updated++;
       } else {
         report.skipped++;
@@ -1252,22 +2068,21 @@ export async function applyBackupImportPackage(
 
   // 4b. Creative Version Snapshots
   if (pkg.creativeVersions?.length) {
-    const existingVersionMap = new Map(
-      existing.creativeVersions.map((v) => [v.id, v])
-    );
+    const existingVersionMap = new Map(existing.creativeVersions.map((v) => [v.id, v]));
     const allowedIds = selection.selectedVersionIds
       ? new Set(selection.selectedVersionIds)
       : null;
     for (const version of pkg.creativeVersions) {
+      if (!hasValidId(version)) continue;
       if (allowedIds && !allowedIds.has(version.id)) continue;
       const prev = existingVersionMap.get(version.id);
       if (!prev) {
-        await saveCreativeVersionSnapshot(version);
+        writes.push({ storeName: STORES.CREATIVE_VERSIONS, record: version });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace') {
-        await saveCreativeVersionSnapshot(version);
+        writes.push({ storeName: STORES.CREATIVE_VERSIONS, record: version });
         report.updated++;
       } else {
         report.skipped++;
@@ -1277,57 +2092,60 @@ export async function applyBackupImportPackage(
 
   // 4c. Source & Reference Tracker Records
   if (pkg.sourceReferences?.length) {
-    const existingRefMap = new Map(
-      existing.sourceReferences.map((r) => [r.id, r])
-    );
+    const existingRefMap = new Map(existing.sourceReferences.map((r) => [r.id, r]));
     const allowedIds = selection.selectedReferenceIds
       ? new Set(selection.selectedReferenceIds)
       : null;
     for (const ref of pkg.sourceReferences) {
+      if (!hasValidId(ref)) continue;
       if (allowedIds && !allowedIds.has(ref.id)) continue;
       const prev = existingRefMap.get(ref.id);
       if (!prev) {
-        await saveSourceReference(ref);
+        writes.push({ storeName: STORES.SOURCE_REFERENCES, record: ref });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace') {
-        await saveSourceReference(ref);
+        writes.push({ storeName: STORES.SOURCE_REFERENCES, record: ref });
         report.updated++;
-      } else {
-        await saveSourceReference({
-          ...prev,
-          ...ref,
-          imageBlob: ref.imageBlob ?? prev.imageBlob,
-          notes: prev.notes || ref.notes,
-          updatedAt: Math.max(prev.updatedAt, ref.updatedAt),
+      } else if ((ref.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        writes.push({
+          storeName: STORES.SOURCE_REFERENCES,
+          record: {
+            ...prev,
+            ...ref,
+            imageBlob: ref.imageBlob ?? prev.imageBlob,
+            notes: prev.notes || ref.notes,
+            updatedAt: Math.max(prev.updatedAt, ref.updatedAt),
+          },
         });
         report.updated++;
+      } else {
+        report.skipped++;
       }
     }
   }
 
   // 4d. Manual Creative Process Journal Entries
   if (pkg.journalEntries?.length) {
-    const existingJournalMap = new Map(
-      existing.journalEntries.map((j) => [j.id, j])
-    );
+    const existingJournalMap = new Map(existing.journalEntries.map((j) => [j.id, j]));
     const allowedIds = selection.selectedJournalIds
       ? new Set(selection.selectedJournalIds)
       : null;
     for (const entry of pkg.journalEntries) {
+      if (!hasValidId(entry)) continue;
       if (allowedIds && !allowedIds.has(entry.id)) continue;
       const prev = existingJournalMap.get(entry.id);
       if (!prev) {
-        await saveJournalEntry(entry);
+        writes.push({ storeName: STORES.JOURNAL_ENTRIES, record: entry });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace') {
-        await saveJournalEntry(entry);
+        writes.push({ storeName: STORES.JOURNAL_ENTRIES, record: entry });
         report.updated++;
-      } else if (entry.updatedAt > prev.updatedAt) {
-        await saveJournalEntry(entry);
+      } else if ((entry.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        writes.push({ storeName: STORES.JOURNAL_ENTRIES, record: entry });
         report.updated++;
       } else {
         report.skipped++;
@@ -1337,22 +2155,30 @@ export async function applyBackupImportPackage(
 
   // 4e. Private Personal Templates
   if (pkg.personalTemplates?.length) {
-    const existingTplMap = new Map(
-      existing.personalTemplates.map((tp) => [tp.id, tp])
-    );
+    const existingTplMap = new Map(existing.personalTemplates.map((tp) => [tp.id, tp]));
     const allowedTplIds = selection.selectedPersonalTemplateIds
       ? new Set(selection.selectedPersonalTemplateIds)
       : null;
     for (const tpl of pkg.personalTemplates) {
+      if (!hasValidId(tpl)) continue;
       if (allowedTplIds && !allowedTplIds.has(tpl.id)) continue;
       const prev = existingTplMap.get(tpl.id);
       if (!prev) {
-        await savePersonalTemplate({ ...tpl, isPrivateLocal: true });
+        writes.push({
+          storeName: STORES.PERSONAL_TEMPLATES,
+          record: { ...tpl, isPrivateLocal: true },
+        });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
-      } else if (selection.conflictStrategy === 'replace' || tpl.updatedAt > prev.updatedAt) {
-        await savePersonalTemplate({ ...tpl, isPrivateLocal: true });
+      } else if (
+        selection.conflictStrategy === 'replace' ||
+        (tpl.updatedAt ?? 0) > (prev.updatedAt ?? 0)
+      ) {
+        writes.push({
+          storeName: STORES.PERSONAL_TEMPLATES,
+          record: { ...tpl, isPrivateLocal: true },
+        });
         report.updated++;
       } else {
         report.skipped++;
@@ -1360,26 +2186,39 @@ export async function applyBackupImportPackage(
     }
   }
 
-  // 4f. Message Annotations
-  if (pkg.messageAnnotations?.length) {
-    const existingAnnMap = new Map(
-      existing.messageAnnotations.map((a) => [a.id, a])
-    );
-    const allowedThreadIds = new Set(selection.selectedThreadIds);
-    const allowedArchiveIds = new Set(selection.selectedArchiveIds);
+  // 4f. Message Annotations (mode-independent; keeps exact visibilityMode & buddyAccess)
+  const shouldImportAnnotations = selection.includeAnnotations ?? true;
+  if (shouldImportAnnotations && pkg.messageAnnotations?.length) {
+    const existingAnnMap = new Map(existing.messageAnnotations.map((a) => [a.id, a]));
+    const existingThreadIds = new Set(existing.chatThreads.map((t) => t.id));
+    const existingArchiveIds = new Set(existing.archiveRecords.map((a) => a.id));
+
     for (const ann of pkg.messageAnnotations) {
-      const containerAllowed =
-        (ann.targetKind === 'chat_message' && allowedThreadIds.has(ann.containerId)) ||
-        (ann.targetKind === 'archive_message' && allowedArchiveIds.has(ann.containerId));
-      if (!containerAllowed) continue;
+      if (!hasValidId(ann)) continue;
+      const containerSelected =
+        (ann.targetKind === 'chat_message' &&
+          (allowedThreadIds.has(ann.containerId) || existingThreadIds.has(ann.containerId))) ||
+        (ann.targetKind === 'archive_message' &&
+          (allowedArchiveIds.has(ann.containerId) || existingArchiveIds.has(ann.containerId)));
+      if (!containerSelected) continue;
       const prev = existingAnnMap.get(ann.id);
       if (!prev) {
-        await saveMessageAnnotation(ann);
+        writes.push({ storeName: STORES.MESSAGE_ANNOTATIONS, record: ann });
         report.added++;
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
-      } else if (selection.conflictStrategy === 'replace' || ann.updatedAt > prev.updatedAt) {
-        await saveMessageAnnotation(ann);
+      } else if (selection.conflictStrategy === 'replace') {
+        writes.push({ storeName: STORES.MESSAGE_ANNOTATIONS, record: ann });
+        report.updated++;
+      } else if ((ann.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        writes.push({
+          storeName: STORES.MESSAGE_ANNOTATIONS,
+          record: {
+            ...ann,
+            visibilityMode: prev.visibilityMode ?? ann.visibilityMode,
+            buddyAccess: prev.buddyAccess ?? ann.buddyAccess,
+          },
+        });
         report.updated++;
       } else {
         report.skipped++;
@@ -1387,26 +2226,130 @@ export async function applyBackupImportPackage(
     }
   }
 
-  // 5. Settings
+  // 4g. Sync Queue entries (optional; never alters user records)
+  if (selection.includeSyncQueue && pkg.syncQueue?.length) {
+    const existingQueueMap = new Map(existing.syncQueue.map((q) => [q.id, q]));
+    for (const entry of pkg.syncQueue) {
+      if (!hasValidId(entry)) continue;
+      const prev = existingQueueMap.get(entry.id);
+      if (!prev) {
+        writes.push({ storeName: STORES.SYNC_QUEUE, record: entry });
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace' || (entry.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        writes.push({ storeName: STORES.SYNC_QUEUE, record: entry });
+        report.updated++;
+      } else {
+        report.skipped++;
+      }
+    }
+  }
+
+  // 5. Settings & Portable Metadata
+  // CRITICAL: Restore NEVER automatically switches active workspaceMode!
   if (selection.includeSettings) {
-    if (pkg.aiConnections) {
+    if (pkg.aiConnections?.length) {
+      const existingConnMap = new Map(existing.aiConnections.map((c) => [c.id, c]));
       for (const conn of pkg.aiConnections) {
-        const exists = existing.aiConnections.some((c) => c.id === conn.id);
-        if (!exists || selection.conflictStrategy === 'replace') {
-          await saveAiConnectionProfile(conn);
+        if (!hasValidId(conn)) continue;
+        const prev = existingConnMap.get(conn.id);
+        if (!prev) {
+          writes.push({ storeName: STORES.AI_CONNECTIONS, record: conn });
+        } else if (selection.conflictStrategy === 'skip') {
+          continue;
+        } else if (selection.conflictStrategy === 'replace' || selection.conflictStrategy === 'merge') {
+          const backupHasKey = Boolean(conn.apiKeySecret && conn.apiKeySecret.trim().length > 0);
+          const localHasKey = Boolean(prev.apiKeySecret && prev.apiKeySecret.trim().length > 0);
+          const preserveLocalKey = !backupHasKey && localHasKey;
+          if (preserveLocalKey) report.secretsPreservedLocalCount += 1;
+          writes.push({
+            storeName: STORES.AI_CONNECTIONS,
+            record: {
+              ...prev,
+              ...conn,
+              apiKeySecret: backupHasKey ? conn.apiKeySecret : prev.apiKeySecret,
+              hasApiKeyConfigured: backupHasKey || localHasKey,
+            },
+          });
         }
       }
     }
+
     if (pkg.aiFeatureRouting && selection.conflictStrategy === 'replace') {
-      await saveAiFeatureRouting(pkg.aiFeatureRouting);
+      writes.push({
+        storeName: STORES.META,
+        record: { key: 'ai_feature_routing', value: pkg.aiFeatureRouting },
+      });
     }
     if (pkg.appearance && selection.conflictStrategy === 'replace') {
-      await saveAppearanceMode(pkg.appearance);
+      writes.push({
+        storeName: STORES.META,
+        record: { key: 'appearance_mode', value: pkg.appearance },
+      });
     }
-    if (pkg.workspaceMode && selection.conflictStrategy === 'replace') {
-      await saveWorkspaceModePreference(pkg.workspaceMode);
+    if (pkg.appLanguage && selection.conflictStrategy === 'replace') {
+      writes.push({
+        storeName: STORES.META,
+        record: { key: 'app_language', value: pkg.appLanguage },
+      });
     }
+    if (pkg.previewMediaMode && selection.conflictStrategy === 'replace') {
+      writes.push({
+        storeName: STORES.META,
+        record: { key: 'preview_media_mode', value: pkg.previewMediaMode },
+      });
+    }
+    if (pkg.versionHistoryConfig && selection.conflictStrategy === 'replace') {
+      writes.push({
+        storeName: STORES.META,
+        record: { key: 'version_history_config', value: pkg.versionHistoryConfig },
+      });
+    }
+    if (pkg.legalNoticeState && selection.conflictStrategy === 'replace') {
+      writes.push({
+        storeName: STORES.META,
+        record: { key: 'legal_notice_state', value: pkg.legalNoticeState },
+      });
+    }
+    if (pkg.syncServiceConfig && selection.conflictStrategy !== 'skip') {
+      const backupHasToken = Boolean(
+        pkg.syncServiceConfig.authTokenSecret &&
+          pkg.syncServiceConfig.authTokenSecret.trim().length > 0
+      );
+      const localHasToken = Boolean(
+        existingSyncConfig?.authTokenSecret &&
+          existingSyncConfig.authTokenSecret.trim().length > 0
+      );
+      if (!backupHasToken && localHasToken) report.secretsPreservedLocalCount += 1;
+      if (!existingSyncConfig || selection.conflictStrategy === 'replace') {
+        writes.push({
+          storeName: STORES.META,
+          record: {
+            key: 'sync_service_config',
+            value: {
+              ...(existingSyncConfig ?? {}),
+              ...pkg.syncServiceConfig,
+              authTokenSecret: backupHasToken
+                ? pkg.syncServiceConfig.authTokenSecret
+                : existingSyncConfig?.authTokenSecret,
+              hasAuthTokenConfigured: backupHasToken || localHasToken,
+            },
+          },
+        });
+      }
+    }
+    if (pkg.syncConflicts && selection.conflictStrategy === 'replace') {
+      writes.push({
+        storeName: STORES.META,
+        record: { key: 'sync_conflicts', value: pkg.syncConflicts },
+      });
+    }
+    // Intentionally NOT writing STORES.META['workspace_mode'] here!
   }
+
+  // Commit ALL writes in ONE atomic multi-store transaction (rolls back completely on failure)
+  await adapter.applyBatchAtomic(writes);
 
   return report;
 }

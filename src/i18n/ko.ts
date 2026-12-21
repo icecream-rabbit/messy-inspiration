@@ -726,7 +726,7 @@ export const ko: TranslationSchema = {
     },
     experience: {
       title: '작업 공간 모드',
-      desc: 'Messy Inspiration에서 작업할 방식을 선택하세요. AI 모드와 반(Anti)-AI 모드 간 전환 시 기존 작업은 전혀 손실되지 않습니다.',
+      desc: '모드 전환은 AI 접근 권한만 변경하며 저장된 콘텐츠는 변경되지 않습니다. 모든 데이터와 권한 설정은 그대로 유지됩니다.',
       currentBadge: '현재 모드',
       activeModeLabel: (modeLabel) => `현재 사용 중: ${modeLabel}`,
       aiTitle: 'AI 모드',
@@ -981,6 +981,42 @@ export const ko: TranslationSchema = {
       catReferences: '출처 및 레퍼런스 추적',
       catJournal: '창작 과정 저널',
       catSettings: '설정 및 환경설정',
+      catAnnotations: '메시지 주석 및 메모',
+      catAiSummaries: 'AI 창작 요약',
+      catSyncQueue: '오프라인 동기화 대기열',
+      modeIndependentNote:
+        '현재 활성화된 모드(반 AI / AI)와 관계없이 백업과 복원은 두 모드의 저장 데이터를 모두 포함합니다.',
+      fullBackupSummary: (included, total) =>
+        `전체 백업은 두 모드의 이식 가능한 ${included}/${total}개 카테고리를 모두 포함합니다(임시 실행 상태는 자동 제외).`,
+      selectiveExcludedNote: (labels) => `내보내기에서 제외됨: ${labels}`,
+      includeSecretsLabel: 'API 키 및 동기화 토큰 포함 (선택, 평문 저장)',
+      includeSecretsWarning:
+        '경고: 내보낸 파일에 API 키와 동기화 토큰이 평문으로 포함됩니다. 안전한 암호화 위치에 보관할 때만 선택하세요.',
+      secretsRedactedNote:
+        '보안을 위해 API 키와 동기화 토큰은 기본적으로 제외됩니다. 새 기기에서 복원 후 다시 입력하세요.',
+      backupManifestDate: (date) => `생성 일시: ${date}`,
+      backupManifestSchema: (ver) => `스키마: v${ver}`,
+      backupManifestAppVer: (ver) => `앱: v${ver}`,
+      backupManifestSourceMode: (mode) => `원본 모드: ${mode}`,
+      backupManifestConflicts: (newCount, conflicts) =>
+        `신규 ${newCount}건 · 동일 ID ${conflicts}건`,
+      backupUnsupportedWarning: (items) =>
+        `지원되지 않거나 알 수 없는 항목이 감지되었습니다(안전하게 건너뜀): ${items}`,
+      backupReferenceWarningTitle: (count) =>
+        `참조가 누락된 항목 알림 ${count}건`,
+      backupSecretsIncludedWarning:
+        '이 백업 파일에는 평문 API 키 또는 동기화 토큰이 포함되어 있습니다.',
+      backupSecretsPreservedNote: (count) =>
+        `백업에 키가 없어 로컬의 기존 API 키/토큰 ${count}개를 유지했습니다.`,
+      backupModeUnchangedNote:
+        '복원해도 현재 작업 모드는 변경되지 않으며 추가 권한 부여나 AI 요청이 실행되지 않습니다.',
+      importAnnotationsLabel: (count) => `주석 (${count})`,
+      importAiSummariesLabel: (count) => `AI 요약 (${count})`,
+      importConnectionsLabel: (count) => `AI 엔드포인트 (${count})`,
+      importSyncQueueLabel: (count) => `동기화 대기열 (${count})`,
+      importIncludeAiSummaries: 'AI 요약 포함',
+      importIncludeAnnotations: '메시지 주석 포함',
+      importIncludeSyncQueue: '오프라인 동기화 대기열 포함',
       clearDataBtn: '데이터 지우기',
       clearData: {
         modalTitle: '작업 공간 데이터 지우기',
@@ -1451,6 +1487,8 @@ export const ko: TranslationSchema = {
     summaryUnknownError: 'AI 요약을 생성하는 중 예기치 않은 오류가 발생했습니다.',
     zipMissingBackupJson: 'ZIP 백업에 backup.json 파일이 없어 검증할 수 없습니다.',
     invalidBackupIdentifier: '올바른 Messy Inspiration 백업 파일이 아닙니다.',
+    unsupportedBackupVersion: (version) =>
+      `백업 스키마 버전("${version}")은 현재 버전에서 지원되지 않습니다.`,
     txtEmptyFile: '텍스트 파일이 비어 있어 가져올 내용이 없습니다.',
     invalidJsonFile: '올바른 JSON 형식이 아닙니다. 파일이 손상되지 않았는지 확인해 주세요.',
     quoteText: (quote) => `「${quote}」`,

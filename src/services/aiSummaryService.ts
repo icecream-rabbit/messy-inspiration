@@ -497,6 +497,7 @@ export async function generateGroundedAiSummary(params: {
   parentSummaryId?: string;
   customTitle?: string;
   language?: AppLanguage;
+  signal?: AbortSignal;
 }): Promise<AiSummaryRecord> {
   assertAiModeAllowed();
   const {
@@ -506,6 +507,7 @@ export async function generateGroundedAiSummary(params: {
     parentSummaryId,
     customTitle,
     language = 'zh-TW',
+    signal,
   } = params;
 
   const svc = getTranslations(language).services;
@@ -694,9 +696,11 @@ export async function generateGroundedAiSummary(params: {
 
   let response: Response;
   try {
+    assertAiModeAllowed();
     response = await fetch(endpoint, {
       method: 'POST',
       headers,
+      signal,
       body: JSON.stringify({
         model: connection.modelIdentifier.trim() || 'default',
         temperature: 0.2,
@@ -706,7 +710,13 @@ export async function generateGroundedAiSummary(params: {
         ],
       }),
     });
-  } catch {
+  } catch (err) {
+    if (
+      signal?.aborted ||
+      (err instanceof Error && (err.name === 'AbortError' || err.name === 'AiModeBlockedError'))
+    ) {
+      throw err;
+    }
     throw new Error(svc.summaryNetworkError(connection.displayName));
   }
 

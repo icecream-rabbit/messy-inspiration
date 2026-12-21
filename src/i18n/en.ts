@@ -743,7 +743,7 @@ export const en: TranslationSchema = {
     },
     experience: {
       title: 'Workspace Experience',
-      desc: 'Choose how you prefer to work inside Messy Inspiration. You can switch between AI Mode and Anti-AI Mode at any time without losing any existing work.',
+      desc: 'Switching modes changes AI access, not your saved content. Your data and permissions remain preserved.',
       currentBadge: 'Active Mode',
       activeModeLabel: (modeLabel) => `Currently using: ${modeLabel}`,
       aiTitle: 'AI Mode',
@@ -1006,6 +1006,42 @@ export const en: TranslationSchema = {
       catReferences: 'Source & Reference Tracker',
       catJournal: 'Creative Process Journal',
       catSettings: 'Settings & Preferences',
+      catAnnotations: 'Message Annotations & Notes',
+      catAiSummaries: 'AI Creative Summaries',
+      catSyncQueue: 'Offline Sync Queue',
+      modeIndependentNote:
+        'Backups include saved data from both Anti-AI Mode and AI Mode regardless of which mode is currently active.',
+      fullBackupSummary: (included, total) =>
+        `Full Backup includes all ${included}/${total} portable data categories across both modes. Runtime state is excluded automatically.`,
+      selectiveExcludedNote: (labels) => `Excluded from export: ${labels}`,
+      includeSecretsLabel: 'Include API keys & sync tokens (opt-in, plaintext)',
+      includeSecretsWarning:
+        'Warning: Exported files will contain your API keys and sync tokens in plaintext. Only enable this if storing the backup in a secure, encrypted location.',
+      secretsRedactedNote:
+        'API keys and sync auth tokens are excluded by default for safety. Re-enter them after restoring on a new device.',
+      backupManifestDate: (date) => `Created: ${date}`,
+      backupManifestSchema: (ver) => `Schema: v${ver}`,
+      backupManifestAppVer: (ver) => `App: v${ver}`,
+      backupManifestSourceMode: (mode) => `Source mode: ${mode}`,
+      backupManifestConflicts: (newCount, conflicts) =>
+        `${newCount} new · ${conflicts} matching ID(s)`,
+      backupUnsupportedWarning: (items) =>
+        `Unsupported / unknown categories detected (will be ignored safely): ${items}`,
+      backupReferenceWarningTitle: (count) =>
+        `${count} missing reference note(s) detected`,
+      backupSecretsIncludedWarning:
+        'This backup file contains plaintext API keys or sync tokens.',
+      backupSecretsPreservedNote: (count) =>
+        `${count} local API key(s)/token(s) preserved because the backup omitted them.`,
+      backupModeUnchangedNote:
+        'Restoring will not change your active workspace mode, grant extra Buddy permissions, or run AI requests.',
+      importAnnotationsLabel: (count) => `Annotations (${count})`,
+      importAiSummariesLabel: (count) => `AI Summaries (${count})`,
+      importConnectionsLabel: (count) => `AI Endpoints (${count})`,
+      importSyncQueueLabel: (count) => `Sync Queue (${count})`,
+      importIncludeAiSummaries: 'Include AI Summaries',
+      importIncludeAnnotations: 'Include Message Annotations',
+      importIncludeSyncQueue: 'Include Offline Sync Queue',
       clearDataBtn: 'Clear Data',
       clearData: {
         modalTitle: 'Clear Workspace Data',
@@ -1486,6 +1522,8 @@ export const en: TranslationSchema = {
     summaryUnknownError: 'An unexpected error occurred while generating the AI summary.',
     zipMissingBackupJson: 'ZIP backup is missing backup.json and cannot be verified.',
     invalidBackupIdentifier: 'File is not a valid Messy Inspiration backup.',
+    unsupportedBackupVersion: (version) =>
+      `Backup schema version "${version}" is not supported by this version of Messy Inspiration.`,
     txtEmptyFile: 'Plain-text file is empty and contains nothing to import.',
     invalidJsonFile: 'Invalid JSON format. Please make sure the file is not corrupted.',
     quoteText: (quote) => `"${quote}"`,

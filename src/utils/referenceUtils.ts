@@ -12,6 +12,7 @@ import {
   ResearchVerificationStatus,
   SourceReferenceRecord,
 } from '../types/models';
+import { parseCsvTable } from '../services/bulkImportParsers';
 
 const VALID_REF_TYPES = new Set<ReferenceType>([
   'photograph',
@@ -104,29 +105,7 @@ export function createBlankReferenceRecord(
   };
 }
 
-function parseCsvRow(line: string): string[] {
-  const cells: string[] = [];
-  let current = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === ',' && !inQuotes) {
-      cells.push(current.trim());
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  cells.push(current.trim());
-  return cells;
-}
+// CSV row parsing now delegates to RFC 4180 multiline-safe `parseCsvTable` in `bulkImportParsers.ts`.
 
 /**
  * Parses raw URL lists, Markdown links, Discord message dumps containing URLs & notes,
@@ -205,10 +184,11 @@ export function parseBatchReferenceInput(
     }
   }
 
-  // 2. CSV detection (header row containing title/url/sourceUrl)
+  // 2. CSV detection (RFC 4180 multiline-safe; header row containing title/url/source)
   const rawLines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (rawLines.length >= 2 && rawLines[0].includes(',')) {
-    const header = parseCsvRow(rawLines[0]).map((h) => h.toLowerCase());
+  const csvCandidate = rawLines.length >= 2 && rawLines[0].includes(',') ? parseCsvTable(trimmed) : null;
+  if (csvCandidate && csvCandidate.headers.length >= 2 && csvCandidate.rows.length > 0) {
+    const header = csvCandidate.headers.map((h) => h.toLowerCase());
     if (
       header.some((h) => h.includes('url') || h === 'title' || h === 'source')
     ) {
@@ -230,8 +210,8 @@ export function parseBatchReferenceInput(
       const rightsNotesIdx = idxOf('rightsnotes', 'licence', 'license');
 
       const records: SourceReferenceRecord[] = [];
-      for (let r = 1; r < rawLines.length; r++) {
-        const cols = parseCsvRow(rawLines[r]);
+      for (let r = 0; r < csvCandidate.rows.length; r++) {
+        const cols = csvCandidate.rows[r];
         const get = (i: number) => (i >= 0 && i < cols.length ? cols[i].trim() : '');
         const sourceUrl = get(urlIdx);
         const title = get(titleIdx);
@@ -670,8 +650,9 @@ export function parseBatchResearchInput(
   }
 
   const rawLines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (rawLines.length >= 2 && rawLines[0].includes(',')) {
-    const header = parseCsvRow(rawLines[0]).map((h) => h.toLowerCase());
+  const researchCsv = rawLines.length >= 2 && rawLines[0].includes(',') ? parseCsvTable(trimmed) : null;
+  if (researchCsv && researchCsv.headers.length >= 2 && researchCsv.rows.length > 0) {
+    const header = researchCsv.headers.map((h) => h.toLowerCase());
     if (header.some((h) => h.includes('url') || h === 'title' || h.includes('source'))) {
       const idxOf = (...candidates: string[]) =>
         header.findIndex((h) => candidates.some((c) => h === c || h.includes(c)));
@@ -694,8 +675,8 @@ export function parseBatchResearchInput(
       const attrIdx = idxOf('attribution');
 
       const records: ResearchRecord[] = [];
-      for (let r = 1; r < rawLines.length; r++) {
-        const cols = parseCsvRow(rawLines[r]);
+      for (let r = 0; r < researchCsv.rows.length; r++) {
+        const cols = researchCsv.rows[r];
         const get = (i: number) => (i >= 0 && i < cols.length ? cols[i].trim() : '');
         const sourceUrl = get(urlIdx);
         const title = get(titleIdx);

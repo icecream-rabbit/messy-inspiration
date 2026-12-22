@@ -1,0 +1,1667 @@
+import JSZip from 'jszip';
+
+// ---------------------------------------------------------------------------
+// Constants & Limits (Q6 & Q7)
+// ---------------------------------------------------------------------------
+
+export const ZIP_SAFETY_LIMITS = {
+  maxEntries: 5_000,
+  maxFileUncompressedBytes: 100 * 1024 * 1024, // 100 MB
+  maxTotalUncompressedBytes: 1 * 1024 * 1024 * 1024, // 1 GB
+  maxCompressionRatio: 100, // 100:1
+  maxFolderDepth: 12,
+} as const;
+
+export interface ZipSafetyLimits {
+  maxEntries: number;
+  maxFileUncompressedBytes: number;
+  maxTotalUncompressedBytes: number;
+  maxCompressionRatio: number;
+  maxFolderDepth: number;
+}
+
+export const NATIVE_BACKUP_APP_NAME = 'Messy Inspiration' as const;
+export const NATIVE_BACKUP_SCHEMA_ID = 'messy-inspiration-backup' as const;
+export const MAX_SUPPORTED_BACKUP_VERSION = 7;
+
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Keys that untrusted generic JSON or Markdown frontmatter must NEVER inject
+ * into imported records (prevents bypassing opt-in AI permissions, faking AI
+ * evaluations, or overwriting provenance/verification state).
+ */
+export const UNTRUSTED_QUARANTINED_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'buddyAccess',
+  'buddyOverrides',
+  'buddyPermissions',
+  'verificationStatus',
+  'evidenceStrength',
+  'aiEvaluation',
+  'aiCopyrightAssessment',
+  'migrationProvenance',
+  'migratedExtras',
+  'linkedSourceReferenceId',
+  'linkedResearchRecordId',
+]);
+
+const IMAGE_EXTENSIONS = new Set([
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'gif',
+  'bmp',
+  'avif',
+  'svg',
+  'tif',
+  'tiff',
+]);
+
+// ---------------------------------------------------------------------------
+// Shared Sanitization & Path Helpers
+// ---------------------------------------------------------------------------
+
+export function sanitizeUntrustedObject<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeUntrustedObject(item)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    clean[key] = sanitizeUntrustedObject((value as Record<string, unknown>)[key]);
+  }
+  return clean as T;
+}
+
+export function isSafeHttpUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function formatFolderHierarchyLabel(segments: string[]): string {
+  return segments.filter(Boolean).join(' / ');
+}
+
+export type ArchivePathValidationResult =
+  | {
+      ok: true;
+      normalizedPath: string;
+      isDirectory: boolean;
+      segments: string[];
+      folderPath: string[];
+      folderName: string;
+      fileName: string;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'empty_path'
+        | 'null_byte'
+        | 'control_char'
+        | 'backslash'
+        | 'absolute_path'
+        | 'drive_prefix'
+        | 'path_traversal'
+        | 'depth_exceeded';
+      message: string;
+    };
+
+/**
+ * Validates a relative ZIP/folder entry path before extraction.
+ * Rejects path traversal, absolute paths, drive prefixes, backslashes,
+ * null bytes, and control characters. Never silently rewrites unsafe paths.
+ */
+export function validateArchiveEntryPath(
+  rawPath: string,
+  maxDepth: number = ZIP_SAFETY_LIMITS.maxFolderDepth
+): ArchivePathValidationResult {
+  if (!rawPath || rawPath.trim().length === 0) {
+    return { ok: false, reason: 'empty_path', message: 'Archive entry path is empty.' };
+  }
+  if (rawPath.includes('\0')) {
+    return {
+      ok: false,
+      reason: 'null_byte',
+      message: 'Archive entry path contains a forbidden null byte.',
+    };
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\x01-\x1f\x7f]/.test(rawPath)) {
+    return {
+      ok: false,
+      reason: 'control_char',
+      message: `Archive entry "${rawPath}" contains forbidden control characters.`,
+    };
+  }
+  if (rawPath.includes('\\')) {
+    return {
+      ok: false,
+      reason: 'backslash',
+      message: `Archive entry "${rawPath}" contains forbidden backslash separators.`,
+    };
+  }
+  if (rawPath.startsWith('/')) {
+    return {
+      ok: false,
+      reason: 'absolute_path',
+      message: `Archive entry "${rawPath}" uses a forbidden absolute path.`,
+    };
+  }
+  if (/^[a-zA-Z]:/.test(rawPath)) {
+    return {
+      ok: false,
+      reason: 'drive_prefix',
+      message: `Archive entry "${rawPath}" uses a forbidden Windows drive prefix.`,
+    };
+  }
+
+  const isDirectory = rawPath.endsWith('/');
+  const trimmed = isDirectory ? rawPath.replace(/\/+$/, '') : rawPath;
+  const rawSegments = trimmed.split('/');
+  const segments: string[] = [];
+
+  for (const seg of rawSegments) {
+    if (seg === '' || seg === '.') {
+      continue;
+    }
+    if (seg === '..') {
+      return {
+        ok: false,
+        reason: 'path_traversal',
+        message: `Archive entry "${rawPath}" attempts path traversal ("..").`,
+      };
+    }
+    segments.push(seg);
+  }
+
+  if (segments.length === 0) {
+    return { ok: false, reason: 'empty_path', message: 'Archive entry path resolves to empty.' };
+  }
+
+  const folderPath = isDirectory ? segments : segments.slice(0, -1);
+  if (folderPath.length > maxDepth) {
+    return {
+      ok: false,
+      reason: 'depth_exceeded',
+      message: `Archive entry "${rawPath}" exceeds maximum folder depth (${maxDepth}).`,
+    };
+  }
+
+  const fileName = isDirectory ? '' : segments[segments.length - 1];
+  return {
+    ok: true,
+    normalizedPath: isDirectory ? `${segments.join('/')}/` : segments.join('/'),
+    isDirectory,
+    segments,
+    folderPath,
+    folderName: formatFolderHierarchyLabel(folderPath),
+    fileName,
+  };
+}
+
+export type BulkImportEntryKind =
+  | 'image'
+  | 'pdf'
+  | 'markdown'
+  | 'csv'
+  | 'json'
+  | 'text'
+  | 'unsupported';
+
+export function classifyImportFileKind(fileName: string, mimeType = ''): BulkImportEntryKind {
+  const mime = mimeType.toLowerCase();
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  if (mime.startsWith('image/') || IMAGE_EXTENSIONS.has(ext)) return 'image';
+  if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
+  if (mime === 'text/markdown' || ext === 'md' || ext === 'markdown') return 'markdown';
+  if (mime === 'text/csv' || ext === 'csv') return 'csv';
+  if (mime === 'application/json' || ext === 'json') return 'json';
+  if (mime === 'text/plain' || ext === 'txt') return 'text';
+  return 'unsupported';
+}
+
+// ---------------------------------------------------------------------------
+// 1. RFC 4180 Multiline-Safe CSV Parser, Column Detection & Validation
+// ---------------------------------------------------------------------------
+
+export interface CsvParseError {
+  rowNumber: number; // 1-indexed logical line/record number
+  code: 'unclosed_quote' | 'column_count_mismatch' | 'missing_identity' | 'invalid_url';
+  message: string;
+}
+
+export interface CsvParseResult {
+  headers: string[];
+  rows: string[][];
+  warnings: string[];
+  errors: CsvParseError[];
+}
+
+/**
+ * RFC 4180-compatible CSV parser supporting quoted multiline fields, escaped
+ * double quotes (""), CRLF/LF/CR line endings, UTF-8 BOM, and trailing empty cells.
+ */
+export function parseCsvTable(rawText: string): CsvParseResult {
+  const errors: CsvParseError[] = [];
+  const warnings: string[] = [];
+
+  if (!rawText) {
+    return { headers: [], rows: [], warnings, errors };
+  }
+
+  // Strip optional UTF-8 BOM
+  const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+
+  const allRows: Array<{ cells: string[]; startLine: number }> = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  let fieldStartedQuoted = false;
+  let lineNumber = 1;
+  let rowStartLine = 1;
+
+  const pushField = () => {
+    row.push(fieldStartedQuoted ? field : field.trim());
+    field = '';
+    fieldStartedQuoted = false;
+  };
+
+  const pushRow = () => {
+    pushField();
+    // Skip purely empty trailing/blank lines outside quotes
+    const isBlank = row.length === 1 && row[0] === '';
+    if (!isBlank) {
+      allRows.push({ cells: row, startLine: rowStartLine });
+    }
+    row = [];
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        if (ch === '\r') {
+          if (text[i + 1] === '\n') i += 1;
+          field += '\n';
+          lineNumber += 1;
+        } else if (ch === '\n') {
+          field += '\n';
+          lineNumber += 1;
+        } else {
+          field += ch;
+        }
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      if (field.trim().length === 0) {
+        field = '';
+        inQuotes = true;
+        fieldStartedQuoted = true;
+      } else {
+        // Non-standard bare quote inside unquoted field: keep literal and warn once
+        field += ch;
+      }
+    } else if (ch === ',') {
+      pushField();
+    } else if (ch === '\r') {
+      pushRow();
+      if (text[i + 1] === '\n') i += 1;
+      lineNumber += 1;
+      rowStartLine = lineNumber;
+    } else if (ch === '\n') {
+      pushRow();
+      lineNumber += 1;
+      rowStartLine = lineNumber;
+    } else {
+      field += ch;
+    }
+  }
+
+  if (inQuotes) {
+    errors.push({
+      rowNumber: rowStartLine,
+      code: 'unclosed_quote',
+      message: `Unclosed quoted field starting near line ${rowStartLine}.`,
+    });
+  }
+
+  if (field.length > 0 || row.length > 0 || fieldStartedQuoted) {
+    pushRow();
+  }
+
+  if (allRows.length === 0) {
+    return { headers: [], rows: [], warnings, errors };
+  }
+
+  const headers = allRows[0].cells.map((h) => h.trim());
+  const dataRows: string[][] = [];
+
+  for (let i = 1; i < allRows.length; i++) {
+    const entry = allRows[i];
+    if (entry.cells.length !== headers.length) {
+      warnings.push(
+        `Row ${i + 1} (line ${entry.startLine}) has ${entry.cells.length} columns; expected ${headers.length}.`
+      );
+      errors.push({
+        rowNumber: entry.startLine,
+        code: 'column_count_mismatch',
+        message: `Row has ${entry.cells.length} columns; expected ${headers.length}.`,
+      });
+    }
+    dataRows.push(entry.cells);
+  }
+
+  return { headers, rows: dataRows, warnings, errors };
+}
+
+export type CsvMappableField =
+  | 'title'
+  | 'sourceUrl'
+  | 'creator'
+  | 'sourceName'
+  | 'publicationDate'
+  | 'periodDescribed'
+  | 'regionContext'
+  | 'subject'
+  | 'category'
+  | 'folderName'
+  | 'referenceType'
+  | 'tags'
+  | 'notes'
+  | 'originalContent'
+  | 'copyrightStatus'
+  | 'usagePermission'
+  | 'commercialUse'
+  | 'attribution'
+  | 'rightsNotes'
+  | 'licenseDetails'
+  | 'attributionText';
+
+const CSV_HEADER_PATTERNS: ReadonlyArray<[CsvMappableField, string[]]> = [
+  ['sourceUrl', ['sourceurl', 'source_url', 'url', 'link', 'href']],
+  ['title', ['title', 'name', 'heading']],
+  ['creator', ['authororcreator', 'creator', 'author', 'artist']],
+  ['sourceName', ['publisherorplatform', 'sourcename', 'source_name', 'publisher', 'platform', 'website', 'source']],
+  ['publicationDate', ['publicationdate', 'publication_date', 'pubdate', 'date']],
+  ['periodDescribed', ['perioddescribed', 'period_described', 'period', 'era']],
+  ['regionContext', ['regioncontext', 'region_context', 'region', 'location']],
+  ['subject', ['subject', 'topic']],
+  ['category', ['category', 'group']],
+  ['folderName', ['foldername', 'folder_name', 'folder', 'collection', 'path']],
+  ['referenceType', ['referencetype', 'reference_type', 'sourcetype', 'source_type', 'type']],
+  ['tags', ['tags', 'tag', 'keywords']],
+  ['notes', ['usernotes', 'user_notes', 'notes', 'note', 'comment']],
+  ['originalContent', ['originalcontent', 'original_content', 'content', 'excerpt', 'description', 'body']],
+  ['copyrightStatus', ['copyrightstatus', 'copyright_status', 'copyright']],
+  ['usagePermission', ['usagepermission', 'usage_permission', 'permission', 'usage']],
+  ['commercialUse', ['commercialuse', 'commercial_use', 'commercial']],
+  ['attribution', ['attributionrequirement', 'attribution_required']],
+  ['rightsNotes', ['rightsnotes', 'rights_notes']],
+  ['licenseDetails', ['licensedetails', 'license_details', 'license', 'licence']],
+  ['attributionText', ['attributiontext', 'attribution_text', 'attribution', 'credit']],
+];
+
+/**
+ * Suggests a column-index mapping from CSV headers to supported record fields.
+ */
+export function detectCsvColumnMapping(
+  headers: string[]
+): Partial<Record<CsvMappableField, number>> {
+  const normalized = headers.map((h) => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
+  const mapping: Partial<Record<CsvMappableField, number>> = {};
+  const usedCols = new Set<number>();
+
+  for (const [field, candidates] of CSV_HEADER_PATTERNS) {
+    // Exact match pass first
+    let found = normalized.findIndex(
+      (h, idx) => !usedCols.has(idx) && candidates.includes(h)
+    );
+    if (found < 0) {
+      found = normalized.findIndex(
+        (h, idx) => !usedCols.has(idx) && candidates.some((c) => h.includes(c))
+      );
+    }
+    if (found >= 0) {
+      mapping[field] = found;
+      usedCols.add(found);
+    }
+  }
+
+  return mapping;
+}
+
+export interface ValidatedCsvRow {
+  rowIndex: number; // 0-indexed data row
+  mapped: Partial<Record<CsvMappableField, string>>;
+  rawCells: string[];
+  errors: CsvParseError[];
+  warnings: string[];
+}
+
+export interface CsvValidationReport {
+  headers: string[];
+  suggestedMapping: Partial<Record<CsvMappableField, number>>;
+  validRows: ValidatedCsvRow[];
+  invalidRows: ValidatedCsvRow[];
+  parseErrors: CsvParseError[];
+  warnings: string[];
+  totalDataRows: number;
+}
+
+/**
+ * Validates parsed CSV rows using either auto-detected or user-supplied column mapping.
+ * Preserves valid rows so partial imports never discard good data.
+ */
+export function parseAndValidateCsv(
+  rawText: string,
+  customMapping?: Partial<Record<CsvMappableField, number>>
+): CsvValidationReport {
+  const parsed = parseCsvTable(rawText);
+  const suggestedMapping = customMapping ?? detectCsvColumnMapping(parsed.headers);
+  const validRows: ValidatedCsvRow[] = [];
+  const invalidRows: ValidatedCsvRow[] = [];
+  const warnings = [...parsed.warnings];
+
+  const getCell = (cells: string[], colIdx: number | undefined): string => {
+    if (colIdx === undefined || colIdx < 0 || colIdx >= cells.length) return '';
+    return cells[colIdx].trim();
+  };
+
+  for (let i = 0; i < parsed.rows.length; i++) {
+    const rawCells = parsed.rows[i];
+    const rowNumber = i + 2; // 1-indexed including header
+    const mapped: Partial<Record<CsvMappableField, string>> = {};
+    const rowErrors: CsvParseError[] = [];
+    const rowWarnings: string[] = [];
+
+    for (const field of Object.keys(suggestedMapping) as CsvMappableField[]) {
+      const value = getCell(rawCells, suggestedMapping[field]);
+      if (value) mapped[field] = value;
+    }
+
+    if (rawCells.length !== parsed.headers.length) {
+      rowWarnings.push(
+        `Row ${rowNumber} has ${rawCells.length} columns (expected ${parsed.headers.length}).`
+      );
+    }
+
+    if (!mapped.title && !mapped.sourceUrl) {
+      rowErrors.push({
+        rowNumber,
+        code: 'missing_identity',
+        message: `Row ${rowNumber} is missing both a title and a source URL.`,
+      });
+    }
+
+    if (mapped.sourceUrl && !isSafeHttpUrl(mapped.sourceUrl)) {
+      rowErrors.push({
+        rowNumber,
+        code: 'invalid_url',
+        message: `Row ${rowNumber} has an invalid or unsupported URL scheme: "${mapped.sourceUrl}".`,
+      });
+    }
+
+    const entry: ValidatedCsvRow = {
+      rowIndex: i,
+      mapped,
+      rawCells,
+      errors: rowErrors,
+      warnings: rowWarnings,
+    };
+
+    if (rowErrors.length > 0) {
+      invalidRows.push(entry);
+    } else {
+      validRows.push(entry);
+    }
+  }
+
+  return {
+    headers: parsed.headers,
+    suggestedMapping,
+    validRows,
+    invalidRows,
+    parseErrors: parsed.errors,
+    warnings,
+    totalDataRows: parsed.rows.length,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Safe Markdown Parser (Frontmatter Treated as Untrusted)
+// ---------------------------------------------------------------------------
+
+export interface MarkdownHeading {
+  level: 1 | 2 | 3 | 4 | 5 | 6;
+  text: string;
+}
+
+export interface MarkdownLink {
+  label: string;
+  url: string;
+}
+
+export interface MarkdownParseResult {
+  title: string;
+  bodyMarkdown: string;
+  hasFrontmatter: boolean;
+  /** Sanitized, non-sensitive metadata candidates ONLY — never auto-trusted as permissions/IDs. */
+  candidateMetadata: Record<string, string | string[]>;
+  quarantinedKeys: string[];
+  headings: MarkdownHeading[];
+  paragraphs: string[];
+  lists: string[][];
+  links: MarkdownLink[];
+  warnings: string[];
+}
+
+function parseSimpleYamlFrontmatter(rawYaml: string): {
+  candidateMetadata: Record<string, string | string[]>;
+  quarantinedKeys: string[];
+  warnings: string[];
+} {
+  const candidateMetadata: Record<string, string | string[]> = {};
+  const quarantinedKeys: string[] = [];
+  const warnings: string[] = [];
+  const lines = rawYaml.split(/\r?\n/);
+
+  let activeListKey: string | null = null;
+  let activeListValues: string[] = [];
+
+  const flushList = () => {
+    if (activeListKey) {
+      candidateMetadata[activeListKey] = activeListValues;
+      activeListKey = null;
+      activeListValues = [];
+    }
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    // Continuation list item "- value"
+    const listItemMatch = rawLine.match(/^\s*-\s+(.+)$/);
+    if (listItemMatch && activeListKey) {
+      activeListValues.push(listItemMatch[1].trim().replace(/^["']|["']$/g, ''));
+      continue;
+    }
+
+    flushList();
+
+    const kvMatch = rawLine.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!kvMatch) {
+      warnings.push(`Ignored unsupported frontmatter line: "${trimmed.slice(0, 60)}"`);
+      continue;
+    }
+
+    const key = kvMatch[1].trim();
+    const rawVal = kvMatch[2].trim();
+
+    if (DANGEROUS_KEYS.has(key) || UNTRUSTED_QUARANTINED_KEYS.has(key)) {
+      quarantinedKeys.push(key);
+      warnings.push(
+        `Ignored untrusted frontmatter key "${key}" (system/permission metadata cannot be imported from Markdown).`
+      );
+      continue;
+    }
+
+    if (rawVal === '') {
+      activeListKey = key;
+      activeListValues = [];
+      continue;
+    }
+
+    // Inline YAML array [a, b, c]
+    if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
+      const inner = rawVal.slice(1, -1).trim();
+      candidateMetadata[key] = inner
+        ? inner
+            .split(',')
+            .map((s) => s.trim().replace(/^["']|["']$/g, ''))
+            .filter(Boolean)
+        : [];
+      continue;
+    }
+
+    candidateMetadata[key] = rawVal.replace(/^["']|["']$/g, '');
+  }
+
+  flushList();
+  return { candidateMetadata, quarantinedKeys, warnings };
+}
+
+/**
+ * Parses a Markdown document safely while preserving structure (headings,
+ * paragraphs, lists, safe links). Frontmatter is isolated as untrusted candidates.
+ */
+export function parseMarkdownDocument(
+  rawText: string,
+  fallbackTitle = ''
+): MarkdownParseResult {
+  const warnings: string[] = [];
+  const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+
+  let hasFrontmatter = false;
+  let bodyMarkdown = text;
+  let candidateMetadata: Record<string, string | string[]> = {};
+  let quarantinedKeys: string[] = [];
+
+  const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (fmMatch) {
+    hasFrontmatter = true;
+    const fm = parseSimpleYamlFrontmatter(fmMatch[1]);
+    candidateMetadata = fm.candidateMetadata;
+    quarantinedKeys = fm.quarantinedKeys;
+    warnings.push(...fm.warnings);
+    bodyMarkdown = text.slice(fmMatch[0].length);
+  }
+
+  const headings: MarkdownHeading[] = [];
+  const paragraphs: string[] = [];
+  const lists: string[][] = [];
+  const links: MarkdownLink[] = [];
+
+  const lines = bodyMarkdown.split(/\r?\n/);
+  let inCodeBlock = false;
+  let currentParagraph: string[] = [];
+  let currentList: string[] = [];
+
+  const flushParagraph = () => {
+    if (currentParagraph.length > 0) {
+      paragraphs.push(currentParagraph.join(' ').trim());
+      currentParagraph = [];
+    }
+  };
+
+  const flushList = () => {
+    if (currentList.length > 0) {
+      lists.push(currentList);
+      currentList = [];
+    }
+  };
+
+  const linkRegex = /\[([^\]]+)\]\(([^)\s]+)\)/g;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (/^```/.test(trimmed)) {
+      flushParagraph();
+      flushList();
+      inCodeBlock = !inCodeBlock;
+      continue;
+    }
+
+    if (inCodeBlock) continue;
+
+    if (trimmed === '') {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    // Extract Markdown links from non-code lines (reject non-http(s) schemes)
+    for (const m of trimmed.matchAll(linkRegex)) {
+      const label = m[1].trim();
+      const url = m[2].trim();
+      if (isSafeHttpUrl(url)) {
+        links.push({ label, url });
+      } else {
+        warnings.push(`Skipped unsafe or unsupported link URL scheme: "${url.slice(0, 60)}"`);
+      }
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      headings.push({
+        level: headingMatch[1].length as 1 | 2 | 3 | 4 | 5 | 6,
+        text: headingMatch[2].trim(),
+      });
+      continue;
+    }
+
+    const listMatch = trimmed.match(/^(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?(.+)$/);
+    if (listMatch) {
+      flushParagraph();
+      currentList.push(listMatch[1].trim());
+      continue;
+    }
+
+    flushList();
+    currentParagraph.push(trimmed);
+  }
+
+  flushParagraph();
+  flushList();
+
+  const candidateTitle =
+    typeof candidateMetadata.title === 'string' && candidateMetadata.title.trim()
+      ? candidateMetadata.title.trim()
+      : '';
+  const firstH1 = headings.find((h) => h.level === 1)?.text ?? '';
+  const title = candidateTitle || firstH1 || fallbackTitle;
+
+  return {
+    title,
+    bodyMarkdown: bodyMarkdown.trim(),
+    hasFrontmatter,
+    candidateMetadata,
+    quarantinedKeys,
+    headings,
+    paragraphs,
+    lists,
+    links,
+    warnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Generic JSON Dataset Classifier & Validator
+// ---------------------------------------------------------------------------
+
+export type JsonClassificationKind =
+  | 'native_backup'
+  | 'generic_dataset'
+  | 'single_record'
+  | 'invalid';
+
+export interface ValidatedJsonRecord {
+  index: number;
+  data: Record<string, unknown>;
+  quarantinedKeys: string[];
+  warnings: string[];
+}
+
+export interface InvalidJsonRecord {
+  index: number;
+  reason: string;
+}
+
+export interface JsonClassificationResult {
+  kind: JsonClassificationKind;
+  backupVersion?: number;
+  sourceContainerKey?: string;
+  validRecords: ValidatedJsonRecord[];
+  invalidRecords: InvalidJsonRecord[];
+  recognizedKeys: string[];
+  unrecognizedKeys: string[];
+  warnings: string[];
+  error?: string;
+}
+
+const KNOWN_DATASET_CONTAINER_KEYS = [
+  'sourceReferences',
+  'researchRecords',
+  'references',
+  'records',
+  'items',
+  'sources',
+  'entries',
+  'bookmarks',
+  'data',
+] as const;
+
+const RECOGNIZED_RECORD_KEYS = new Set([
+  'title',
+  'name',
+  'sourceUrl',
+  'url',
+  'link',
+  'creator',
+  'author',
+  'authorOrCreator',
+  'publisher',
+  'publisherOrPlatform',
+  'platform',
+  'sourceName',
+  'publicationDate',
+  'date',
+  'periodDescribed',
+  'regionContext',
+  'subject',
+  'category',
+  'folderName',
+  'folderPath',
+  'tags',
+  'notes',
+  'userNotes',
+  'description',
+  'originalContent',
+  'content',
+  'excerpt',
+  'referenceType',
+  'sourceType',
+  'type',
+  'copyrightStatus',
+  'usagePermission',
+  'commercialUse',
+  'attribution',
+  'rightsNotes',
+  'licenseDetails',
+  'attributionText',
+  'dateAdded',
+  'updatedAt',
+]);
+
+/**
+ * Classifies JSON text as a native Messy Inspiration backup, a generic
+ * structured dataset, a single record object, or invalid JSON.
+ * Quarantines dangerous and system/permission keys in generic datasets.
+ */
+export function classifyAndParseJsonDataset(rawText: string): JsonClassificationResult {
+  const warnings: string[] = [];
+  let parsedRaw: unknown;
+
+  try {
+    const cleanText = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+    parsedRaw = JSON.parse(cleanText);
+  } catch (err) {
+    return {
+      kind: 'invalid',
+      validRecords: [],
+      invalidRecords: [],
+      recognizedKeys: [],
+      unrecognizedKeys: [],
+      warnings,
+      error: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const sanitized = sanitizeUntrustedObject(parsedRaw);
+
+  if (sanitized === null || typeof sanitized !== 'object') {
+    return {
+      kind: 'invalid',
+      validRecords: [],
+      invalidRecords: [],
+      recognizedKeys: [],
+      unrecognizedKeys: [],
+      warnings,
+      error: 'JSON root must be an object or an array of objects.',
+    };
+  }
+
+  // Native Messy Inspiration backup detection
+  if (!Array.isArray(sanitized)) {
+    const obj = sanitized as Record<string, unknown>;
+    const isNativeBackup =
+      obj.appName === NATIVE_BACKUP_APP_NAME ||
+      obj.schemaId === NATIVE_BACKUP_SCHEMA_ID;
+    if (isNativeBackup) {
+      const rawVersion = obj.exportVersion;
+      const version =
+        rawVersion === undefined || rawVersion === null
+          ? 1
+          : typeof rawVersion === 'number' && Number.isFinite(rawVersion)
+            ? Math.floor(rawVersion)
+            : NaN;
+      if (
+        Number.isNaN(version) ||
+        version < 1 ||
+        version > MAX_SUPPORTED_BACKUP_VERSION
+      ) {
+        return {
+          kind: 'invalid',
+          backupVersion: Number.isNaN(version) ? undefined : version,
+          validRecords: [],
+          invalidRecords: [],
+          recognizedKeys: [],
+          unrecognizedKeys: [],
+          warnings,
+          error: `Unsupported native backup version: ${String(rawVersion)}.`,
+        };
+      }
+      return {
+        kind: 'native_backup',
+        backupVersion: version,
+        validRecords: [],
+        invalidRecords: [],
+        recognizedKeys: [],
+        unrecognizedKeys: [],
+        warnings,
+      };
+    }
+  }
+
+  // Generic dataset or single record extraction
+  let kind: JsonClassificationKind = 'generic_dataset';
+  let sourceContainerKey: string | undefined;
+  let items: unknown[] = [];
+
+  if (Array.isArray(sanitized)) {
+    items = sanitized;
+  } else {
+    const obj = sanitized as Record<string, unknown>;
+    const matchedKey = KNOWN_DATASET_CONTAINER_KEYS.find((k) => Array.isArray(obj[k]));
+    if (matchedKey) {
+      sourceContainerKey = matchedKey;
+      items = obj[matchedKey] as unknown[];
+    } else {
+      kind = 'single_record';
+      items = [obj];
+    }
+  }
+
+  if (items.length === 0) {
+    return {
+      kind: 'invalid',
+      sourceContainerKey,
+      validRecords: [],
+      invalidRecords: [],
+      recognizedKeys: [],
+      unrecognizedKeys: [],
+      warnings,
+      error: 'JSON dataset contains no records.',
+    };
+  }
+
+  const validRecords: ValidatedJsonRecord[] = [];
+  const invalidRecords: InvalidJsonRecord[] = [];
+  const recognizedSet = new Set<string>();
+  const unrecognizedSet = new Set<string>();
+
+  for (let i = 0; i < items.length; i++) {
+    const entry = items[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      invalidRecords.push({
+        index: i,
+        reason: `Item at index ${i} is not a JSON object.`,
+      });
+      continue;
+    }
+
+    const rawObj = entry as Record<string, unknown>;
+    const cleanData: Record<string, unknown> = {};
+    const quarantinedKeys: string[] = [];
+    const itemWarnings: string[] = [];
+
+    for (const key of Object.keys(rawObj)) {
+      if (UNTRUSTED_QUARANTINED_KEYS.has(key)) {
+        quarantinedKeys.push(key);
+        itemWarnings.push(
+          `Quarantined restricted field "${key}" from generic JSON import.`
+        );
+        continue;
+      }
+      if (RECOGNIZED_RECORD_KEYS.has(key)) {
+        recognizedSet.add(key);
+      } else {
+        unrecognizedSet.add(key);
+      }
+      cleanData[key] = rawObj[key];
+    }
+
+    const urlCandidate = String(
+      cleanData.sourceUrl ?? cleanData.url ?? cleanData.link ?? ''
+    ).trim();
+    if (urlCandidate && !isSafeHttpUrl(urlCandidate)) {
+      invalidRecords.push({
+        index: i,
+        reason: `Item at index ${i} contains an invalid or unsupported URL scheme: "${urlCandidate}".`,
+      });
+      continue;
+    }
+
+    if (Object.keys(cleanData).length === 0) {
+      invalidRecords.push({
+        index: i,
+        reason: `Item at index ${i} contains no usable fields.`,
+      });
+      continue;
+    }
+
+    validRecords.push({
+      index: i,
+      data: cleanData,
+      quarantinedKeys,
+      warnings: itemWarnings,
+    });
+  }
+
+  if (validRecords.length === 0 && invalidRecords.length > 0) {
+    warnings.push('No valid records could be extracted from the JSON file.');
+  }
+
+  return {
+    kind,
+    sourceContainerKey,
+    validRecords,
+    invalidRecords,
+    recognizedKeys: Array.from(recognizedSet),
+    unrecognizedKeys: Array.from(unrecognizedSet),
+    warnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4. Safe ZIP Archive Inspector (Pre-Extraction Header Scan + Runtime Caps)
+// ---------------------------------------------------------------------------
+
+export interface ZipSecurityViolation {
+  code:
+    | 'entry_count_exceeded'
+    | 'file_size_exceeded'
+    | 'total_size_exceeded'
+    | 'compression_ratio_exceeded'
+    | 'symlink_forbidden'
+    | 'path_unsafe'
+    | 'encrypted_entry_forbidden'
+    | 'malformed_archive';
+  entryPath?: string;
+  message: string;
+}
+
+export interface InspectedZipEntry {
+  rawName: string;
+  normalizedPath: string;
+  fileName: string;
+  folderPath: string[];
+  folderName: string;
+  kind: BulkImportEntryKind;
+  compressedSize: number;
+  uncompressedSize: number;
+  compressionRatio: number;
+}
+
+export interface ZipInspectionReport {
+  ok: boolean;
+  archiveKind: 'native_backup' | 'generic_archive' | 'invalid';
+  backupVersion?: number;
+  totalEntries: number;
+  totalCompressedBytes: number;
+  totalUncompressedBytes: number;
+  entries: InspectedZipEntry[];
+  directoryCount: number;
+  unsupportedCount: number;
+  securityViolations: ZipSecurityViolation[];
+  warnings: string[];
+  limitsUsed: ZipSafetyLimits;
+}
+
+interface RawCentralDirSummary {
+  ok: boolean;
+  entries: Array<{
+    name: string;
+    compressedSize: number;
+    uncompressedSize: number;
+    flags: number;
+    isSymlink: boolean;
+  }>;
+  violations: ZipSecurityViolation[];
+}
+
+const EOCD_SIGNATURE = 0x06054b50;
+const CDFH_SIGNATURE = 0x02014b50;
+const ZIP64_MARKER_32 = 0xffffffff;
+const ZIP64_MARKER_16 = 0xffff;
+const S_IFMT = 0o170000;
+const S_IFLNK = 0o120000;
+
+/**
+ * Parses the ZIP Central Directory directly BEFORE invoking JSZip.loadAsync
+ * so zip-bombs, huge entry counts, symlinks, encrypted entries, and path
+ * traversal are rejected before JSZip allocates entry objects or inflates data.
+ */
+function scanZipCentralDirectory(
+  bytes: Uint8Array,
+  limits: ZipSafetyLimits
+): RawCentralDirSummary {
+  const violations: ZipSecurityViolation[] = [];
+  const entries: RawCentralDirSummary['entries'] = [];
+
+  if (bytes.byteLength < 22) {
+    violations.push({
+      code: 'malformed_archive',
+      message: 'File is too small to be a valid ZIP archive.',
+    });
+    return { ok: false, entries, violations };
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const minEocdOffset = Math.max(0, bytes.byteLength - (22 + 65535));
+  let eocdOffset = -1;
+
+  for (let i = bytes.byteLength - 22; i >= minEocdOffset; i--) {
+    if (view.getUint32(i, true) === EOCD_SIGNATURE) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset < 0) {
+    violations.push({
+      code: 'malformed_archive',
+      message: 'ZIP End-of-Central-Directory signature not found.',
+    });
+    return { ok: false, entries, violations };
+  }
+
+  const totalEntriesDeclared = view.getUint16(eocdOffset + 10, true);
+  const cdSize = view.getUint32(eocdOffset + 12, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+
+  if (
+    totalEntriesDeclared === ZIP64_MARKER_16 ||
+    cdSize === ZIP64_MARKER_32 ||
+    cdOffset === ZIP64_MARKER_32
+  ) {
+    violations.push({
+      code: 'total_size_exceeded',
+      message: 'ZIP64 archives exceed the safe browser import size threshold.',
+    });
+    return { ok: false, entries, violations };
+  }
+
+  if (totalEntriesDeclared > limits.maxEntries) {
+    violations.push({
+      code: 'entry_count_exceeded',
+      message: `ZIP archive declares ${totalEntriesDeclared} entries, exceeding the maximum allowed (${limits.maxEntries}).`,
+    });
+    return { ok: false, entries, violations };
+  }
+
+  if (cdOffset + cdSize > bytes.byteLength) {
+    violations.push({
+      code: 'malformed_archive',
+      message: 'ZIP Central Directory extends past end of file.',
+    });
+    return { ok: false, entries, violations };
+  }
+
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let offset = cdOffset;
+  let runningUncompressed = 0;
+
+  for (let i = 0; i < totalEntriesDeclared; i++) {
+    if (offset + 46 > bytes.byteLength) {
+      violations.push({
+        code: 'malformed_archive',
+        message: 'Truncated ZIP Central Directory entry header.',
+      });
+      return { ok: false, entries, violations };
+    }
+    if (view.getUint32(offset, true) !== CDFH_SIGNATURE) {
+      violations.push({
+        code: 'malformed_archive',
+        message: 'Invalid ZIP Central Directory entry signature.',
+      });
+      return { ok: false, entries, violations };
+    }
+
+    const versionMadeBy = view.getUint16(offset + 4, true);
+    const flags = view.getUint16(offset + 8, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const uncompressedSize = view.getUint32(offset + 24, true);
+    const fileNameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    const externalAttr = view.getUint32(offset + 38, true);
+
+    const nameEnd = offset + 46 + fileNameLen;
+    const nextOffset = nameEnd + extraLen + commentLen;
+    if (nextOffset > bytes.byteLength) {
+      violations.push({
+        code: 'malformed_archive',
+        message: 'Truncated ZIP entry filename or metadata.',
+      });
+      return { ok: false, entries, violations };
+    }
+
+    const nameBytes = bytes.subarray(offset + 46, nameEnd);
+    const name = decoder.decode(nameBytes);
+
+    // Check Unix symlink bit (host OS 3 = Unix)
+    const hostOs = (versionMadeBy >>> 8) & 0xff;
+    const unixMode = (externalAttr >>> 16) & 0xffff;
+    const isSymlink =
+      (hostOs === 3 || unixMode !== 0) && (unixMode & S_IFMT) === S_IFLNK;
+
+    if (isSymlink) {
+      violations.push({
+        code: 'symlink_forbidden',
+        entryPath: name,
+        message: `Archive entry "${name}" is a symbolic link, which is forbidden for security.`,
+      });
+    }
+
+    if ((flags & 0x0001) !== 0) {
+      violations.push({
+        code: 'encrypted_entry_forbidden',
+        entryPath: name,
+        message: `Archive entry "${name}" is encrypted and cannot be safely inspected.`,
+      });
+    }
+
+    const pathCheck = validateArchiveEntryPath(name, limits.maxFolderDepth);
+    if (!pathCheck.ok) {
+      violations.push({
+        code: 'path_unsafe',
+        entryPath: name,
+        message: pathCheck.message,
+      });
+    }
+
+    if (uncompressedSize > limits.maxFileUncompressedBytes) {
+      violations.push({
+        code: 'file_size_exceeded',
+        entryPath: name,
+        message: `Archive entry "${name}" exceeds the max uncompressed file size (${Math.round(
+          limits.maxFileUncompressedBytes / (1024 * 1024)
+        )} MB).`,
+      });
+    }
+
+    runningUncompressed += uncompressedSize;
+    if (runningUncompressed > limits.maxTotalUncompressedBytes) {
+      violations.push({
+        code: 'total_size_exceeded',
+        entryPath: name,
+        message: `ZIP archive total uncompressed size exceeds the maximum allowed (${Math.round(
+          limits.maxTotalUncompressedBytes / (1024 * 1024 * 1024)
+        )} GB).`,
+      });
+      return { ok: false, entries, violations };
+    }
+
+    if (compressedSize === 0 && uncompressedSize > 0) {
+      violations.push({
+        code: 'compression_ratio_exceeded',
+        entryPath: name,
+        message: `Archive entry "${name}" reports uncompressed data with zero compressed bytes (suspicious ratio).`,
+      });
+    } else if (compressedSize > 0) {
+      const ratio = uncompressedSize / compressedSize;
+      if (ratio > limits.maxCompressionRatio) {
+        violations.push({
+          code: 'compression_ratio_exceeded',
+          entryPath: name,
+          message: `Archive entry "${name}" compression ratio (${ratio.toFixed(1)}:1) exceeds limit (${limits.maxCompressionRatio}:1).`,
+        });
+      }
+    }
+
+    entries.push({
+      name,
+      compressedSize,
+      uncompressedSize,
+      flags,
+      isSymlink,
+    });
+
+    offset = nextOffset;
+  }
+
+  return {
+    ok: violations.length === 0,
+    entries,
+    violations,
+  };
+}
+
+function getInternalZipEntrySizes(entry: JSZip.JSZipObject): {
+  compressedSize: number;
+  uncompressedSize: number;
+  unixPermissions?: number;
+} {
+  const internal = entry as unknown as {
+    _data?: { compressedSize?: number; uncompressedSize?: number };
+    unixPermissions?: number | null;
+  };
+  return {
+    compressedSize:
+      typeof internal._data?.compressedSize === 'number'
+        ? internal._data.compressedSize
+        : 0,
+    uncompressedSize:
+      typeof internal._data?.uncompressedSize === 'number'
+        ? internal._data.uncompressedSize
+        : 0,
+    unixPermissions:
+      typeof internal.unixPermissions === 'number'
+        ? internal.unixPermissions
+        : undefined,
+  };
+}
+
+/**
+ * Inspects a ZIP archive BEFORE extracting any file payloads.
+ * Enforces all Q7 safety limits, rejects path traversal/symlinks/null bytes,
+ * and distinguishes native Messy Inspiration backups from generic archives.
+ */
+export async function inspectZipArchive(
+  input: Blob | ArrayBuffer | Uint8Array,
+  overrideLimits?: Partial<ZipSafetyLimits>
+): Promise<ZipInspectionReport> {
+  const limits: ZipSafetyLimits = {
+    ...ZIP_SAFETY_LIMITS,
+    ...overrideLimits,
+  };
+
+  let bytes: Uint8Array;
+  try {
+    if (input instanceof Uint8Array) {
+      bytes = input;
+    } else if (input instanceof ArrayBuffer) {
+      bytes = new Uint8Array(input);
+    } else {
+      bytes = new Uint8Array(await input.arrayBuffer());
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      archiveKind: 'invalid',
+      totalEntries: 0,
+      totalCompressedBytes: 0,
+      totalUncompressedBytes: 0,
+      entries: [],
+      directoryCount: 0,
+      unsupportedCount: 0,
+      securityViolations: [
+        {
+          code: 'malformed_archive',
+          message: `Could not read ZIP file: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      ],
+      warnings: [],
+      limitsUsed: limits,
+    };
+  }
+
+  // Step 1: Pre-JSZip central directory security scan
+  const cdScan = scanZipCentralDirectory(bytes, limits);
+  if (!cdScan.ok) {
+    return {
+      ok: false,
+      archiveKind: 'invalid',
+      totalEntries: cdScan.entries.length,
+      totalCompressedBytes: cdScan.entries.reduce((s, e) => s + e.compressedSize, 0),
+      totalUncompressedBytes: cdScan.entries.reduce((s, e) => s + e.uncompressedSize, 0),
+      entries: [],
+      directoryCount: 0,
+      unsupportedCount: 0,
+      securityViolations: cdScan.violations,
+      warnings: [],
+      limitsUsed: limits,
+    };
+  }
+
+  // Step 2: Confirm archive via JSZip without inflating entry payloads
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(bytes);
+  } catch (err) {
+    return {
+      ok: false,
+      archiveKind: 'invalid',
+      totalEntries: 0,
+      totalCompressedBytes: 0,
+      totalUncompressedBytes: 0,
+      entries: [],
+      directoryCount: 0,
+      unsupportedCount: 0,
+      securityViolations: [
+        {
+          code: 'malformed_archive',
+          message: `Archive failed ZIP integrity check: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      ],
+      warnings: [],
+      limitsUsed: limits,
+    };
+  }
+
+  const securityViolations: ZipSecurityViolation[] = [];
+  const warnings: string[] = [];
+  const inspectedEntries: InspectedZipEntry[] = [];
+  let directoryCount = 0;
+  let unsupportedCount = 0;
+  let totalCompressedBytes = 0;
+  let totalUncompressedBytes = 0;
+
+  const allKeys = Object.keys(zip.files);
+  if (allKeys.length > limits.maxEntries) {
+    securityViolations.push({
+      code: 'entry_count_exceeded',
+      message: `ZIP archive contains ${allKeys.length} entries, exceeding the maximum allowed (${limits.maxEntries}).`,
+    });
+  }
+
+  for (const rawName of allKeys) {
+    const entry = zip.files[rawName];
+    const sizes = getInternalZipEntrySizes(entry);
+
+    if (
+      typeof sizes.unixPermissions === 'number' &&
+      (sizes.unixPermissions & S_IFMT) === S_IFLNK
+    ) {
+      securityViolations.push({
+        code: 'symlink_forbidden',
+        entryPath: rawName,
+        message: `Archive entry "${rawName}" is a symbolic link, which is forbidden.`,
+      });
+      continue;
+    }
+
+    const pathCheck = validateArchiveEntryPath(rawName, limits.maxFolderDepth);
+    if (!pathCheck.ok) {
+      securityViolations.push({
+        code: 'path_unsafe',
+        entryPath: rawName,
+        message: pathCheck.message,
+      });
+      continue;
+    }
+
+    if (entry.dir || pathCheck.isDirectory) {
+      directoryCount += 1;
+      continue;
+    }
+
+    // Ignore macOS metadata folders silently as a warning rather than treating as user assets
+    if (
+      pathCheck.segments[0] === '__MACOSX' ||
+      pathCheck.fileName === '.DS_Store'
+    ) {
+      warnings.push(`System metadata entry "${pathCheck.normalizedPath}" will be skipped.`);
+      continue;
+    }
+
+    totalCompressedBytes += sizes.compressedSize;
+    totalUncompressedBytes += sizes.uncompressedSize;
+
+    const ratio =
+      sizes.compressedSize > 0
+        ? sizes.uncompressedSize / sizes.compressedSize
+        : sizes.uncompressedSize > 0
+          ? Infinity
+          : 1;
+
+    const kind = classifyImportFileKind(pathCheck.fileName);
+    if (kind === 'unsupported') unsupportedCount += 1;
+
+    inspectedEntries.push({
+      rawName,
+      normalizedPath: pathCheck.normalizedPath,
+      fileName: pathCheck.fileName,
+      folderPath: pathCheck.folderPath,
+      folderName: pathCheck.folderName,
+      kind,
+      compressedSize: sizes.compressedSize,
+      uncompressedSize: sizes.uncompressedSize,
+      compressionRatio: Number.isFinite(ratio) ? Number(ratio.toFixed(2)) : Infinity,
+    });
+  }
+
+  if (securityViolations.length > 0) {
+    return {
+      ok: false,
+      archiveKind: 'invalid',
+      totalEntries: allKeys.length,
+      totalCompressedBytes,
+      totalUncompressedBytes,
+      entries: [],
+      directoryCount,
+      unsupportedCount,
+      securityViolations,
+      warnings,
+      limitsUsed: limits,
+    };
+  }
+
+  // Distinguish native Messy Inspiration backup (root backup.json matching appName/schemaId)
+  const backupEntry = zip.file('backup.json');
+  let archiveKind: ZipInspectionReport['archiveKind'] = 'generic_archive';
+  let backupVersion: number | undefined;
+
+  if (backupEntry) {
+    const sizes = getInternalZipEntrySizes(backupEntry);
+    if (sizes.uncompressedSize <= 32 * 1024 * 1024) {
+      try {
+        const text = await readZipEntryTextSafely(backupEntry, {
+          ...limits,
+          maxFileUncompressedBytes: Math.min(limits.maxFileUncompressedBytes, 32 * 1024 * 1024),
+        });
+        const classification = classifyAndParseJsonDataset(text);
+        if (classification.kind === 'native_backup') {
+          archiveKind = 'native_backup';
+          backupVersion = classification.backupVersion;
+        } else {
+          warnings.push(
+            'Found "backup.json", but it is not a native Messy Inspiration backup. Treating ZIP as a generic archive.'
+          );
+        }
+      } catch (err) {
+        warnings.push(
+          `Could not inspect "backup.json": ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    } else {
+      warnings.push('"backup.json" is unusually large; treating archive carefully as generic.');
+    }
+  }
+
+  return {
+    ok: true,
+    archiveKind,
+    backupVersion,
+    totalEntries: allKeys.length,
+    totalCompressedBytes,
+    totalUncompressedBytes,
+    entries: inspectedEntries,
+    directoryCount,
+    unsupportedCount,
+    securityViolations: [],
+    warnings,
+    limitsUsed: limits,
+  };
+}
+
+/**
+ * Safely reads a single JSZip entry as a Uint8Array while enforcing a hard
+ * runtime byte ceiling (protects against spoofed ZIP central directory sizes).
+ */
+export async function readZipEntryBytesSafely(
+  entry: JSZip.JSZipObject,
+  limits: Partial<ZipSafetyLimits> = {}
+): Promise<Uint8Array> {
+  const maxBytes = limits.maxFileUncompressedBytes ?? ZIP_SAFETY_LIMITS.maxFileUncompressedBytes;
+
+  // Prefer streaming byte-counter when supported so we abort BEFORE allocating huge buffers
+  const internalStream = (
+    entry as unknown as {
+      internalStream?: (type: 'uint8array') => {
+        on: (event: string, cb: (arg?: unknown) => void) => unknown;
+        resume: () => void;
+        pause: () => void;
+      };
+    }
+  ).internalStream;
+
+  if (typeof internalStream === 'function') {
+    return new Promise<Uint8Array>((resolve, reject) => {
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      let settled = false;
+      const stream = internalStream.call(entry, 'uint8array');
+
+      stream.on('data', (chunk?: unknown) => {
+        if (settled) return;
+        const arr = chunk instanceof Uint8Array ? chunk : new Uint8Array();
+        total += arr.byteLength;
+        if (total > maxBytes) {
+          settled = true;
+          stream.pause();
+          reject(
+            new Error(
+              `Entry "${entry.name}" inflated past the allowed limit (${Math.round(
+                maxBytes / (1024 * 1024)
+              )} MB).`
+            )
+          );
+          return;
+        }
+        chunks.push(arr);
+      });
+
+      stream.on('error', (err?: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      });
+
+      stream.on('end', () => {
+        if (settled) return;
+        settled = true;
+        const merged = new Uint8Array(total);
+        let pos = 0;
+        for (const c of chunks) {
+          merged.set(c, pos);
+          pos += c.byteLength;
+        }
+        resolve(merged);
+      });
+
+      stream.resume();
+    });
+  }
+
+  const out = await entry.async('uint8array');
+  if (out.byteLength > maxBytes) {
+    throw new Error(
+      `Entry "${entry.name}" inflated past the allowed limit (${Math.round(
+        maxBytes / (1024 * 1024)
+      )} MB).`
+    );
+  }
+  return out;
+}
+
+export async function readZipEntryTextSafely(
+  entry: JSZip.JSZipObject,
+  limits: Partial<ZipSafetyLimits> = {}
+): Promise<string> {
+  const bytes = await readZipEntryBytesSafely(entry, limits);
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+}

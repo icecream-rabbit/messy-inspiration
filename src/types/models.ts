@@ -138,6 +138,57 @@ export interface ChatAttachment {
   textExcerpt?: string;
 }
 
+export type AiModelErrorCategory =
+  | 'ollama_unreachable'
+  | 'network_error'
+  | 'model_unavailable'
+  | 'model_loading_timeout'
+  | 'request_queued_timeout'
+  | 'generation_stalled'
+  | 'generation_timeout'
+  | 'request_cancelled'
+  | 'invalid_response'
+  | 'empty_response'
+  | 'insufficient_resources'
+  | 'http_error'
+  | 'missing_model'
+  | 'offline_cloud';
+
+export type AiRequestLifecycleStage =
+  | 'connecting'
+  | 'model_loading'
+  | 'request_queued'
+  | 'thinking'
+  | 'generating'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface AiTimeoutConfig {
+  /** Max time to wait for initial HTTP response headers (covers queueing & cold model load). */
+  firstResponseTimeoutMs?: number;
+  /** Max silence between streaming chunks once response headers arrive. */
+  idleGenerationTimeoutMs?: number;
+  /** Absolute safety ceiling across the entire request. */
+  maxTotalTimeoutMs?: number;
+  /** Delay before probing Ollama /api/ps & /api/tags while waiting on headers. */
+  statusProbeDelayMs?: number;
+  /** Timeout for lightweight read-only Ollama status probes. */
+  statusProbeTimeoutMs?: number;
+}
+
+export interface BuddyRequestProgress {
+  requestId: string;
+  stage: AiRequestLifecycleStage;
+  modelLabel: string;
+  startedAt: number;
+  elapsedMs: number;
+  firstByteMs?: number;
+  firstTokenMs?: number;
+  chunkCount: number;
+  partialText?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -152,6 +203,7 @@ export interface ChatMessage {
   retrievedSources?: BuddyContextSourceRef[];
   isError?: boolean;
   errorReason?: string;
+  errorCategory?: AiModelErrorCategory;
   retryPromptText?: string;
 }
 
@@ -507,6 +559,8 @@ export interface AiConnectionProfile {
   lastTestSuccess?: boolean;
   lastTestMessage?: string;
   notes: string;
+  /** Optional per-connection timeout overrides (falls back to safe local/remote defaults). */
+  timeoutConfig?: AiTimeoutConfig;
   createdAt: number;
   origin?: RecordOrigin;
 }

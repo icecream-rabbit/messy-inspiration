@@ -785,16 +785,21 @@ test('Scenario F: Single shared IndexedDB, non-destructive migrations, abort han
 
   // App.tsx mode switch sets runtime guard synchronously, aborts in-flight Buddy calls, and never clears DB
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
-  const switchMatch = appSrc.match(/const handleChangeWorkspaceMode = useCallback\(([\s\S]*?)\n\s*\}, \[\]\);/);
+  const switchMatch = appSrc.match(/const handleChangeWorkspaceMode = useCallback\(([\s\S]*?)\n\s*\}, \[cancelAllBuddyRequests\]\);/);
   assert(Boolean(switchMatch), 'handleChangeWorkspaceMode exists in App.tsx');
   const switchBody = switchMatch![1];
+  const cancelAllMatch = appSrc.match(/const cancelAllBuddyRequests = useCallback\(([\s\S]*?)\n\s*\}, \[\]\);/);
+  assert(Boolean(cancelAllMatch), 'cancelAllBuddyRequests helper exists in App.tsx');
+  const cancelAllBody = cancelAllMatch![1];
   assert(
     switchBody.indexOf('setRuntimeWorkspaceMode(nextMode);') !== -1 &&
       switchBody.indexOf('setRuntimeWorkspaceMode(nextMode);') < switchBody.indexOf('setWorkspaceMode(nextMode);'),
     'setRuntimeWorkspaceMode runs synchronously before setWorkspaceMode'
   );
   assert(
-    switchBody.includes('buddyAbortControllersRef.current') && switchBody.includes('ctrl.abort()'),
+    switchBody.includes('cancelAllBuddyRequests()') &&
+      cancelAllBody.includes('buddyAbortControllersRef.current') &&
+      cancelAllBody.includes('ctrl.abort()'),
     'Switching to Anti-AI Mode aborts in-flight AI Buddy requests'
   );
   assert(

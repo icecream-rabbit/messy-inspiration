@@ -27,6 +27,7 @@ import {
   Shield,
   ShieldOff,
   SlidersHorizontal,
+  Square,
   Star,
   Tag,
   Trash2,
@@ -36,8 +37,10 @@ import {
 import { useI18n } from '../../i18n/I18nContext';
 import {
   AiConnectionProfile,
+  AiModelErrorCategory,
   ArchiveRecord,
   BuddyContextSourceType,
+  BuddyRequestProgress,
   CanvasItem,
   ChatAttachment,
   ChatFolder,
@@ -86,6 +89,8 @@ interface ChatPanelProps {
   ) => void;
   onClearThreadMessages: (threadId: string) => void;
   onRetryOfflineMessage?: (threadId: string, messageId: string) => void;
+  onCancelRequest?: (threadId: string) => void;
+  activeRequestProgress?: BuddyRequestProgress;
   isSending?: boolean;
   connectionMode: 'mock' | 'connected';
   connectedModelLabel?: string;
@@ -175,6 +180,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onSendMessage,
   onClearThreadMessages,
   onRetryOfflineMessage,
+  onCancelRequest,
+  activeRequestProgress,
   isSending = false,
   connectionMode,
   connectedModelLabel,
@@ -203,6 +210,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [copyFailedMsgId, setCopyFailedMsgId] = useState<string | null>(null);
 
+  const [elapsedSecs, setElapsedSecs] = useState(0);
+
+  useEffect(() => {
+    if (!isSending) {
+      setElapsedSecs(0);
+      return;
+    }
+    const startMs = activeRequestProgress?.startedAt ?? Date.now();
+    const tick = () => {
+      setElapsedSecs(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [isSending, activeRequestProgress?.startedAt]);
+
   const buddyUiCopy = useMemo(() => {
     const map: Record<
       typeof language,
@@ -214,7 +237,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingForModel: string;
         waitingHintLocal: string;
         sendingBtn: string;
+        stopBtn: string;
         errorBadge: string;
+        stages: Record<string, string>;
+        errorBadges: Partial<Record<AiModelErrorCategory, string>>;
       }
     > = {
       en: {
@@ -225,7 +251,28 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingForModel: 'Waiting for response...',
         waitingHintLocal: 'Generating with local model',
         sendingBtn: 'Sending...',
+        stopBtn: 'Stop',
         errorBadge: 'Request failed',
+        stages: {
+          connecting: 'Connecting to model...',
+          model_loading: 'Loading model into memory...',
+          request_queued: 'Waiting in server queue...',
+          thinking: 'Model is thinking...',
+          generating: 'Generating response...',
+        },
+        errorBadges: {
+          ollama_unreachable: 'Server unreachable',
+          model_unavailable: 'Model unavailable',
+          model_loading_timeout: 'Model load timeout',
+          request_queued_timeout: 'Queue timeout',
+          generation_stalled: 'No output received',
+          generation_timeout: 'Generation timeout',
+          insufficient_resources: 'Insufficient resources',
+          invalid_response: 'Incomplete response',
+          empty_response: 'Empty response',
+          missing_model: 'No model selected',
+          offline_cloud: 'Offline',
+        },
       },
       'zh-TW': {
         copy: '複製',
@@ -235,7 +282,28 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingForModel: '正在等待模型回應...',
         waitingHintLocal: '正在由本機模型產生回覆',
         sendingBtn: '處理中...',
+        stopBtn: '停止',
         errorBadge: '回應失敗',
+        stages: {
+          connecting: '正在連線至模型...',
+          model_loading: '模型正在載入記憶體...',
+          request_queued: '正在伺服器佇列等待...',
+          thinking: '模型正在思考中...',
+          generating: '正在生成回覆...',
+        },
+        errorBadges: {
+          ollama_unreachable: '無法連線服務',
+          model_unavailable: '找不到模型',
+          model_loading_timeout: '模型載入逾時',
+          request_queued_timeout: '佇列等待逾時',
+          generation_stalled: '未收到模型輸出',
+          generation_timeout: '生成逾時',
+          insufficient_resources: '記憶體／資源不足',
+          invalid_response: '回覆格式不完整',
+          empty_response: '模型回傳空白',
+          missing_model: '未選擇模型',
+          offline_cloud: '目前離線',
+        },
       },
       'zh-CN': {
         copy: '复制',
@@ -245,7 +313,28 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingForModel: '正在等待模型响应...',
         waitingHintLocal: '正在由本地模型生成回复',
         sendingBtn: '处理中...',
+        stopBtn: '停止',
         errorBadge: '响应失败',
+        stages: {
+          connecting: '正在连接模型...',
+          model_loading: '模型正在加载到内存...',
+          request_queued: '正在服务器队列等待...',
+          thinking: '模型正在思考...',
+          generating: '正在生成回复...',
+        },
+        errorBadges: {
+          ollama_unreachable: '无法连接服务',
+          model_unavailable: '未找到模型',
+          model_loading_timeout: '模型加载超时',
+          request_queued_timeout: '队列等待超时',
+          generation_stalled: '未收到输出',
+          generation_timeout: '生成超时',
+          insufficient_resources: '内存/资源不足',
+          invalid_response: '响应不完整',
+          empty_response: '返回空白',
+          missing_model: '未选择模型',
+          offline_cloud: '当前离线',
+        },
       },
       ja: {
         copy: 'コピー',
@@ -255,7 +344,28 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingForModel: 'モデルの応答を待っています...',
         waitingHintLocal: 'ローカルモデルで生成中',
         sendingBtn: '処理中...',
+        stopBtn: '停止',
         errorBadge: '応答エラー',
+        stages: {
+          connecting: 'モデルに接続中...',
+          model_loading: 'モデルを読み込み中...',
+          request_queued: 'サーバーの順番待ち中...',
+          thinking: 'モデルが思考中...',
+          generating: '応答を生成中...',
+        },
+        errorBadges: {
+          ollama_unreachable: 'サーバーに接続不可',
+          model_unavailable: 'モデル未検出',
+          model_loading_timeout: '読み込みタイムアウト',
+          request_queued_timeout: '待機キュータイムアウト',
+          generation_stalled: '出力なし',
+          generation_timeout: '生成タイムアウト',
+          insufficient_resources: 'リソース不足',
+          invalid_response: '不完全な応答',
+          empty_response: '空の応答',
+          missing_model: 'モデル未選択',
+          offline_cloud: 'オフライン',
+        },
       },
       ko: {
         copy: '복사',
@@ -265,7 +375,28 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingForModel: '모델 응답을 기다리는 중...',
         waitingHintLocal: '로컬 모델에서 생성 중',
         sendingBtn: '처리 중...',
+        stopBtn: '중지',
         errorBadge: '응답 실패',
+        stages: {
+          connecting: '모델에 연결 중...',
+          model_loading: '모델을 불러오는 중...',
+          request_queued: '서버 대기열에서 대기 중...',
+          thinking: '모델이 추론 중...',
+          generating: '응답 생성 중...',
+        },
+        errorBadges: {
+          ollama_unreachable: '서버 연결 불가',
+          model_unavailable: '모델 없음',
+          model_loading_timeout: '모델 로드 시간 초과',
+          request_queued_timeout: '대기열 시간 초과',
+          generation_stalled: '출력 없음',
+          generation_timeout: '생성 시간 초과',
+          insufficient_resources: '리소스 부족',
+          invalid_response: '불완전한 응답',
+          empty_response: '빈 응답',
+          missing_model: '모델 미선택',
+          offline_cloud: '오프라인',
+        },
       },
     };
     return map[language] ?? map['zh-TW'];
@@ -2217,7 +2348,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       {msg.isError && (
                         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 mb-1">
                           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                          <span>{buddyUiCopy.errorBadge}</span>
+                          <span>
+                            {(msg.errorCategory &&
+                              buddyUiCopy.errorBadges[msg.errorCategory]) ||
+                              buddyUiCopy.errorBadge}
+                          </span>
                         </div>
                       )}
                       <ReadableMessageBody content={msg.content} inverted={isUser} />
@@ -2373,27 +2508,55 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               );
             })
           )}
-          {isSending && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex flex-col items-start"
-            >
-              <div className="inline-flex items-center gap-2.5 max-w-[92%] sm:max-w-[88%] rounded-xl px-3.5 py-2.5 bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 text-[12.5px] text-[#4F4D47] dark:text-[#C2BEB5]">
-                <Loader2 className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] animate-spin shrink-0" />
-                <span className="wrap-anywhere">
-                  {connectionMode === 'connected' && connectedModelLabel
-                    ? `${buddyUiCopy.waitingForModel} (${connectedModelLabel})`
-                    : buddyUiCopy.waitingForModel}
-                </span>
+          {isSending && (() => {
+            const stageKey = activeRequestProgress?.stage;
+            const stageLabel =
+              (stageKey && buddyUiCopy.stages[stageKey]) || buddyUiCopy.waitingForModel;
+            const modelDisplay =
+              activeRequestProgress?.modelLabel || connectedModelLabel;
+            const partialText = activeRequestProgress?.partialText;
+            return (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-col items-start gap-1.5 max-w-[92%] sm:max-w-[88%]"
+              >
+                <div className="flex flex-wrap items-center gap-2 rounded-xl px-3.5 py-2.5 bg-white dark:bg-[#232421] border border-[#1E1F1C]/10 dark:border-white/10 text-[12.5px] text-[#4F4D47] dark:text-[#C2BEB5]">
+                  <Loader2 className="w-3.5 h-3.5 text-[#2F5E4E] dark:text-[#78C4A8] animate-spin shrink-0" />
+                  <span className="wrap-anywhere">
+                    {connectionMode === 'connected' && modelDisplay
+                      ? `${stageLabel} (${modelDisplay})`
+                      : stageLabel}
+                  </span>
+                  {elapsedSecs > 0 && (
+                    <span className="text-[11px] text-[#7A7770] dark:text-[#9D9A93] font-tabular">
+                      {elapsedSecs}s
+                    </span>
+                  )}
+                  {onCancelRequest && activeThread && (
+                    <button
+                      type="button"
+                      onClick={() => onCancelRequest(activeThread.id)}
+                      className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded-md border border-[#1E1F1C]/15 dark:border-white/15 hover:bg-[#F6F5F0] dark:hover:bg-white/10 text-[11px] font-medium text-[#4F4D47] dark:text-[#ECEAE4] cursor-pointer"
+                    >
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                      <span>{buddyUiCopy.stopBtn}</span>
+                    </button>
+                  )}
+                </div>
+                {partialText && (
+                  <div className="w-full rounded-xl px-3.5 py-2.5 bg-white dark:bg-[#232421] border border-[#2F5E4E]/20 dark:border-[#78C4A8]/25 text-[#1E1F1C] dark:text-[#ECEAE4]">
+                    <ReadableMessageBody content={partialText} />
+                  </div>
+                )}
+                {connectionMode === 'connected' && isLocalBuddyModel && !partialText && (
+                  <span className="px-1 text-[10.5px] text-[#7A7770] dark:text-[#9D9A93]">
+                    {buddyUiCopy.waitingHintLocal}
+                  </span>
+                )}
               </div>
-              {connectionMode === 'connected' && isLocalBuddyModel && (
-                <span className="mt-1 px-1 text-[10.5px] text-[#7A7770] dark:text-[#9D9A93]">
-                  {buddyUiCopy.waitingHintLocal}
-                </span>
-              )}
-            </div>
-          )}
+            );
+          })()}
           <div ref={messageEndRef} />
         </div>
 
@@ -2455,28 +2618,39 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <span>{t.chat.attachFilesBtn}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleSend}
-              disabled={
-                Boolean(activeThread?.isArchived) ||
-                isSending ||
-                (!inputValue.trim() && pendingAttachments.length === 0)
-              }
-              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] text-white hover:bg-[#264D40] disabled:opacity-40 transition-colors cursor-pointer"
-            >
-              {isSending ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>{buddyUiCopy.sendingBtn}</span>
-                </>
-              ) : (
-                <>
-                  <span>{t.chat.sendBtn}</span>
-                  <Send className="w-3.5 h-3.5" />
-                </>
-              )}
-            </button>
+            {isSending && onCancelRequest && activeThread ? (
+              <button
+                type="button"
+                onClick={() => onCancelRequest(activeThread.id)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md border border-[#1E1F1C]/20 dark:border-white/20 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>{buddyUiCopy.stopBtn}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSend}
+                disabled={
+                  Boolean(activeThread?.isArchived) ||
+                  isSending ||
+                  (!inputValue.trim() && pendingAttachments.length === 0)
+                }
+                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#2F5E4E] text-white hover:bg-[#264D40] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                {isSending ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{buddyUiCopy.sendingBtn}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{t.chat.sendBtn}</span>
+                    <Send className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>

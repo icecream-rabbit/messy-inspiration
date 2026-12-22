@@ -1,9 +1,12 @@
 import {
   AiConnectionProfile,
   AiFeatureRouting,
+  AiModelErrorCategory,
+  AiTimeoutConfig,
   AppLanguage,
   ArchiveRecord,
   BuddyContextSourceRef,
+  BuddyRequestProgress,
   CanvasItem,
   ChatAttachment,
   ChatMessage,
@@ -23,6 +26,7 @@ import {
   retrieveAuthorisedBuddyContext,
   RetrievedContextUnit,
 } from './buddyContextService';
+import { executeChatCompletionRequest } from './localModelClient';
 import { generateSimulatedBuddyReply } from './mockAiBuddy';
 import { assertAiModeAllowed, isAiModeRuntimeAllowed } from './workspaceMode';
 
@@ -326,6 +330,171 @@ function formatMockRetrievedContextSection(params: {
   return lines.join('\n');
 }
 
+function formatBuddyModelErrorMessage(params: {
+  language: AppLanguage;
+  category: AiModelErrorCategory;
+  model: string;
+  timedOutAfterMs?: number;
+  httpStatus?: number;
+}): string {
+  const { language, category, model, timedOutAfterMs, httpStatus } = params;
+  const secs = timedOutAfterMs ? `${Math.round(timedOutAfterMs / 1000)}s` : '';
+  const zhSecs = timedOutAfterMs ? `${Math.round(timedOutAfterMs / 1000)} 秒` : '';
+  const jaSecs = timedOutAfterMs ? `${Math.round(timedOutAfterMs / 1000)}秒` : '';
+  const koSecs = timedOutAfterMs ? `${Math.round(timedOutAfterMs / 1000)}초` : '';
+  const statusLabel = httpStatus ? `HTTP ${httpStatus}` : '';
+
+  const messages: Record<AppLanguage, Record<AiModelErrorCategory, string>> = {
+    en: {
+      ollama_unreachable:
+        'Could not reach your local model server (Ollama / LM Studio). Confirm it is running and allows requests from this browser, then retry.',
+      network_error:
+        'Network error while contacting the model endpoint. Check the endpoint URL and connection status, then retry.',
+      model_unavailable:
+        `The selected model ("${model}") is not available on the server. Confirm it is pulled/loaded in Settings → AI Connections, then retry.`,
+      model_loading_timeout:
+        `Timed out while the model ("${model}") was still loading into memory${secs ? ` (${secs})` : ''}. Larger models or switching models can take longer on the first run—retry once loading finishes.`,
+      request_queued_timeout:
+        `Timed out while waiting in the model server queue${secs ? ` (${secs})` : ''}. Another browser or request may be using the local server—wait for it to finish and retry.`,
+      generation_stalled:
+        `The model accepted the request ("${model}") but stopped before sending any output${secs ? ` (${secs})` : ''}. Retry or switch to another model.`,
+      generation_timeout:
+        `Request timed out${secs ? ` after ${secs}` : ''} while waiting for "${model}". Check whether the local model server is busy or still generating, then retry.`,
+      request_cancelled: 'Generation was cancelled.',
+      invalid_response:
+        `Received an incomplete or unsupported response from "${model}" (for example, reasoning ended without a final reply). Try retrying or switching models.`,
+      empty_response:
+        `The model ("${model}") returned an empty reply. Retry your message or check the selected model.`,
+      insufficient_resources:
+        `The local model server reported insufficient memory or resources while running "${model}". Try closing other model sessions or switching to a smaller model.`,
+      http_error:
+        `The model server returned an error${statusLabel ? ` (${statusLabel})` : ''}. Check the server status and endpoint settings, then retry.`,
+      missing_model:
+        'No model is selected for this connection yet. Open Settings → AI Connections to choose a model from your endpoint, then retry.',
+      offline_cloud:
+        'The selected cloud AI connection requires an internet connection. Your message is saved locally and can be retried when online.',
+    },
+    'zh-TW': {
+      ollama_unreachable:
+        '無法連線到本機模型服務（Ollama / LM Studio）。請確認服務正在執行且允許瀏覽器連線後再重試。',
+      network_error:
+        '連線到模型端點時發生網路錯誤。請確認端點網址與網路狀態後再重試。',
+      model_unavailable:
+        `模型伺服器找不到所選模型「${model}」。請在「設定 → AI 連線設定」確認模型已安裝並重新選擇。`,
+      model_loading_timeout:
+        `等待模型「${model}」載入記憶體逾時${zhSecs ? `（${zhSecs}）` : ''}。首次載入或切換模型可能需要較久時間，請待載入完成後再重試。`,
+      request_queued_timeout:
+        `請求在模型伺服器佇列中等待逾時${zhSecs ? `（${zhSecs}）` : ''}。可能有其他瀏覽器或請求正在佔用本機模型，請稍候再重試。`,
+      generation_stalled:
+        `模型「${model}」已接收請求，但在${zhSecs || '等待期間'}內未產生任何輸出。請重試或改用其他模型。`,
+      generation_timeout:
+        `等待模型「${model}」回應逾時${zhSecs ? `（超過 ${zhSecs}）` : ''}。請確認本機模型服務是否忙碌或仍在運算中，然後再重試。`,
+      request_cancelled: '已取消此次生成。',
+      invalid_response:
+        `模型「${model}」回傳的內容格式不完整或無法解析（例如思考流程結束但未輸出最終回覆）。請重試或切換模型。`,
+      empty_response:
+        `模型「${model}」回傳空白內容。請重試或檢查所選模型狀態。`,
+      insufficient_resources:
+        `本機模型服務執行「${model}」時回報記憶體或資源不足。請先結束其他佔用資源的對話或改用較小的模型。`,
+      http_error:
+        `模型伺服器回傳錯誤${statusLabel ? `（${statusLabel}）` : ''}。請檢查服務狀態與端點設定後再重試。`,
+      missing_model:
+        '尚未為此連線選擇預設模型。請前往「設定 → AI 連線設定」從下拉選單選擇模型後再重試。',
+      offline_cloud:
+        '目前選擇的雲端 AI 連線需要網路連線。你的訊息已保存在本機，恢復連線後可重試。',
+    },
+    'zh-CN': {
+      ollama_unreachable:
+        '无法连接到本地模型服务（Ollama / LM Studio）。请确认服务正在运行且允许浏览器访问后再重试。',
+      network_error:
+        '连接到模型端点时发生网络错误。请确认端点地址与网络状态后再重试。',
+      model_unavailable:
+        `模型服务器未找到所选模型“${model}”。请在“设置 → AI 连接设置”确认模型已安装并重新选择。`,
+      model_loading_timeout:
+        `等待模型“${model}”加载到内存超时${zhSecs ? `（${zhSecs}）` : ''}。首次加载或切换模型可能需要更久，请待加载完成后再重试。`,
+      request_queued_timeout:
+        `请求在模型服务器队列中等待超时${zhSecs ? `（${zhSecs}）` : ''}。可能有其他浏览器或请求正在占用本地模型，请稍后再重试。`,
+      generation_stalled:
+        `模型“${model}”已接收请求，但在${zhSecs || '等待期间'}内未产生任何输出。请重试或更换其他模型。`,
+      generation_timeout:
+        `等待模型“${model}”响应超时${zhSecs ? `（超过 ${zhSecs}）` : ''}。请确认本地模型服务是否忙碌或仍在生成中，然后再重试。`,
+      request_cancelled: '已取消本次生成。',
+      invalid_response:
+        `模型“${model}”返回的响应格式不完整或不受支持（例如推理结束但未输出最终回复）。请重试或切换模型。`,
+      empty_response:
+        `模型“${model}”返回了空内容。请重试或检查所选模型状态。`,
+      insufficient_resources:
+        `本地模型服务运行“${model}”时报告内存或资源不足。请先关闭其他占用资源的会话或改用更小的模型。`,
+      http_error:
+        `模型服务器返回错误${statusLabel ? `（${statusLabel}）` : ''}。请检查服务状态与端点设置后再重试。`,
+      missing_model:
+        '尚未为此连接选择默认模型。请前往“设置 → AI 连接设置”从下拉菜单选择模型后再重试。',
+      offline_cloud:
+        '当前选择的云端 AI 连接需要网络。你的消息已保存在本地，恢复连接后可重试。',
+    },
+    ja: {
+      ollama_unreachable:
+        'ローカルモデルサーバー（Ollama / LM Studio）に接続できませんでした。起動状態とブラウザからの接続許可を確認して再試行してください。',
+      network_error:
+        'モデルエンドポイントへの接続中にネットワークエラーが発生しました。URL と接続状態を確認してください。',
+      model_unavailable:
+        `選択されたモデル「${model}」がサーバーに見つかりません。「設定 → AI 接続設定」でモデルを確認してください。`,
+      model_loading_timeout:
+        `モデル「${model}」の読み込み待ちがタイムアウトしました${jaSecs ? `（${jaSecs}）` : ''}。初回ロードや切り替えには時間がかかることがあります。`,
+      request_queued_timeout:
+        `モデルサーバーの待機キューでタイムアウトしました${jaSecs ? `（${jaSecs}）` : ''}。別のブラウザやリクエストが処理中の可能性があります。`,
+      generation_stalled:
+        `モデル「${model}」はリクエストを受信しましたが、${jaSecs || '一定時間'}出力がありませんでした。再試行するかモデルを切り替えてください。`,
+      generation_timeout:
+        `モデル「${model}」の応答がタイムアウトしました${jaSecs ? `（${jaSecs}）` : ''}。サーバーの負荷や生成状況を確認して再試行してください。`,
+      request_cancelled: '生成をキャンセルしました。',
+      invalid_response:
+        `モデル「${model}」から不完全または非対応の応答を受信しました。再試行するかモデルを切り替えてください。`,
+      empty_response:
+        `モデル「${model}」が空の応答を返しました。再試行するかモデルの状態を確認してください。`,
+      insufficient_resources:
+        `「${model}」の実行中にメモリまたはリソース不足が報告されました。他のセッションを閉じるか、小さいモデルをお試しください。`,
+      http_error:
+        `モデルサーバーがエラーを返しました${statusLabel ? `（${statusLabel}）` : ''}。サーバー状態と設定を確認して再試行してください。`,
+      missing_model:
+        'この接続のモデルがまだ選択されていません。「設定 → AI 接続設定」でモデルを選択してから再試行してください。',
+      offline_cloud:
+        '選択したクラウド AI はインターネット接続が必要です。メッセージはローカルに保存されています。',
+    },
+    ko: {
+      ollama_unreachable:
+        '로컬 모델 서버(Ollama / LM Studio)에 연결할 수 없습니다. 서버가 실행 중이며 브라우저 접근이 허용되어 있는지 확인해 주세요.',
+      network_error:
+        '모델 엔드포인트 연결 중 네트워크 오류가 발생했습니다. URL과 연결 상태를 확인해 주세요.',
+      model_unavailable:
+        `선택한 모델("${model}")을 서버에서 찾을 수 없습니다. 설정 → AI 연결 설정에서 설치된 모델을 선택해 주세요.`,
+      model_loading_timeout:
+        `모델("${model}")을 메모리에 불러오는 중 시간이 초과되었습니다${koSecs ? ` (${koSecs})` : ''}. 첫 실행이나 모델 전환 시 시간이 더 걸릴 수 있습니다.`,
+      request_queued_timeout:
+        `모델 서버 대기열에서 대기 시간이 초과되었습니다${koSecs ? ` (${koSecs})` : ''}. 다른 브라우저나 요청이 로컬 모델을 사용 중일 수 있습니다.`,
+      generation_stalled:
+        `모델("${model}")이 요청을 받았지만 ${koSecs || '일정 시간'} 동안 출력이 없었습니다. 다시 시도하거나 다른 모델을 선택해 주세요.`,
+      generation_timeout:
+        `모델("${model}") 응답 대기 시간이 초과되었습니다${koSecs ? ` (${koSecs})` : ''}. 로컬 모델 서버 상태를 확인한 후 다시 시도해 주세요.`,
+      request_cancelled: '생성이 취소되었습니다.',
+      invalid_response:
+        `모델("${model}")에서 불완전하거나 지원되지 않는 응답을 받았습니다. 다시 시도하거나 모델을 변경해 주세요.`,
+      empty_response:
+        `모델("${model}")이 빈 응답을 반환했습니다. 다시 시도하거나 모델 상태를 확인해 주세요.`,
+      insufficient_resources:
+        `"${model}" 실행 중 메모리 또는 리소스가 부족하다는 오류가 보고되었습니다. 다른 세션을 닫거나 더 작은 모델을 사용해 주세요.`,
+      http_error:
+        `모델 서버에서 오류가 반환되었습니다${statusLabel ? ` (${statusLabel})` : ''}. 서버 상태와 설정을 확인해 주세요.`,
+      missing_model:
+        '이 연결에 대한 모델이 아직 선택되지 않았습니다. 설정 → AI 연결 설정에서 모델을 선택한 후 다시 시도해 주세요.',
+      offline_cloud:
+        '선택한 클라우드 AI는 인터넷 연결이 필요합니다. 메시지는 로컬에 저장되어 있습니다.',
+    },
+  };
+
+  return (messages[language] ?? messages['zh-TW'])[category];
+}
+
 export async function generateBuddyResponse(params: {
   userText: string;
   attachments: ChatAttachment[];
@@ -342,6 +511,8 @@ export async function generateBuddyResponse(params: {
   profiles: AiConnectionProfile[];
   language?: AppLanguage;
   timeoutMs?: number;
+  timeoutConfig?: AiTimeoutConfig;
+  onProgress?: (progress: BuddyRequestProgress) => void;
   signal?: AbortSignal;
 }): Promise<{
   content: string;
@@ -351,6 +522,8 @@ export async function generateBuddyResponse(params: {
   retrievedSources: BuddyContextSourceRef[];
   isError?: boolean;
   errorReason?: string;
+  errorCategory?: AiModelErrorCategory;
+  requestId?: string;
 }> {
   assertAiModeAllowed();
   const {
@@ -368,7 +541,9 @@ export async function generateBuddyResponse(params: {
     routing,
     profiles,
     language = 'zh-TW',
-    timeoutMs = 60_000,
+    timeoutMs,
+    timeoutConfig,
+    onProgress,
     signal: externalSignal,
   } = params;
   const t = getTranslations(language);
@@ -426,19 +601,6 @@ export async function generateBuddyResponse(params: {
 
   if (availability.mode === 'connected' && availability.profile) {
     const profile = availability.profile;
-    const base = profile.endpointUrl.trim().replace(/\/+$/, '');
-    const endpoint = base.endsWith('/chat/completions')
-      ? base
-      : base.endsWith('/v1')
-        ? `${base}/chat/completions`
-        : `${base}/v1/chat/completions`;
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (profile.apiKeySecret) {
-      headers.Authorization = `Bearer ${profile.apiKeySecret}`;
-    }
 
     const promptCopyByLang: Record<
       AppLanguage,
@@ -459,9 +621,9 @@ export async function generateBuddyResponse(params: {
         sentAttachment: '（傳送了參考附件）',
       },
       'zh-CN': {
-        sys1: '你是 Messy Inspiration 的創作夥伴，協助使用者探索零散的世界觀、角色與故事靈感。',
-        sys2: '不要強迫使用者填寫表格或過度整理想法，以溫和、具啟發性的提問與對話陪伴思考。請嚴格區分「原始訊息」與「使用者註記」，並優先採用現行設定；若來源或註記標為過時或錯誤，不可將其當成現行事實。',
-        sentAttachment: '（傳送了參考附件）',
+        sys1: '你是 Messy Inspiration 的创作伙伴，协助用户探索零散的世界观、角色与故事灵感。',
+        sys2: '不要强迫用户填写表格或过度整理想法，以温和、具启发性的提问与对话陪伴思考。请严格区分“原始消息”与“用户注记”，并优先采用现行设定；若来源或注记标为过时或错误，不可将其当成现行事实。',
+        sentAttachment: '（发送了参考附件）',
       },
       ja: {
         sys1: 'あなたは Messy Inspiration の創作パートナーとして、ユーザーが断片的な世界観・キャラクター・物語のアイデアを探る手助けをします。',
@@ -499,14 +661,11 @@ export async function generateBuddyResponse(params: {
 
     const chosenModel = profile.modelIdentifier.trim();
     if (!chosenModel) {
-      const noModelMsgByLang: Record<AppLanguage, string> = {
-        en: 'No model is selected for this connection yet. Open Settings → AI Connections to choose a model from your endpoint, then retry.',
-        'zh-TW': '尚未為此連線選擇預設模型。請前往「設定 → AI 連線設定」從下拉選單選擇模型後再重試。',
-        'zh-CN': '尚未为此连接选择默认模型。请前往“设置 → AI 连接设置”从下拉菜单选择模型后再重试。',
-        ja: 'この接続のモデルがまだ選択されていません。「設定 → AI 接続設定」でモデルを選択してから再試行してください。',
-        ko: '이 연결에 대한 모델이 아직 선택되지 않았습니다. 설정 → AI 연결 설정에서 모델을 선택한 후 다시 시도해 주세요.',
-      };
-      const reason = noModelMsgByLang[language] ?? noModelMsgByLang['zh-TW'];
+      const reason = formatBuddyModelErrorMessage({
+        language,
+        category: 'missing_model',
+        model: '',
+      });
       return {
         content: reason,
         responseMode: 'connected',
@@ -515,105 +674,58 @@ export async function generateBuddyResponse(params: {
         retrievedSources: contextResult.sourceRefs,
         isError: true,
         errorReason: reason,
+        errorCategory: 'missing_model',
       };
     }
 
-    const controller = new AbortController();
-    let timedOut = false;
-    const onExternalAbort = () => controller.abort();
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        controller.abort();
-      } else {
-        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-      }
-    }
-    const timer = globalThis.setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
+    const execRes = await executeChatCompletionRequest({
+      endpointUrl: profile.endpointUrl,
+      apiKeySecret: profile.apiKeySecret,
+      model: chosenModel,
+      messages: apiMessages,
+      isLocalModel: availability.isLocalModel,
+      timeoutConfig: timeoutConfig ?? profile.timeoutConfig,
+      legacyTimeoutMs: timeoutMs,
+      signal: externalSignal,
+      onProgress,
+    });
 
-    try {
-      assertAiModeAllowed();
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: chosenModel,
-          messages: apiMessages,
-        }),
-      });
-
-      if (!res.ok) {
-        let detail = `HTTP ${res.status}`;
-        try {
-          const errText = await res.text();
-          if (errText && errText.length < 240) {
-            detail = `${detail}: ${errText}`;
-          }
-        } catch {
-          // Keep HTTP status message
-        }
-        throw new Error(detail);
-      }
-
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const reply = data.choices?.[0]?.message?.content?.trim();
-      if (!reply) {
-        throw new Error(t.services.buddyEmptyModelReply);
-      }
-
+    if (execRes.ok) {
       return {
-        content: reply,
+        content: execRes.content,
         responseMode: 'connected',
         modelLabel: chosenModel,
         deliveryStatus: 'sent',
         retrievedSources: contextResult.sourceRefs,
+        requestId: execRes.requestId,
       };
-    } catch (err) {
-      if (externalSignal?.aborted || (err instanceof Error && err.name === 'AiModeBlockedError')) {
-        throw err;
-      }
-      const timeoutCopyByLang: Record<AppLanguage, string> = {
-        en: `Request timed out after ${Math.round(timeoutMs / 1000)}s. Check whether your local model server (Ollama / LM Studio) is running and the model is loaded, then retry.`,
-        'zh-TW': `等待模型回應逾時（超過 ${Math.round(timeoutMs / 1000)} 秒）。請確認本機模型服務（Ollama / LM Studio）正在執行且模型已載入，然後再重試。`,
-        'zh-CN': `等待模型响应超时（超过 ${Math.round(timeoutMs / 1000)} 秒）。请确认本地模型服务（Ollama / LM Studio）正在运行且模型已加载，然后再重试。`,
-        ja: `モデル応答がタイムアウトしました（${Math.round(timeoutMs / 1000)}秒）。ローカルモデル（Ollama / LM Studio）が起動しているか確認して再試行してください。`,
-        ko: `모델 응답 대기 시간이 초과되었습니다 (${Math.round(timeoutMs / 1000)}초). 로컬 모델 서버(Ollama / LM Studio)가 실행 중인지 확인한 후 다시 시도해 주세요.`,
-      };
-      const netFailByLang: Record<AppLanguage, (r: string) => string> = {
-        en: (r) => `Failed to reach the connected model (${r}). Please verify the endpoint URL, CORS settings, and model name, then retry.`,
-        'zh-TW': (r) => `無法連線到已設定的模型（${r}）。請確認端點 URL、本機服務狀態或模型名稱後再重試。`,
-        'zh-CN': (r) => `无法连接到已配置的模型（${r}）。请确认端点 URL、本地服务状态或模型名称后再重试。`,
-        ja: (r) => `接続中のモデルに応答を要求できませんでした（${r}）。エンドポイント URL やモデル名を確認して再試行してください。`,
-        ko: (r) => `연결된 모델에 요청하지 못했습니다 (${r}). 엔드포인트 URL 및 모델 이름을 확인한 후 다시 시도해 주세요.`,
-      };
-      const rawReason =
-        err instanceof Error
-          ? err.message
-          : 'Network error';
-      const formattedReason = timedOut
-        ? timeoutCopyByLang[language] ?? timeoutCopyByLang['zh-TW']
-        : (netFailByLang[language] ?? netFailByLang['zh-TW'])(rawReason);
-
-      return {
-        content: formattedReason,
-        responseMode: 'connected',
-        modelLabel: chosenModel,
-        deliveryStatus: 'failed_offline',
-        retrievedSources: contextResult.sourceRefs,
-        isError: true,
-        errorReason: rawReason,
-      };
-    } finally {
-      globalThis.clearTimeout(timer);
-      if (externalSignal) {
-        externalSignal.removeEventListener('abort', onExternalAbort);
-      }
     }
+
+    if (execRes.errorCategory === 'request_cancelled' && externalSignal?.aborted) {
+      const abortErr = new Error('Request cancelled');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
+    const formattedReason = formatBuddyModelErrorMessage({
+      language,
+      category: execRes.errorCategory,
+      model: chosenModel,
+      timedOutAfterMs: execRes.timedOutAfterMs,
+      httpStatus: execRes.httpStatus,
+    });
+
+    return {
+      content: formattedReason,
+      responseMode: 'connected',
+      modelLabel: chosenModel,
+      deliveryStatus: 'failed_offline',
+      retrievedSources: contextResult.sourceRefs,
+      isError: true,
+      errorReason: execRes.rawDetail,
+      errorCategory: execRes.errorCategory,
+      requestId: execRes.requestId,
+    };
   }
 
   // Mock Mode (Local Simulated Response — always works offline, grounded only in authorised context)

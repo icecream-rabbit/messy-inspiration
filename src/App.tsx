@@ -31,6 +31,8 @@ import {
   PersonalTemplateDoc,
   PreviewMediaDisplayMode,
   RecentActivityItem,
+  ReferenceAssetRecord,
+  ResearchRecord,
   SearchHit,
   SettingsSection,
   SourceReferenceRecord,
@@ -62,8 +64,12 @@ import {
   deleteMessageAnnotation,
   deleteMessySpace,
   deletePersonalTemplate,
+  deleteReferenceAssetsBatch,
+  deleteResearchRecordsBatch,
   deleteSourceReference,
+  deleteSourceReferencesBatch,
   estimateLocalStorageHealth,
+  hasReferenceAsset,
   getSyncServiceConfig,
   initializeWorkspaceStorage,
   requestPersistentStorage,
@@ -90,7 +96,11 @@ import {
   saveMessySpace,
   savePersonalTemplate,
   savePreviewMediaMode,
+  saveReferenceAsset,
+  saveResearchRecord,
+  saveResearchRecordsBatch,
   saveSourceReference,
+  saveSourceReferencesBatch,
   saveVersionHistoryConfig,
   saveWorkspaceModePreference,
   syncDemoRecordsForLanguage,
@@ -139,6 +149,7 @@ import { AiArchiveView } from './components/archive/AiArchiveView';
 import { CreativePreviewView } from './components/preview/CreativePreviewView';
 import { CreativeVersionHistoryView } from './components/versions/CreativeVersionHistoryView';
 import { SourceReferenceTrackerView } from './components/references/SourceReferenceTrackerView';
+import { ResearchLibraryView } from './components/research/ResearchLibraryView';
 import { CreativeProcessJournalView } from './components/journal/CreativeProcessJournalView';
 import { WelcomeNoticeModal } from './components/notices/WelcomeNoticeModal';
 import { SettingsView } from './components/settings/SettingsView';
@@ -257,6 +268,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     maxAutoSnapshots: 20,
   });
   const [sourceReferences, setSourceReferences] = useState<SourceReferenceRecord[]>([]);
+  const [referenceAssets, setReferenceAssets] = useState<ReferenceAssetRecord[]>([]);
+  const [researchRecords, setResearchRecords] = useState<ResearchRecord[]>([]);
   const [journalEntries, setJournalEntries] = useState<CreativeJournalEntry[]>([]);
   const [defaultSettingsSection, setDefaultSettingsSection] =
     useState<SettingsSection>('appearance');
@@ -479,6 +492,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setCreativeVersions(data.creativeVersions);
       setVersionHistoryConfig(data.versionHistoryConfig);
       setSourceReferences(data.sourceReferences);
+      setReferenceAssets(data.referenceAssets);
+      setResearchRecords(data.researchRecords);
       setJournalEntries(data.journalEntries);
       setWorkspaceMode(data.workspaceMode);
       setRuntimeWorkspaceMode(data.workspaceMode);
@@ -1417,6 +1432,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             attachments,
             history: historySnapshot,
             archiveRecords,
+            researchRecords,
             messySpaces,
             canvasItems,
             creativeCanvases,
@@ -1550,6 +1566,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [
       chatThreads,
       archiveRecords,
+      researchRecords,
       messySpaces,
       canvasItems,
       creativeCanvases,
@@ -1593,6 +1610,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             attachments: targetMsg.attachments ?? [],
             history: historySnapshot,
             archiveRecords,
+            researchRecords,
             messySpaces,
             canvasItems,
             creativeCanvases,
@@ -1733,6 +1751,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [
       chatThreads,
       archiveRecords,
+      researchRecords,
       messySpaces,
       canvasItems,
       creativeCanvases,
@@ -2243,7 +2262,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setRightChatOpen(false);
       setChatPrefill('');
       setActiveView((curr) =>
-        curr === 'chat' || curr === 'archive' ? 'messy_space' : curr
+        curr === 'chat' || curr === 'archive' || curr === 'research_library'
+          ? 'messy_space'
+          : curr
       );
     } else {
       setActiveView((curr) =>
@@ -2258,7 +2279,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setRuntimeWorkspaceMode(workspaceMode);
     if (workspaceMode === 'anti_ai') {
       if (rightChatOpen) setRightChatOpen(false);
-      if (activeView === 'chat' || activeView === 'archive') {
+      if (
+        activeView === 'chat' ||
+        activeView === 'archive' ||
+        activeView === 'research_library'
+      ) {
         setActiveView('messy_space');
       }
     } else if (
@@ -2623,6 +2648,101 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     await deleteSourceReference(id);
   }, []);
 
+  const handleSaveSourceReferencesBatch = useCallback(
+    async (records: SourceReferenceRecord[]) => {
+      if (records.length === 0) return;
+      const incomingMap = new Map(records.map((r) => [r.id, r]));
+      setSourceReferences((prev) => {
+        const merged = prev.map((r) => incomingMap.get(r.id) ?? r);
+        const existingIds = new Set(prev.map((r) => r.id));
+        const additions = records.filter((r) => !existingIds.has(r.id));
+        return [...additions, ...merged].sort((a, b) => b.dateAdded - a.dateAdded);
+      });
+      await saveSourceReferencesBatch(records);
+      await refreshStorageHealth();
+    },
+    [refreshStorageHealth]
+  );
+
+  const handleDeleteSourceReferencesBatch = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      setSourceReferences((prev) => prev.filter((r) => !idSet.has(r.id)));
+      await deleteSourceReferencesBatch(ids);
+      await refreshStorageHealth();
+    },
+    [refreshStorageHealth]
+  );
+
+  const handleSaveReferenceAsset = useCallback(
+    async (asset: ReferenceAssetRecord) => {
+      setReferenceAssets((prev) => {
+        const exists = prev.some((a) => a.id === asset.id);
+        return exists
+          ? prev.map((a) => (a.id === asset.id ? asset : a))
+          : [asset, ...prev];
+      });
+      await saveReferenceAsset(asset);
+    },
+    []
+  );
+
+  const handleHasReferenceAsset = useCallback(async (assetId: string) => {
+    return hasReferenceAsset(assetId);
+  }, []);
+
+  const handleDeleteReferenceAssetsBatch = useCallback(
+    async (assetIds: string[]) => {
+      if (assetIds.length === 0) return;
+      const idSet = new Set(assetIds);
+      setReferenceAssets((prev) => prev.filter((a) => !idSet.has(a.id)));
+      await deleteReferenceAssetsBatch(assetIds);
+      await refreshStorageHealth();
+    },
+    [refreshStorageHealth]
+  );
+
+  // AI Mode: Dedicated Research Library Handlers
+  const handleSaveResearchRecord = useCallback(async (record: ResearchRecord) => {
+    setResearchRecords((prev) => {
+      const exists = prev.some((r) => r.id === record.id);
+      const next = exists
+        ? prev.map((r) => (r.id === record.id ? record : r))
+        : [record, ...prev];
+      return next.sort((a, b) => b.updatedAt - a.updatedAt);
+    });
+    await saveResearchRecord(record);
+    await refreshStorageHealth();
+  }, [refreshStorageHealth]);
+
+  const handleSaveResearchRecordsBatch = useCallback(
+    async (records: ResearchRecord[]) => {
+      if (records.length === 0) return;
+      const incomingMap = new Map(records.map((r) => [r.id, r]));
+      setResearchRecords((prev) => {
+        const merged = prev.map((r) => incomingMap.get(r.id) ?? r);
+        const existingIds = new Set(prev.map((r) => r.id));
+        const additions = records.filter((r) => !existingIds.has(r.id));
+        return [...additions, ...merged].sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+      await saveResearchRecordsBatch(records);
+      await refreshStorageHealth();
+    },
+    [refreshStorageHealth]
+  );
+
+  const handleDeleteResearchRecordsBatch = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      setResearchRecords((prev) => prev.filter((r) => !idSet.has(r.id)));
+      await deleteResearchRecordsBatch(ids);
+      await refreshStorageHealth();
+    },
+    [refreshStorageHealth]
+  );
+
   // Anti-AI Feature 3: Manual Creative Process Journal Handlers
   const handleSaveJournalEntry = useCallback(
     async (entry: CreativeJournalEntry) => {
@@ -2658,6 +2778,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         buddyId: buddyConnectionStatus.profile?.id ?? DEFAULT_BUDDY_ID,
         canvasItems,
         creativeCanvases,
+        researchRecords,
         chatThreads,
         messageAnnotations,
       });
@@ -2668,6 +2789,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       buddyConnectionStatus.profile?.id,
       canvasItems,
       creativeCanvases,
+      researchRecords,
       chatThreads,
       messageAnnotations,
     ]
@@ -3013,9 +3135,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 ? t.nav.viewLabels.versions
                 : activeView === 'references'
                   ? t.nav.viewLabels.references
-                  : activeView === 'journal'
-                    ? t.nav.viewLabels.journal
-                    : t.nav.viewLabels.settings;
+                  : activeView === 'research_library'
+                    ? t.nav.viewLabels.research_library
+                    : activeView === 'journal'
+                      ? t.nav.viewLabels.journal
+                      : t.nav.viewLabels.settings;
 
   return (
     <div className="h-[100dvh] w-screen flex overflow-hidden bg-[#F6F5F0] dark:bg-[#161715] text-[#1E1F1C] dark:text-[#ECEAE4]">
@@ -3257,6 +3381,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   canvasItems={canvasItems}
                   creativeCanvases={creativeCanvases}
                   archiveRecords={archiveRecords}
+                  researchRecords={researchRecords}
                   messageAnnotations={messageAnnotations}
                   aiConnections={aiConnections}
                   activeBuddyId={buddyConnectionStatus.profile?.id ?? DEFAULT_BUDDY_ID}
@@ -3353,14 +3478,38 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             />
           )}
 
+          {workspaceMode === 'ai' && activeView === 'research_library' && (
+            <ResearchLibraryView
+              records={researchRecords}
+              referenceAssets={referenceAssets}
+              sourceReferences={sourceReferences}
+              aiRouting={aiFeatureRouting}
+              aiProfiles={aiConnections}
+              onSaveRecord={handleSaveResearchRecord}
+              onSaveRecordsBatch={handleSaveResearchRecordsBatch}
+              onDeleteRecordsBatch={handleDeleteResearchRecordsBatch}
+              onSaveReferenceAsset={handleSaveReferenceAsset}
+              onHasReferenceAsset={handleHasReferenceAsset}
+              onDeleteReferenceAssetsBatch={handleDeleteReferenceAssetsBatch}
+            />
+          )}
+
           {workspaceMode === 'anti_ai' && activeView === 'references' && (
             <SourceReferenceTrackerView
               references={sourceReferences}
+              referenceAssets={referenceAssets}
+              researchRecords={researchRecords}
+              storageHealth={storageHealth}
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
               isOnline={isOnline}
               onSaveReference={handleSaveSourceReference}
+              onSaveReferencesBatch={handleSaveSourceReferencesBatch}
               onDeleteReference={handleDeleteSourceReference}
+              onDeleteReferencesBatch={handleDeleteSourceReferencesBatch}
+              onSaveReferenceAsset={handleSaveReferenceAsset}
+              onHasReferenceAsset={handleHasReferenceAsset}
+              onDeleteReferenceAssetsBatch={handleDeleteReferenceAssetsBatch}
               onJumpToMessyItem={(itemId) => jumpToTarget('messy_space', itemId)}
               onJumpToCreativeCanvas={(canvasId) =>
                 jumpToTarget('creative_canvas', canvasId)
@@ -3417,6 +3566,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               chatThreads={chatThreads}
               creativeVersions={creativeVersions}
               sourceReferences={sourceReferences}
+              researchRecords={researchRecords}
               journalEntries={journalEntries}
               storageHealth={storageHealth}
               syncResult={syncResult}
@@ -3495,6 +3645,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
               archiveRecords={archiveRecords}
+              researchRecords={researchRecords}
               messageAnnotations={messageAnnotations}
               aiConnections={aiConnections}
               activeBuddyId={buddyConnectionStatus.profile?.id ?? DEFAULT_BUDDY_ID}

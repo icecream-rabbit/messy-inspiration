@@ -8,6 +8,7 @@ export type NavigationView =
   | 'preview'
   | 'versions'
   | 'references'
+  | 'research_library'
   | 'journal'
   | 'settings';
 
@@ -57,7 +58,8 @@ export type BuddyContextSourceType =
   | 'creative_canvas'
   | 'archive_record'
   | 'external_import'
-  | 'chat_thread';
+  | 'chat_thread'
+  | 'research_record';
 
 export interface BuddyContextSourceRef {
   id: string;
@@ -634,11 +636,12 @@ export type ExportCategory =
   | 'ai_summaries'
   | 'versions'
   | 'references'
+  | 'research_library'
   | 'journal'
   | 'personal_templates'
   | 'settings'
   | 'sync_queue';
-export type ExportFormat = 'json' | 'txt' | 'zip';
+export type ExportFormat = 'json' | 'txt' | 'zip' | 'csv' | 'md';
 export type ImportConflictStrategy = 'merge' | 'skip' | 'replace';
 
 // ---------------------------------------------------------------------------
@@ -662,6 +665,7 @@ export type SyncEntityType =
   | 'ai_summary'
   | 'creative_version'
   | 'source_reference'
+  | 'research_record'
   | 'journal_entry'
   | 'message_annotation';
 
@@ -1004,6 +1008,7 @@ export interface BackupManifestCategorySummary {
 export interface BackupManifest {
   schemaId: 'messy-inspiration-backup';
   schemaVersion: number;
+  exportVersion?: number;
   appName: 'Messy Inspiration';
   appVersion: string;
   createdAt: string;
@@ -1013,6 +1018,7 @@ export interface BackupManifest {
   includedCategories: ExportCategory[];
   excludedCategories: ExportCategory[];
   counts: Record<string, number>;
+  attachmentCount?: number;
   categorySummaries: BackupManifestCategorySummary[];
   includesSecrets: boolean;
   redactedSecretsCount: number;
@@ -1079,6 +1085,20 @@ export interface WorkspaceExportBundle {
     Omit<SourceReferenceRecord, 'imageBlob'> & {
       hasBinaryBlob?: boolean;
       blobAssetKey?: string;
+    }
+  >;
+  researchRecords?: Array<
+    Omit<ResearchRecord, 'attachmentBlob'> & {
+      hasBinaryBlob?: boolean;
+      blobAssetKey?: string;
+    }
+  >;
+  referenceAssets?: Array<
+    Omit<ReferenceAssetRecord, 'blob' | 'thumbnailBlob'> & {
+      hasBinaryBlob?: boolean;
+      blobAssetKey?: string;
+      hasThumbnailBlob?: boolean;
+      thumbnailAssetKey?: string;
     }
   >;
   journalEntries?: CreativeJournalEntry[];
@@ -1192,6 +1212,17 @@ export interface SourceReferenceRecord {
   imageBlob?: Blob;
   imageFileName?: string;
   imageMimeType?: string;
+  /** Content-addressed shared asset ID (SHA-256) stored in `referenceAssets` without duplicating originals. */
+  assetId?: string;
+  /** Original file SHA-256 hash used for duplicate detection. */
+  contentHash?: string;
+  fileSize?: number;
+  folderName?: string;
+  /** True when user removed the record reference while keeping the local asset in `referenceAssets`. */
+  detachedFromFile?: boolean;
+  /** Soft-delete Trash state persisted across refreshes. */
+  isDeleted?: boolean;
+  deletedAt?: number;
   notes: string;
   tags: string[];
   copyrightStatus: ReferenceCopyrightStatus;
@@ -1204,6 +1235,142 @@ export interface SourceReferenceRecord {
   linkStatusDetail?: string;
   linkedMessyItemIds: string[];
   linkedCanvasIds: string[];
+}
+
+/**
+ * Shared content-addressed local binary asset store (`referenceAssets`).
+ * Original files are NEVER compressed, resized, or altered.
+ */
+export interface ReferenceAssetRecord {
+  id: string;
+  hash: string;
+  blob: Blob;
+  thumbnailBlob?: Blob;
+  mimeType: string;
+  fileName: string;
+  size: number;
+  width?: number;
+  height?: number;
+  createdAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// AI Mode Research Library (distinct from Anti-AI Source & Reference Tracker)
+// ---------------------------------------------------------------------------
+
+export type ResearchVerificationStatus =
+  | 'unverified'
+  | 'needs_review'
+  | 'verified_by_user'
+  | 'disputed';
+
+export type ResearchEvidenceStrength =
+  | 'strong_supporting'
+  | 'well_supported'
+  | 'tentative'
+  | 'unverified'
+  | 'conflicting'
+  | 'insufficient_information';
+
+export type ResearchCopyrightAssessmentLabel =
+  | 'license_identified'
+  | 'public_domain_needs_verification'
+  | 'permission_or_attribution_required'
+  | 'potential_restrictions'
+  | 'license_unknown';
+
+export type ResearchSourceOriginKind =
+  | 'user_import'
+  | 'manual_url'
+  | 'manual_entry'
+  | 'ai_assisted_note';
+
+export interface ResearchAiEvaluation {
+  reliabilityLabel: ResearchEvidenceStrength;
+  sourceNature?: 'primary' | 'secondary' | 'tertiary' | 'unknown';
+  summary: string;
+  credibilityNotes: string;
+  relevanceNotes?: string;
+  conflictsOrCaveats?: string;
+  missingAttribution?: string;
+  /** Strictly separates verified facts, AI interpretation, and unknowns. */
+  verifiedFacts?: string[];
+  aiInterpretations?: string[];
+  unknowns?: string[];
+  modelLabel: string;
+  providerName?: string;
+  evaluatedAt: number;
+  questionUsed?: string;
+}
+
+export interface ResearchCopyrightAssessment {
+  label: ResearchCopyrightAssessmentLabel;
+  summary: string;
+  explicitLicenseStatement?: string;
+  attributionNotes?: string;
+  restrictionWarnings?: string;
+  modelLabel: string;
+  evaluatedAt: number;
+}
+
+/**
+ * Granular opt-in Buddy permissions per Research Library record.
+ * Every category defaults to false (strict opt-in).
+ */
+export interface ResearchBuddyAccess {
+  allowRecord: boolean;
+  allowDocuments: boolean;
+  allowImages: boolean;
+  allowNotes: boolean;
+  allowAiEvaluations: boolean;
+  buddyOverrides?: Record<
+    string,
+    Partial<Omit<ResearchBuddyAccess, 'buddyOverrides'>>
+  >;
+}
+
+export interface ResearchRecord {
+  id: string;
+  title: string;
+  sourceUrl: string;
+  sourceName: string;
+  sourceType: ReferenceType;
+  publicationDate: string;
+  periodDescribed: string;
+  authorOrCreator: string;
+  regionContext: string;
+  subject: string;
+  category: string;
+  folderName?: string;
+  tags: string[];
+  userNotes: string;
+  /** Immutable original user-imported content (text/excerpt/metadata). Never overwritten by AI. */
+  originalContent: string;
+  sourceOriginKind: ResearchSourceOriginKind;
+  attachmentBlob?: Blob;
+  attachmentFileName?: string;
+  attachmentMimeType?: string;
+  attachmentSize?: number;
+  assetId?: string;
+  contentHash?: string;
+  copyrightStatus: ReferenceCopyrightStatus;
+  licenseDetails: string;
+  attributionText: string;
+  usagePermission: ReferenceUsagePermission;
+  verificationStatus: ResearchVerificationStatus;
+  evidenceStrength: ResearchEvidenceStrength;
+  aiEvaluation?: ResearchAiEvaluation;
+  aiCopyrightAssessment?: ResearchCopyrightAssessment;
+  relatedRecordIds: string[];
+  linkedMessyItemIds: string[];
+  linkedCanvasIds: string[];
+  buddyAccess: ResearchBuddyAccess;
+  dateAdded: number;
+  updatedAt: number;
+  isDeleted?: boolean;
+  deletedAt?: number;
+  /** Optional reference to an existing SourceReferenceRecord ID if linked/copied from Tracker. */
+  linkedSourceReferenceId?: string;
 }
 
 export type JournalCategory =

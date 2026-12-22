@@ -28,6 +28,8 @@ import {
   MessySpaceDoc,
   PersonalTemplateDoc,
   PreviewMediaDisplayMode,
+  ReferenceAssetRecord,
+  ResearchRecord,
   SerializedAiConnectionProfile,
   SerializedBlobPayload,
   SerializedCreativeCanvasDoc,
@@ -53,11 +55,17 @@ import {
   resolveReadableArchiveTranscript,
   unescapeLiteralNewlines,
 } from '../utils/conversationFormatter';
+import {
+  exportReferencesToCsv,
+  exportReferencesToMarkdown,
+  exportResearchRecordsToCsv,
+  exportResearchRecordsToMarkdown,
+} from '../utils/referenceUtils';
 import { resolveAndAssignArchiveProjects } from './archiveProjectResolver';
 import { getRuntimeWorkspaceMode } from './workspaceMode';
 
 export const BACKUP_SCHEMA_ID = 'messy-inspiration-backup' as const;
-export const CURRENT_BACKUP_SCHEMA_VERSION = 6;
+export const CURRENT_BACKUP_SCHEMA_VERSION = 7;
 export const MIN_SUPPORTED_BACKUP_VERSION = 1;
 export const BACKUP_APP_NAME = 'Messy Inspiration' as const;
 export const BACKUP_APP_VERSION = '0.0.0';
@@ -77,6 +85,7 @@ export const ALL_EXPORT_CATEGORIES: readonly ExportCategory[] = [
   'personal_templates',
   'versions',
   'references',
+  'research_library',
   'journal',
   'settings',
   'sync_queue',
@@ -115,6 +124,8 @@ const KNOWN_BUNDLE_KEYS = new Set([
   'aiSummaries',
   'creativeVersions',
   'sourceReferences',
+  'researchRecords',
+  'referenceAssets',
   'journalEntries',
   'messageAnnotations',
   'aiConnections',
@@ -252,6 +263,7 @@ export interface ExportOptions {
   selectedArchiveIds?: string[];
   selectedVersionIds?: string[];
   selectedReferenceIds?: string[];
+  selectedResearchIds?: string[];
   selectedJournalIds?: string[];
   /** Defaults to false: API keys and sync auth tokens are never exported accidentally. */
   includeSecrets?: boolean;
@@ -304,6 +316,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
   const includePersonalTemplates = hasCat('personal_templates');
   const includeVersions = hasCat('versions');
   const includeReferences = hasCat('references');
+  const includeResearchLibrary = hasCat('research_library');
   const includeJournal = hasCat('journal');
   const includeSettings = hasCat('settings');
   const includeSyncQueue = hasCat('sync_queue');
@@ -378,6 +391,26 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       ? dump.sourceReferences.filter((r) => options.selectedReferenceIds?.includes(r.id))
       : dump.sourceReferences;
 
+  const filteredResearch = !includeResearchLibrary
+    ? []
+    : isSelective
+      ? (dump.researchRecords ?? []).filter((r) => options.selectedResearchIds?.includes(r.id))
+      : (dump.researchRecords ?? []);
+
+  // Include content-addressed referenceAssets referenced by exported Tracker or Research records (deduplicated)
+  const neededAssetIds = new Set<string>();
+  for (const r of filteredReferences) {
+    if (r.assetId) neededAssetIds.add(r.assetId);
+  }
+  for (const r of filteredResearch) {
+    if (r.assetId) neededAssetIds.add(r.assetId);
+  }
+  const allAssets = dump.referenceAssets ?? [];
+  const filteredReferenceAssets =
+    options.scope === 'full'
+      ? allAssets
+      : allAssets.filter((a) => neededAssetIds.has(a.id));
+
   const filteredJournal = !includeJournal
     ? []
     : isSelective
@@ -437,6 +470,8 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     personalTemplates: filteredPersonalTemplates.length,
     creativeVersions: filteredVersions.length,
     sourceReferences: filteredReferences.length,
+    researchRecords: filteredResearch.length,
+    referenceAssets: filteredReferenceAssets.length,
     journalEntries: filteredJournal.length,
     aiConnections: serializedAiConnections.length,
     syncQueue: filteredSyncQueue.length,
@@ -453,6 +488,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     personal_templates: filteredPersonalTemplates.length,
     versions: filteredVersions.length,
     references: filteredReferences.length,
+    research_library: filteredResearch.length,
     journal: filteredJournal.length,
     settings:
       includeSettings
@@ -474,13 +510,20 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       (cat) => ({
         category: cat,
         recordCount: countByCat[cat],
-        blobCount: cat === 'canvas' || cat === 'creative_canvas' || cat === 'references' ? blobCount : undefined,
+        blobCount:
+          cat === 'canvas' ||
+          cat === 'creative_canvas' ||
+          cat === 'references' ||
+          cat === 'research_library'
+            ? blobCount
+            : undefined,
         included: effectiveCategories.includes(cat),
       })
     );
     return {
       schemaId: BACKUP_SCHEMA_ID,
       schemaVersion: CURRENT_BACKUP_SCHEMA_VERSION,
+      exportVersion: CURRENT_BACKUP_SCHEMA_VERSION,
       appName: BACKUP_APP_NAME,
       appVersion: BACKUP_APP_VERSION,
       createdAt: exportedAt,
@@ -489,6 +532,7 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       includedCategories: effectiveCategories,
       excludedCategories,
       counts: manifestCounts,
+      attachmentCount: blobCount,
       categorySummaries,
       includesSecrets: includeSecrets,
       redactedSecretsCount,
@@ -661,6 +705,20 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       });
     }
 
+    if (filteredResearch.length > 0) {
+      sections.push(`\n\n[Research Library]`);
+      filteredResearch.forEach((r) => {
+        sections.push(`\n## ${r.title || r.sourceUrl || r.id}`);
+        if (r.sourceUrl) sections.push(`URL: ${r.sourceUrl}`);
+        sections.push(`Verification: ${r.verificationStatus} | Evidence: ${r.evidenceStrength}`);
+        if (r.userNotes) sections.push(`User Notes: ${r.userNotes}`);
+        if (r.originalContent) sections.push(`Original Content: ${r.originalContent}`);
+        if (r.aiEvaluation) {
+          sections.push(`AI Evaluation (${r.aiEvaluation.modelLabel}): ${r.aiEvaluation.summary}`);
+        }
+      });
+    }
+
     if (filteredJournal.length > 0) {
       sections.push(`\n\n[${t.journal.title}]`);
       filteredJournal.forEach((j) => {
@@ -676,6 +734,45 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     return {
       blob: new Blob([sections.join('\n')], { type: 'text/plain;charset=utf-8' }),
       filename: `messy-inspiration-${dateStamp}.txt`,
+      manifest: buildManifest(0),
+    };
+  }
+
+  // CSV portable export (references or research library metadata)
+  if (options.format === 'csv') {
+    const useResearch = includeResearchLibrary && !includeReferences;
+    const csvText = useResearch
+      ? exportResearchRecordsToCsv(filteredResearch)
+      : exportReferencesToCsv(filteredReferences);
+    const label = useResearch ? 'research-library' : 'source-references';
+    return {
+      blob: new Blob(['\ufeff' + csvText], { type: 'text/csv;charset=utf-8' }),
+      filename: `messy-inspiration-${label}-${dateStamp}.csv`,
+      manifest: buildManifest(0),
+    };
+  }
+
+  // Markdown portable export (references and/or research library)
+  if (options.format === 'md') {
+    const mdParts: string[] = [];
+    if (includeReferences && filteredReferences.length > 0) {
+      mdParts.push(exportReferencesToMarkdown(filteredReferences));
+    }
+    if (includeResearchLibrary && filteredResearch.length > 0) {
+      mdParts.push(exportResearchRecordsToMarkdown(filteredResearch));
+    }
+    if (mdParts.length === 0) {
+      mdParts.push(
+        includeResearchLibrary
+          ? exportResearchRecordsToMarkdown([])
+          : exportReferencesToMarkdown([])
+      );
+    }
+    return {
+      blob: new Blob([mdParts.join('\n\n---\n\n')], {
+        type: 'text/markdown;charset=utf-8',
+      }),
+      filename: `messy-inspiration-export-${dateStamp}.md`,
       manifest: buildManifest(0),
     };
   }
@@ -762,6 +859,51 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       };
     });
 
+    const serializedResearch = filteredResearch.map(({ attachmentBlob, ...rest }) => {
+      let blobAssetKey: string | undefined;
+      if (attachmentBlob && assetsFolder) {
+        const safeName = (rest.attachmentFileName || `${rest.id}.bin`).replace(
+          /[^\w.-]/g,
+          '_'
+        );
+        blobAssetKey = `assets/res_${rest.id}_${safeName}`;
+        assetsFolder.file(`res_${rest.id}_${safeName}`, attachmentBlob);
+        blobCount += 1;
+      }
+      return {
+        ...rest,
+        hasBinaryBlob: Boolean(attachmentBlob),
+        blobAssetKey,
+      };
+    });
+
+    const serializedReferenceAssets = filteredReferenceAssets.map(
+      ({ blob, thumbnailBlob, ...rest }) => {
+        let blobAssetKey: string | undefined;
+        let thumbnailAssetKey: string | undefined;
+        if (blob && assetsFolder) {
+          const safeName = (rest.fileName || `${rest.id}.bin`).replace(
+            /[^\w.-]/g,
+            '_'
+          );
+          blobAssetKey = `assets/shared_${rest.id}_${safeName}`;
+          assetsFolder.file(`shared_${rest.id}_${safeName}`, blob);
+          blobCount += 1;
+        }
+        if (thumbnailBlob && assetsFolder) {
+          thumbnailAssetKey = `assets/thumb_${rest.id}.webp`;
+          assetsFolder.file(`thumb_${rest.id}.webp`, thumbnailBlob);
+        }
+        return {
+          ...rest,
+          hasBinaryBlob: Boolean(blob),
+          blobAssetKey,
+          hasThumbnailBlob: Boolean(thumbnailBlob),
+          thumbnailAssetKey,
+        };
+      }
+    );
+
     const manifest = buildManifest(blobCount);
     const bundle: WorkspaceExportBundle = {
       schemaId: BACKUP_SCHEMA_ID,
@@ -788,6 +930,11 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       aiSummaries: includeAiSummaries ? filteredAiSummaries : undefined,
       creativeVersions: includeVersions ? filteredVersions : undefined,
       sourceReferences: includeReferences ? serializedReferences : undefined,
+      researchRecords: includeResearchLibrary ? serializedResearch : undefined,
+      referenceAssets:
+        filteredReferenceAssets.length > 0 || includeReferences || includeResearchLibrary
+          ? serializedReferenceAssets
+          : undefined,
       journalEntries: includeJournal ? filteredJournal : undefined,
       messageAnnotations: filteredAnnotations.length > 0 || includeAnnotations
         ? filteredAnnotations
@@ -917,6 +1064,58 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     })
   );
 
+  const serializedResearch = await Promise.all(
+    filteredResearch.map(async ({ attachmentBlob, ...rest }) => {
+      let blobAssetKey: string | undefined;
+      if (attachmentBlob) {
+        blobAssetKey = `res_${rest.id}`;
+        blobsMap[blobAssetKey] = {
+          id: blobAssetKey,
+          mimeType:
+            attachmentBlob.type || rest.attachmentMimeType || 'application/octet-stream',
+          base64: await blobToBase64(attachmentBlob),
+        };
+        blobCount += 1;
+      }
+      return {
+        ...rest,
+        hasBinaryBlob: Boolean(attachmentBlob),
+        blobAssetKey,
+      };
+    })
+  );
+
+  const serializedReferenceAssets = await Promise.all(
+    filteredReferenceAssets.map(async ({ blob, thumbnailBlob, ...rest }) => {
+      let blobAssetKey: string | undefined;
+      let thumbnailAssetKey: string | undefined;
+      if (blob) {
+        blobAssetKey = `shared_${rest.id}`;
+        blobsMap[blobAssetKey] = {
+          id: blobAssetKey,
+          mimeType: blob.type || rest.mimeType || 'application/octet-stream',
+          base64: await blobToBase64(blob),
+        };
+        blobCount += 1;
+      }
+      if (thumbnailBlob) {
+        thumbnailAssetKey = `thumb_${rest.id}`;
+        blobsMap[thumbnailAssetKey] = {
+          id: thumbnailAssetKey,
+          mimeType: thumbnailBlob.type || 'image/webp',
+          base64: await blobToBase64(thumbnailBlob),
+        };
+      }
+      return {
+        ...rest,
+        hasBinaryBlob: Boolean(blob),
+        blobAssetKey,
+        hasThumbnailBlob: Boolean(thumbnailBlob),
+        thumbnailAssetKey,
+      };
+    })
+  );
+
   const manifest = buildManifest(blobCount);
   const bundle: WorkspaceExportBundle = {
     schemaId: BACKUP_SCHEMA_ID,
@@ -943,6 +1142,11 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     aiSummaries: includeAiSummaries ? filteredAiSummaries : undefined,
     creativeVersions: includeVersions ? filteredVersions : undefined,
     sourceReferences: includeReferences ? serializedReferences : undefined,
+    researchRecords: includeResearchLibrary ? serializedResearch : undefined,
+    referenceAssets:
+      filteredReferenceAssets.length > 0 || includeReferences || includeResearchLibrary
+        ? serializedReferenceAssets
+        : undefined,
     journalEntries: includeJournal ? filteredJournal : undefined,
     messageAnnotations: filteredAnnotations.length > 0 || includeAnnotations
       ? filteredAnnotations
@@ -1000,6 +1204,8 @@ export interface ParsedBackupPackage {
   aiSummaries?: AiSummaryRecord[];
   creativeVersions?: CreativeVersionSnapshot[];
   sourceReferences?: SourceReferenceRecord[];
+  researchRecords?: ResearchRecord[];
+  referenceAssets?: ReferenceAssetRecord[];
   journalEntries?: CreativeJournalEntry[];
   messageAnnotations?: MessageAnnotation[];
   aiConnections?: AiConnectionProfile[];
@@ -1066,6 +1272,8 @@ function validateAndNormalizeBundleObject(
     'aiSummaries',
     'creativeVersions',
     'sourceReferences',
+    'researchRecords',
+    'referenceAssets',
     'journalEntries',
     'messageAnnotations',
     'aiConnections',
@@ -1128,6 +1336,8 @@ function synthesizeManifestIfMissing(
     personalTemplates: pkg.personalTemplates?.length ?? 0,
     creativeVersions: pkg.creativeVersions?.length ?? 0,
     sourceReferences: pkg.sourceReferences?.length ?? 0,
+    researchRecords: pkg.researchRecords?.length ?? 0,
+    referenceAssets: pkg.referenceAssets?.length ?? 0,
     journalEntries: pkg.journalEntries?.length ?? 0,
     aiConnections: pkg.aiConnections?.length ?? 0,
     syncQueue: pkg.syncQueue?.length ?? 0,
@@ -1148,6 +1358,7 @@ function synthesizeManifestIfMissing(
     personal_templates: counts.personalTemplates > 0,
     versions: counts.creativeVersions > 0,
     references: counts.sourceReferences > 0,
+    research_library: counts.researchRecords > 0,
     journal: counts.journalEntries > 0,
     settings: Boolean(
       counts.aiConnections > 0 ||
@@ -1169,6 +1380,7 @@ function synthesizeManifestIfMissing(
   return {
     schemaId: BACKUP_SCHEMA_ID,
     schemaVersion: pkg.schemaVersion,
+    exportVersion: pkg.schemaVersion,
     appName: BACKUP_APP_NAME,
     appVersion: pkg.appVersion ?? 'legacy',
     createdAt: pkg.exportedAt ?? '',
@@ -1177,6 +1389,7 @@ function synthesizeManifestIfMissing(
     includedCategories,
     excludedCategories,
     counts,
+    attachmentCount: counts.referenceAssets,
     categorySummaries: ALL_EXPORT_CATEGORIES.map((cat) => ({
       category: cat,
       recordCount:
@@ -1200,11 +1413,13 @@ function synthesizeManifestIfMissing(
                           ? counts.creativeVersions
                           : cat === 'references'
                             ? counts.sourceReferences
-                            : cat === 'journal'
-                              ? counts.journalEntries
-                              : cat === 'sync_queue'
-                                ? counts.syncQueue
-                                : counts.aiConnections,
+                            : cat === 'research_library'
+                              ? counts.researchRecords
+                              : cat === 'journal'
+                                ? counts.journalEntries
+                                : cat === 'sync_queue'
+                                  ? counts.syncQueue
+                                  : counts.aiConnections,
       included: hasCatData[cat],
     })),
     includesSecrets: pkg.includesSecrets,
@@ -1341,6 +1556,59 @@ export async function parseBackupImportFile(
       })
     );
 
+    const researchRecords: ResearchRecord[] = await Promise.all(
+      (bundle.researchRecords ?? []).map(async (rec) => {
+        let attachmentBlob: Blob | undefined;
+        if (rec.blobAssetKey) {
+          const entry = zip.file(rec.blobAssetKey);
+          if (entry) {
+            const ab = await entry.async('arraybuffer');
+            attachmentBlob = new Blob([ab], {
+              type: rec.attachmentMimeType || 'application/octet-stream',
+            });
+          } else {
+            parseWarnings.push(`Missing ZIP asset: ${rec.blobAssetKey}`);
+          }
+        }
+        const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = rec;
+        return { ...rest, attachmentBlob };
+      })
+    );
+
+    const referenceAssets: ReferenceAssetRecord[] = [];
+    for (const asset of bundle.referenceAssets ?? []) {
+      let blob: Blob | undefined;
+      let thumbnailBlob: Blob | undefined;
+      if (asset.blobAssetKey) {
+        const entry = zip.file(asset.blobAssetKey);
+        if (entry) {
+          const ab = await entry.async('arraybuffer');
+          blob = new Blob([ab], {
+            type: asset.mimeType || 'application/octet-stream',
+          });
+        } else {
+          parseWarnings.push(`Missing ZIP asset: ${asset.blobAssetKey}`);
+        }
+      }
+      if (asset.thumbnailAssetKey) {
+        const entry = zip.file(asset.thumbnailAssetKey);
+        if (entry) {
+          const ab = await entry.async('arraybuffer');
+          thumbnailBlob = new Blob([ab], { type: 'image/webp' });
+        }
+      }
+      if (blob) {
+        const {
+          hasBinaryBlob: _h,
+          blobAssetKey: _k,
+          hasThumbnailBlob: _ht,
+          thumbnailAssetKey: _kt,
+          ...rest
+        } = asset;
+        referenceAssets.push({ ...rest, blob, thumbnailBlob });
+      }
+    }
+
     const creativePreviews: CreativePreviewData[] | undefined =
       Array.isArray(bundle.creativePreviews) && bundle.creativePreviews.length > 0
         ? bundle.creativePreviews
@@ -1373,6 +1641,8 @@ export async function parseBackupImportFile(
       aiSummaries: bundle.aiSummaries,
       creativeVersions: bundle.creativeVersions,
       sourceReferences,
+      researchRecords: bundle.researchRecords ? researchRecords : undefined,
+      referenceAssets: bundle.referenceAssets ? referenceAssets : undefined,
       journalEntries: bundle.journalEntries,
       messageAnnotations: bundle.messageAnnotations,
       aiConnections: bundle.aiConnections as AiConnectionProfile[] | undefined,
@@ -1495,6 +1765,30 @@ export async function parseBackupImportFile(
     return { ...rest, imageBlob };
   });
 
+  const researchRecords: ResearchRecord[] = (bundle.researchRecords ?? []).map(
+    (rec) => {
+      const attachmentBlob = decodeBlobSafely(rec.blobAssetKey);
+      const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = rec;
+      return { ...rest, attachmentBlob };
+    }
+  );
+
+  const referenceAssets: ReferenceAssetRecord[] = [];
+  for (const asset of bundle.referenceAssets ?? []) {
+    const blob = decodeBlobSafely(asset.blobAssetKey);
+    const thumbnailBlob = decodeBlobSafely(asset.thumbnailAssetKey);
+    if (blob) {
+      const {
+        hasBinaryBlob: _h,
+        blobAssetKey: _k,
+        hasThumbnailBlob: _ht,
+        thumbnailAssetKey: _kt,
+        ...rest
+      } = asset;
+      referenceAssets.push({ ...rest, blob, thumbnailBlob });
+    }
+  }
+
   const creativePreviews: CreativePreviewData[] | undefined =
     Array.isArray(bundle.creativePreviews) && bundle.creativePreviews.length > 0
       ? bundle.creativePreviews
@@ -1527,6 +1821,8 @@ export async function parseBackupImportFile(
     aiSummaries: bundle.aiSummaries,
     creativeVersions: bundle.creativeVersions,
     sourceReferences,
+    researchRecords: bundle.researchRecords ? researchRecords : undefined,
+    referenceAssets: bundle.referenceAssets ? referenceAssets : undefined,
     journalEntries: bundle.journalEntries,
     messageAnnotations: bundle.messageAnnotations,
     aiConnections: bundle.aiConnections as AiConnectionProfile[] | undefined,
@@ -1597,6 +1893,8 @@ export async function inspectBackupConflicts(
   tally('personalTemplates', pkg.personalTemplates, existing.personalTemplates);
   tally('creativeVersions', pkg.creativeVersions, existing.creativeVersions);
   tally('sourceReferences', pkg.sourceReferences, existing.sourceReferences);
+  tally('researchRecords', pkg.researchRecords, existing.researchRecords ?? []);
+  tally('referenceAssets', pkg.referenceAssets, existing.referenceAssets ?? []);
   tally('journalEntries', pkg.journalEntries, existing.journalEntries);
   tally('messageAnnotations', pkg.messageAnnotations, existing.messageAnnotations);
   tally('aiConnections', pkg.aiConnections, existing.aiConnections);
@@ -1660,6 +1958,7 @@ export interface ApplyImportSelection {
   selectedPersonalTemplateIds?: string[];
   selectedVersionIds?: string[];
   selectedReferenceIds?: string[];
+  selectedResearchIds?: string[];
   selectedJournalIds?: string[];
   includePreview: boolean;
   includeAiSummaries?: boolean;
@@ -2117,6 +2416,59 @@ export async function applyBackupImportPackage(
             imageBlob: ref.imageBlob ?? prev.imageBlob,
             notes: prev.notes || ref.notes,
             updatedAt: Math.max(prev.updatedAt, ref.updatedAt),
+          },
+        });
+        report.updated++;
+      } else {
+        report.skipped++;
+      }
+    }
+  }
+
+  // 4c-2. Shared Content-Addressed Reference Assets (idempotent by ID)
+  if (pkg.referenceAssets?.length) {
+    const existingAssetMap = new Map(
+      (existing.referenceAssets ?? []).map((a) => [a.id, a])
+    );
+    for (const asset of pkg.referenceAssets) {
+      if (!hasValidId(asset) || !asset.blob) continue;
+      if (!existingAssetMap.has(asset.id)) {
+        writes.push({ storeName: STORES.REFERENCE_ASSETS, record: asset });
+      } else if (selection.conflictStrategy === 'replace') {
+        writes.push({ storeName: STORES.REFERENCE_ASSETS, record: asset });
+      }
+    }
+  }
+
+  // 4c-3. AI Mode Research Library Records
+  if (pkg.researchRecords?.length) {
+    const existingResearchMap = new Map(
+      (existing.researchRecords ?? []).map((r) => [r.id, r])
+    );
+    const allowedIds = selection.selectedResearchIds
+      ? new Set(selection.selectedResearchIds)
+      : null;
+    for (const rec of pkg.researchRecords) {
+      if (!hasValidId(rec)) continue;
+      if (allowedIds && !allowedIds.has(rec.id)) continue;
+      const prev = existingResearchMap.get(rec.id);
+      if (!prev) {
+        writes.push({ storeName: STORES.RESEARCH_RECORDS, record: rec });
+        report.added++;
+      } else if (selection.conflictStrategy === 'skip') {
+        report.skipped++;
+      } else if (selection.conflictStrategy === 'replace') {
+        writes.push({ storeName: STORES.RESEARCH_RECORDS, record: rec });
+        report.updated++;
+      } else if ((rec.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        writes.push({
+          storeName: STORES.RESEARCH_RECORDS,
+          record: {
+            ...prev,
+            ...rec,
+            attachmentBlob: rec.attachmentBlob ?? prev.attachmentBlob,
+            userNotes: prev.userNotes || rec.userNotes,
+            updatedAt: Math.max(prev.updatedAt, rec.updatedAt),
           },
         });
         report.updated++;

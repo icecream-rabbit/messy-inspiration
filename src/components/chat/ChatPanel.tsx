@@ -49,6 +49,7 @@ import {
   ChatThread,
   CreativeCanvasDoc,
   MessageAnnotation,
+  ResearchRecord,
 } from '../../types/models';
 import {
   DEFAULT_BUDDY_ID,
@@ -103,6 +104,7 @@ interface ChatPanelProps {
   canvasItems?: CanvasItem[];
   creativeCanvases?: CreativeCanvasDoc[];
   archiveRecords?: ArchiveRecord[];
+  researchRecords?: ResearchRecord[];
   messageAnnotations?: MessageAnnotation[];
   aiConnections?: AiConnectionProfile[];
   activeBuddyId?: string;
@@ -191,6 +193,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   canvasItems,
   creativeCanvases,
   archiveRecords,
+  researchRecords,
   messageAnnotations = [],
   aiConnections = [],
   activeBuddyId = DEFAULT_BUDDY_ID,
@@ -475,12 +478,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   };
 
   const workspaceCounts = useMemo(() => {
-    if (!canvasItems && !creativeCanvases && !archiveRecords) return null;
+    if (!canvasItems && !creativeCanvases && !archiveRecords && !researchRecords) return null;
     return getAuthorisedWorkspaceCounts({
       buddyId: activeBuddyId,
       canvasItems,
       creativeCanvases,
       archiveRecords,
+      researchRecords,
       chatThreads: threads,
       messageAnnotations,
     });
@@ -489,6 +493,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     canvasItems,
     creativeCanvases,
     archiveRecords,
+    researchRecords,
     threads,
     messageAnnotations,
   ]);

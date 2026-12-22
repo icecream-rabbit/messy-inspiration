@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Archive,
   BookOpen,
+  BookOpenCheck,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -148,6 +149,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             icon: MessageSquare,
           },
           { id: 'archive', label: t.nav.archive, icon: Archive },
+          { id: 'research_library', label: t.nav.researchLibrary, icon: BookOpenCheck },
           { id: 'preview', label: t.nav.creativePreview, icon: BookOpen },
           { id: 'settings', label: t.nav.settings, icon: Settings },
         ]

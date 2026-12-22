@@ -912,9 +912,9 @@ test('12. DB v7 messageAnnotations store & ArchiveDetailPage single unified Exte
     'utf8'
   );
   assert(
-    dbSource.includes('const DB_VERSION = 7;') &&
+    dbSource.includes('const DB_VERSION = 8;') &&
       dbSource.includes("MESSAGE_ANNOTATIONS: 'messageAnnotations'"),
-    'db.ts defines DB_VERSION = 7 and STORES.MESSAGE_ANNOTATIONS'
+    'db.ts defines DB_VERSION = 8 and STORES.MESSAGE_ANNOTATIONS'
   );
 
   const detailSource = fs.readFileSync(

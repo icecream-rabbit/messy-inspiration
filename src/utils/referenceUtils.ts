@@ -5,6 +5,11 @@ import {
   ReferenceLinkStatus,
   ReferenceType,
   ReferenceUsagePermission,
+  ResearchBuddyAccess,
+  ResearchEvidenceStrength,
+  ResearchRecord,
+  ResearchSourceOriginKind,
+  ResearchVerificationStatus,
   SourceReferenceRecord,
 } from '../types/models';
 
@@ -361,7 +366,9 @@ export function exportReferencesToCsv(records: SourceReferenceRecord[]): string 
     'publisherOrPlatform',
     'publicationDate',
     'dateAdded',
+    'updatedAt',
     'category',
+    'folderName',
     'referenceType',
     'copyrightStatus',
     'usagePermission',
@@ -374,6 +381,14 @@ export function exportReferencesToCsv(records: SourceReferenceRecord[]): string 
     'notes',
     'linkedMessyItemIds',
     'linkedCanvasIds',
+    'assetId',
+    'contentHash',
+    'fileSize',
+    'imageFileName',
+    'imageMimeType',
+    'detachedFromFile',
+    'isDeleted',
+    'deletedAt',
   ];
 
   const rows = records.map((r) =>
@@ -385,7 +400,9 @@ export function exportReferencesToCsv(records: SourceReferenceRecord[]): string 
       r.publisherOrPlatform,
       r.publicationDate,
       new Date(r.dateAdded).toISOString(),
+      new Date(r.updatedAt).toISOString(),
       r.category,
+      r.folderName ?? '',
       r.referenceType,
       r.copyrightStatus,
       r.usagePermission,
@@ -398,6 +415,14 @@ export function exportReferencesToCsv(records: SourceReferenceRecord[]): string 
       r.notes,
       r.linkedMessyItemIds.join('; '),
       r.linkedCanvasIds.join('; '),
+      r.assetId ?? '',
+      r.contentHash ?? '',
+      r.fileSize != null ? String(r.fileSize) : '',
+      r.imageFileName ?? '',
+      r.imageMimeType ?? '',
+      r.detachedFromFile ? 'true' : '',
+      r.isDeleted ? 'true' : '',
+      r.deletedAt ? new Date(r.deletedAt).toISOString() : '',
     ]
       .map((cell) => escapeCsvCell(cell))
       .join(',')
@@ -409,17 +434,541 @@ export function exportReferencesToCsv(records: SourceReferenceRecord[]): string 
 export function exportReferencesToJson(records: SourceReferenceRecord[]): string {
   const serializable = records.map(({ imageBlob: _blob, ...rest }) => ({
     ...rest,
-    hasLocalImageBlob: Boolean(_blob),
+    hasLocalImageBlob: Boolean(_blob || rest.assetId),
   }));
   return JSON.stringify(
     {
       exportedAt: new Date().toISOString(),
       appName: 'Messy Inspiration',
+      exportType: 'source_references',
       sourceReferences: serializable,
     },
     null,
     2
   );
+}
+
+export function exportReferencesToMarkdown(records: SourceReferenceRecord[]): string {
+  const lines: string[] = [
+    '# Source & Reference Export',
+    '',
+    `Exported: ${new Date().toISOString()}`,
+    `Records: ${records.length}`,
+    '',
+    '---',
+    '',
+  ];
+
+  records.forEach((r, idx) => {
+    lines.push(`## ${idx + 1}. ${r.title || r.imageFileName || r.sourceUrl || r.id}`);
+    if (r.isDeleted) lines.push('- **Status**: In Trash');
+    if (r.sourceUrl) lines.push(`- **Source URL**: ${r.sourceUrl}`);
+    if (r.creator) lines.push(`- **Creator**: ${r.creator}`);
+    if (r.publisherOrPlatform) lines.push(`- **Publisher / Platform**: ${r.publisherOrPlatform}`);
+    if (r.publicationDate) lines.push(`- **Publication Date**: ${r.publicationDate}`);
+    if (r.category) lines.push(`- **Category**: ${r.category}`);
+    if (r.folderName) lines.push(`- **Folder / Collection**: ${r.folderName}`);
+    lines.push(`- **Type**: ${r.referenceType}`);
+    if (r.tags.length > 0) lines.push(`- **Tags**: ${r.tags.join(', ')}`);
+    if (r.imageFileName) lines.push(`- **Local File**: ${r.imageFileName}${r.detachedFromFile ? ' (detached)' : ''}`);
+    if (r.contentHash) lines.push(`- **SHA-256**: \`${r.contentHash}\``);
+    lines.push(
+      `- **Rights**: copyright=${r.copyrightStatus}, permission=${r.usagePermission}, commercial=${r.commercialUse}, attribution=${r.attribution}`
+    );
+    if (r.rightsNotes) lines.push(`- **Rights Notes**: ${r.rightsNotes}`);
+    if (r.linkStatus !== 'not_checked') lines.push(`- **Link Status**: ${r.linkStatus}`);
+    if (r.notes) {
+      lines.push('');
+      lines.push('### Notes');
+      lines.push(r.notes);
+    }
+    lines.push('');
+  });
+
+  return lines.join('\n').trim() + '\n';
+}
+
+// ---------------------------------------------------------------------------
+// AI Mode Research Library Helpers
+// ---------------------------------------------------------------------------
+
+const VALID_VERIFICATION_STATUS = new Set<ResearchVerificationStatus>([
+  'unverified',
+  'needs_review',
+  'verified_by_user',
+  'disputed',
+]);
+
+const VALID_EVIDENCE_STRENGTH = new Set<ResearchEvidenceStrength>([
+  'strong_supporting',
+  'well_supported',
+  'tentative',
+  'unverified',
+  'conflicting',
+  'insufficient_information',
+]);
+
+const VALID_RESEARCH_ORIGIN = new Set<ResearchSourceOriginKind>([
+  'user_import',
+  'manual_url',
+  'manual_entry',
+  'ai_assisted_note',
+]);
+
+export function createResearchId(index = 0): string {
+  return `res_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function createDefaultResearchBuddyAccess(): ResearchBuddyAccess {
+  return {
+    allowRecord: false,
+    allowDocuments: false,
+    allowImages: false,
+    allowNotes: false,
+    allowAiEvaluations: false,
+  };
+}
+
+export function createBlankResearchRecord(
+  overrides: Partial<ResearchRecord> = {}
+): ResearchRecord {
+  const now = Date.now();
+  const baseAccess = createDefaultResearchBuddyAccess();
+  return {
+    id: overrides.id || createResearchId(0),
+    title: overrides.title ?? '',
+    sourceUrl: overrides.sourceUrl ?? '',
+    sourceName:
+      overrides.sourceName ??
+      (overrides.sourceUrl ? inferPublisherFromUrl(overrides.sourceUrl) : ''),
+    sourceType: overrides.sourceType ?? 'article',
+    publicationDate: overrides.publicationDate ?? '',
+    periodDescribed: overrides.periodDescribed ?? '',
+    authorOrCreator: overrides.authorOrCreator ?? '',
+    regionContext: overrides.regionContext ?? '',
+    subject: overrides.subject ?? '',
+    category: overrides.category ?? '',
+    folderName: overrides.folderName ?? '',
+    tags: overrides.tags ?? [],
+    userNotes: overrides.userNotes ?? '',
+    originalContent: overrides.originalContent ?? '',
+    sourceOriginKind: overrides.sourceOriginKind ?? 'manual_entry',
+    attachmentBlob: overrides.attachmentBlob,
+    attachmentFileName: overrides.attachmentFileName,
+    attachmentMimeType: overrides.attachmentMimeType,
+    attachmentSize: overrides.attachmentSize,
+    assetId: overrides.assetId,
+    contentHash: overrides.contentHash,
+    copyrightStatus: overrides.copyrightStatus ?? 'unknown',
+    licenseDetails: overrides.licenseDetails ?? '',
+    attributionText: overrides.attributionText ?? '',
+    usagePermission: overrides.usagePermission ?? 'unknown',
+    verificationStatus: overrides.verificationStatus ?? 'unverified',
+    evidenceStrength: overrides.evidenceStrength ?? 'unverified',
+    aiEvaluation: overrides.aiEvaluation,
+    aiCopyrightAssessment: overrides.aiCopyrightAssessment,
+    relatedRecordIds: overrides.relatedRecordIds ?? [],
+    linkedMessyItemIds: overrides.linkedMessyItemIds ?? [],
+    linkedCanvasIds: overrides.linkedCanvasIds ?? [],
+    buddyAccess: overrides.buddyAccess
+      ? {
+          allowRecord: Boolean(overrides.buddyAccess.allowRecord),
+          allowDocuments: Boolean(overrides.buddyAccess.allowDocuments),
+          allowImages: Boolean(overrides.buddyAccess.allowImages),
+          allowNotes: Boolean(overrides.buddyAccess.allowNotes),
+          allowAiEvaluations: Boolean(overrides.buddyAccess.allowAiEvaluations),
+          buddyOverrides: overrides.buddyAccess.buddyOverrides,
+        }
+      : baseAccess,
+    dateAdded: overrides.dateAdded ?? now,
+    updatedAt: overrides.updatedAt ?? now,
+    isDeleted: overrides.isDeleted,
+    deletedAt: overrides.deletedAt,
+    linkedSourceReferenceId: overrides.linkedSourceReferenceId,
+  };
+}
+
+/**
+ * Parses JSON arrays, CSV tables, Markdown links, or bare URL lists into ResearchRecord objects.
+ * Never fabricates verification, copyright, or AI evaluations — all imports default to unverified/opt-out.
+ */
+export function parseBatchResearchInput(
+  rawText: string,
+  options: { defaultCategory?: string; defaultFolderName?: string } = {}
+): ResearchRecord[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+
+  const defaultCategory = options.defaultCategory?.trim() ?? '';
+  const defaultFolderName = options.defaultFolderName?.trim() ?? '';
+  const now = Date.now();
+
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      const list: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : typeof parsed === 'object' &&
+            parsed !== null &&
+            'researchRecords' in parsed &&
+            Array.isArray((parsed as { researchRecords: unknown[] }).researchRecords)
+          ? (parsed as { researchRecords: unknown[] }).researchRecords
+          : typeof parsed === 'object' && parsed !== null
+            ? [parsed]
+            : [];
+
+      if (list.length > 0) {
+        return list
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .map((item, idx) => {
+            const sourceUrl = String(item.sourceUrl ?? item.url ?? '').trim();
+            const rawType = String(item.sourceType ?? item.referenceType ?? item.type ?? 'article') as ReferenceType;
+            const rawCopy = String(item.copyrightStatus ?? 'unknown') as ReferenceCopyrightStatus;
+            const rawPerm = String(item.usagePermission ?? 'unknown') as ReferenceUsagePermission;
+            const rawVer = String(item.verificationStatus ?? 'unverified') as ResearchVerificationStatus;
+            const rawEv = String(item.evidenceStrength ?? 'unverified') as ResearchEvidenceStrength;
+            const rawOrig = String(item.sourceOriginKind ?? 'user_import') as ResearchSourceOriginKind;
+            const rawTags = Array.isArray(item.tags)
+              ? item.tags.map((tg) => String(tg).trim()).filter(Boolean)
+              : typeof item.tags === 'string'
+                ? item.tags.split(/[;|]/).map((s) => s.trim()).filter(Boolean)
+                : [];
+
+            return createBlankResearchRecord({
+              id: createResearchId(idx),
+              title: String(item.title ?? '').trim(),
+              sourceUrl,
+              sourceName:
+                String(item.sourceName ?? item.publisherOrPlatform ?? item.publisher ?? '').trim() ||
+                (sourceUrl ? inferPublisherFromUrl(sourceUrl) : ''),
+              sourceType: VALID_REF_TYPES.has(rawType) ? rawType : 'article',
+              publicationDate: String(item.publicationDate ?? item.date ?? '').trim(),
+              periodDescribed: String(item.periodDescribed ?? '').trim(),
+              authorOrCreator: String(item.authorOrCreator ?? item.creator ?? item.author ?? '').trim(),
+              regionContext: String(item.regionContext ?? '').trim(),
+              subject: String(item.subject ?? '').trim(),
+              category: String(item.category ?? defaultCategory).trim(),
+              folderName: String(item.folderName ?? defaultFolderName).trim(),
+              tags: rawTags,
+              userNotes: String(item.userNotes ?? item.notes ?? '').trim(),
+              originalContent: String(item.originalContent ?? item.content ?? item.excerpt ?? '').trim(),
+              sourceOriginKind: VALID_RESEARCH_ORIGIN.has(rawOrig) ? rawOrig : 'user_import',
+              copyrightStatus: VALID_COPYRIGHT.has(rawCopy) ? rawCopy : 'unknown',
+              licenseDetails: String(item.licenseDetails ?? '').trim(),
+              attributionText: String(item.attributionText ?? '').trim(),
+              usagePermission: VALID_PERMISSION.has(rawPerm) ? rawPerm : 'unknown',
+              verificationStatus: VALID_VERIFICATION_STATUS.has(rawVer) ? rawVer : 'unverified',
+              evidenceStrength: VALID_EVIDENCE_STRENGTH.has(rawEv) ? rawEv : 'unverified',
+              dateAdded: now + idx,
+              updatedAt: now + idx,
+            });
+          });
+      }
+    } catch {
+      // Fall through to CSV/text parser
+    }
+  }
+
+  const rawLines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (rawLines.length >= 2 && rawLines[0].includes(',')) {
+    const header = parseCsvRow(rawLines[0]).map((h) => h.toLowerCase());
+    if (header.some((h) => h.includes('url') || h === 'title' || h.includes('source'))) {
+      const idxOf = (...candidates: string[]) =>
+        header.findIndex((h) => candidates.some((c) => h === c || h.includes(c)));
+      const titleIdx = idxOf('title', 'name');
+      const urlIdx = idxOf('sourceurl', 'url', 'link');
+      const sourceNameIdx = idxOf('sourcename', 'publisher', 'platform');
+      const authorIdx = idxOf('authororcreator', 'author', 'creator');
+      const pubDateIdx = idxOf('publicationdate', 'pubdate', 'date');
+      const periodIdx = idxOf('perioddescribed', 'period', 'era');
+      const regionIdx = idxOf('regioncontext', 'region');
+      const subjectIdx = idxOf('subject', 'topic');
+      const catIdx = idxOf('category');
+      const folderIdx = idxOf('foldername', 'folder', 'collection');
+      const typeIdx = idxOf('sourcetype', 'referencetype', 'type');
+      const tagsIdx = idxOf('tags', 'tag');
+      const notesIdx = idxOf('usernotes', 'notes', 'note');
+      const contentIdx = idxOf('originalcontent', 'content', 'excerpt', 'description');
+      const copyIdx = idxOf('copyright');
+      const licIdx = idxOf('licensedetails', 'license', 'licence');
+      const attrIdx = idxOf('attribution');
+
+      const records: ResearchRecord[] = [];
+      for (let r = 1; r < rawLines.length; r++) {
+        const cols = parseCsvRow(rawLines[r]);
+        const get = (i: number) => (i >= 0 && i < cols.length ? cols[i].trim() : '');
+        const sourceUrl = get(urlIdx);
+        const title = get(titleIdx);
+        if (!sourceUrl && !title) continue;
+        const rawType = get(typeIdx) as ReferenceType;
+        const rawCopy = get(copyIdx) as ReferenceCopyrightStatus;
+        records.push(
+          createBlankResearchRecord({
+            id: createResearchId(r),
+            title,
+            sourceUrl,
+            sourceName: get(sourceNameIdx) || (sourceUrl ? inferPublisherFromUrl(sourceUrl) : ''),
+            sourceType: VALID_REF_TYPES.has(rawType) ? rawType : 'website',
+            authorOrCreator: get(authorIdx),
+            publicationDate: get(pubDateIdx),
+            periodDescribed: get(periodIdx),
+            regionContext: get(regionIdx),
+            subject: get(subjectIdx),
+            category: get(catIdx) || defaultCategory,
+            folderName: get(folderIdx) || defaultFolderName,
+            tags: get(tagsIdx) ? get(tagsIdx).split(/[;|]/).map((s) => s.trim()).filter(Boolean) : [],
+            userNotes: get(notesIdx),
+            originalContent: get(contentIdx),
+            copyrightStatus: VALID_COPYRIGHT.has(rawCopy) ? rawCopy : 'unknown',
+            licenseDetails: get(licIdx),
+            attributionText: get(attrIdx),
+            sourceOriginKind: 'user_import',
+            dateAdded: now + r,
+            updatedAt: now + r,
+          })
+        );
+      }
+      if (records.length > 0) return records;
+    }
+  }
+
+  // Free-form URL list / Markdown links
+  const results: ResearchRecord[] = [];
+  const mdLinkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  const bareUrlRegex = /https?:\/\/[^\s<>"')\]]+/g;
+  let pendingNotes: string[] = [];
+
+  rawLines.forEach((line, idx) => {
+    const cleanLine = line.trim();
+    const mdMatches = [...cleanLine.matchAll(mdLinkRegex)];
+    if (mdMatches.length > 0) {
+      mdMatches.forEach((m, mIdx) => {
+        results.push(
+          createBlankResearchRecord({
+            id: createResearchId(idx * 10 + mIdx),
+            title: m[1].trim(),
+            sourceUrl: m[2].trim(),
+            sourceName: inferPublisherFromUrl(m[2].trim()),
+            sourceType: /\.(jpe?g|png|webp|gif|svg|avif)(\?|$)/i.test(m[2]) ? 'image' : 'website',
+            category: defaultCategory,
+            folderName: defaultFolderName,
+            userNotes: pendingNotes.join(' ').trim(),
+            sourceOriginKind: 'manual_url',
+            dateAdded: now + idx,
+            updatedAt: now + idx,
+          })
+        );
+      });
+      pendingNotes = [];
+      return;
+    }
+
+    const urlMatches = [...cleanLine.matchAll(bareUrlRegex)];
+    if (urlMatches.length > 0) {
+      const leftover = cleanLine.replace(bareUrlRegex, '').replace(/^[-*•|:\s]+|[-*•|:\s]+$/g, '').trim();
+      urlMatches.forEach((m, uIdx) => {
+        const url = m[0].replace(/[.,;]+$/, '');
+        results.push(
+          createBlankResearchRecord({
+            id: createResearchId(idx * 10 + uIdx),
+            title: leftover || inferPublisherFromUrl(url),
+            sourceUrl: url,
+            sourceName: inferPublisherFromUrl(url),
+            sourceType: /\.(jpe?g|png|webp|gif|svg|avif)(\?|$)/i.test(url) ? 'image' : 'website',
+            category: defaultCategory,
+            folderName: defaultFolderName,
+            userNotes: pendingNotes.join(' ').trim(),
+            sourceOriginKind: 'manual_url',
+            dateAdded: now + idx,
+            updatedAt: now + idx,
+          })
+        );
+      });
+      pendingNotes = [];
+    } else {
+      pendingNotes.push(cleanLine);
+      if (pendingNotes.length > 3) pendingNotes.shift();
+    }
+  });
+
+  return results;
+}
+
+export function exportResearchRecordsToCsv(records: ResearchRecord[]): string {
+  const headers = [
+    'id',
+    'title',
+    'sourceUrl',
+    'sourceName',
+    'sourceType',
+    'publicationDate',
+    'periodDescribed',
+    'authorOrCreator',
+    'regionContext',
+    'subject',
+    'category',
+    'folderName',
+    'tags',
+    'sourceOriginKind',
+    'verificationStatus',
+    'evidenceStrength',
+    'copyrightStatus',
+    'usagePermission',
+    'licenseDetails',
+    'attributionText',
+    'userNotes',
+    'originalContent',
+    'aiReliabilityLabel',
+    'aiEvaluationSummary',
+    'aiEvaluationModel',
+    'aiCopyrightLabel',
+    'aiCopyrightSummary',
+    'assetId',
+    'contentHash',
+    'attachmentFileName',
+    'dateAdded',
+    'updatedAt',
+    'isDeleted',
+  ];
+
+  const rows = records.map((r) =>
+    [
+      r.id,
+      r.title,
+      r.sourceUrl,
+      r.sourceName,
+      r.sourceType,
+      r.publicationDate,
+      r.periodDescribed,
+      r.authorOrCreator,
+      r.regionContext,
+      r.subject,
+      r.category,
+      r.folderName ?? '',
+      r.tags.join('; '),
+      r.sourceOriginKind,
+      r.verificationStatus,
+      r.evidenceStrength,
+      r.copyrightStatus,
+      r.usagePermission,
+      r.licenseDetails,
+      r.attributionText,
+      r.userNotes,
+      r.originalContent,
+      r.aiEvaluation?.reliabilityLabel ?? '',
+      r.aiEvaluation?.summary ?? '',
+      r.aiEvaluation?.modelLabel ?? '',
+      r.aiCopyrightAssessment?.label ?? '',
+      r.aiCopyrightAssessment?.summary ?? '',
+      r.assetId ?? '',
+      r.contentHash ?? '',
+      r.attachmentFileName ?? '',
+      new Date(r.dateAdded).toISOString(),
+      new Date(r.updatedAt).toISOString(),
+      r.isDeleted ? 'true' : '',
+    ]
+      .map((cell) => escapeCsvCell(cell))
+      .join(',')
+  );
+
+  return [headers.join(','), ...rows].join('\n');
+}
+
+export function exportResearchRecordsToJson(records: ResearchRecord[]): string {
+  const serializable = records.map(({ attachmentBlob: _blob, ...rest }) => ({
+    ...rest,
+    hasLocalAttachmentBlob: Boolean(_blob || rest.assetId),
+  }));
+  return JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      appName: 'Messy Inspiration',
+      exportType: 'research_library',
+      researchRecords: serializable,
+    },
+    null,
+    2
+  );
+}
+
+export function exportResearchRecordsToMarkdown(records: ResearchRecord[]): string {
+  const lines: string[] = [
+    '# AI Research Library Export',
+    '',
+    `Exported: ${new Date().toISOString()}`,
+    `Records: ${records.length}`,
+    '',
+    '> Note: Original user-entered data and AI-generated assessments are exported in clearly separated sections.',
+    '',
+    '---',
+    '',
+  ];
+
+  records.forEach((r, idx) => {
+    lines.push(`## ${idx + 1}. ${r.title || r.attachmentFileName || r.sourceUrl || r.id}`);
+    if (r.isDeleted) lines.push('- **Status**: In Trash');
+    lines.push(`- **Origin**: ${r.sourceOriginKind}`);
+    lines.push(`- **Verification Status (User)**: ${r.verificationStatus}`);
+    lines.push(`- **Evidence Strength**: ${r.evidenceStrength}`);
+    if (r.sourceUrl) lines.push(`- **Source URL**: ${r.sourceUrl}`);
+    if (r.sourceName) lines.push(`- **Source Name**: ${r.sourceName}`);
+    if (r.authorOrCreator) lines.push(`- **Author / Creator**: ${r.authorOrCreator}`);
+    if (r.publicationDate) lines.push(`- **Publication Date**: ${r.publicationDate}`);
+    if (r.periodDescribed) lines.push(`- **Period Described**: ${r.periodDescribed}`);
+    if (r.regionContext) lines.push(`- **Region / Context**: ${r.regionContext}`);
+    if (r.subject) lines.push(`- **Subject**: ${r.subject}`);
+    if (r.category) lines.push(`- **Category**: ${r.category}`);
+    if (r.folderName) lines.push(`- **Folder / Collection**: ${r.folderName}`);
+    if (r.tags.length > 0) lines.push(`- **Tags**: ${r.tags.join(', ')}`);
+    if (r.attachmentFileName) lines.push(`- **Attachment**: ${r.attachmentFileName}`);
+    lines.push(`- **Copyright Status**: ${r.copyrightStatus} | **Usage**: ${r.usagePermission}`);
+    if (r.licenseDetails) lines.push(`- **License Details**: ${r.licenseDetails}`);
+    if (r.attributionText) lines.push(`- **Attribution**: ${r.attributionText}`);
+
+    if (r.userNotes) {
+      lines.push('');
+      lines.push('### User Notes');
+      lines.push(r.userNotes);
+    }
+
+    if (r.originalContent) {
+      lines.push('');
+      lines.push('### Original User-Imported Content');
+      lines.push(r.originalContent);
+    }
+
+    if (r.aiEvaluation) {
+      lines.push('');
+      lines.push(`### AI Source Reliability Evaluation (${r.aiEvaluation.modelLabel}, ${new Date(r.aiEvaluation.evaluatedAt).toISOString()})`);
+      lines.push(`- **AI Label**: ${r.aiEvaluation.reliabilityLabel}`);
+      if (r.aiEvaluation.sourceNature) lines.push(`- **Source Nature**: ${r.aiEvaluation.sourceNature}`);
+      lines.push(`- **Summary**: ${r.aiEvaluation.summary}`);
+      if (r.aiEvaluation.credibilityNotes) lines.push(`- **Credibility Notes**: ${r.aiEvaluation.credibilityNotes}`);
+      if (r.aiEvaluation.conflictsOrCaveats) lines.push(`- **Conflicts / Caveats**: ${r.aiEvaluation.conflictsOrCaveats}`);
+      if (r.aiEvaluation.verifiedFacts?.length) {
+        lines.push(`- **Verified Facts (from provided text)**: ${r.aiEvaluation.verifiedFacts.join('; ')}`);
+      }
+      if (r.aiEvaluation.aiInterpretations?.length) {
+        lines.push(`- **AI Interpretations**: ${r.aiEvaluation.aiInterpretations.join('; ')}`);
+      }
+      if (r.aiEvaluation.unknowns?.length) {
+        lines.push(`- **Unknowns / Needs Verification**: ${r.aiEvaluation.unknowns.join('; ')}`);
+      }
+    }
+
+    if (r.aiCopyrightAssessment) {
+      lines.push('');
+      lines.push(`### AI Copyright / Licensing Assessment (${r.aiCopyrightAssessment.modelLabel}, ${new Date(r.aiCopyrightAssessment.evaluatedAt).toISOString()})`);
+      lines.push(`- **AI Label**: ${r.aiCopyrightAssessment.label}`);
+      lines.push(`- **Summary**: ${r.aiCopyrightAssessment.summary}`);
+      if (r.aiCopyrightAssessment.attributionNotes) lines.push(`- **Attribution Notes**: ${r.aiCopyrightAssessment.attributionNotes}`);
+      if (r.aiCopyrightAssessment.restrictionWarnings) lines.push(`- **Restrictions**: ${r.aiCopyrightAssessment.restrictionWarnings}`);
+    }
+
+    lines.push('');
+  });
+
+  return lines.join('\n').trim() + '\n';
 }
 
 export interface LinkCheckOutcome {

@@ -19,6 +19,7 @@ import {
   ExportCategory,
   MessySpaceDoc,
   PersonalTemplateDoc,
+  ResearchRecord,
   SourceReferenceRecord,
   WorkspaceMode,
 } from '../../types/models';
@@ -52,6 +53,7 @@ interface ClearDataModalProps {
   archiveRecords: ArchiveRecord[];
   creativeVersions: CreativeVersionSnapshot[];
   sourceReferences: SourceReferenceRecord[];
+  researchRecords?: ResearchRecord[];
   journalEntries: CreativeJournalEntry[];
   onClose: () => void;
   onCleared: (report: ClearDataReport) => Promise<void> | void;
@@ -70,6 +72,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
   archiveRecords,
   creativeVersions,
   sourceReferences,
+  researchRecords = [],
   journalEntries,
   onClose,
   onCleared,
@@ -196,6 +199,9 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
     if (workspaceMode === 'ai' || archiveRecords.length > 0) {
       base.push({ id: 'archive', count: archiveRecords.length });
     }
+    if (workspaceMode === 'ai' || researchRecords.length > 0) {
+      base.push({ id: 'research_library', count: researchRecords.length });
+    }
 
     return base;
   }, [
@@ -207,6 +213,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
     personalTemplates.length,
     creativeVersions.length,
     sourceReferences.length,
+    researchRecords.length,
     journalEntries.length,
     chatThreads.length,
     archiveRecords.length,
@@ -290,6 +297,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
     archiveRecords.length +
     creativeVersions.length +
     sourceReferences.length +
+    researchRecords.length +
     journalEntries.length;
 
   const selectedSingleItem = selectableItems.find((i) => i.id === selectedItemId);
@@ -335,6 +343,8 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
         return cd.summaryRecords(chatThreads.length);
       case 'archive':
         return cd.summaryRecords(archiveRecords.length);
+      case 'research_library':
+        return cd.summaryRecords(researchRecords.length);
     }
   }, [
     mode,
@@ -349,6 +359,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
     personalTemplates.length,
     creativeVersions.length,
     sourceReferences.length,
+    researchRecords.length,
     journalEntries.length,
     chatThreads.length,
     archiveRecords.length,
@@ -379,6 +390,8 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
         return chatThreads.length;
       case 'archive':
         return archiveRecords.length;
+      case 'research_library':
+        return researchRecords.length;
     }
   }, [
     mode,
@@ -393,6 +406,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
     personalTemplates.length,
     creativeVersions.length,
     sourceReferences.length,
+    researchRecords.length,
     journalEntries.length,
     chatThreads.length,
     archiveRecords.length,
@@ -415,6 +429,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
         'journal',
         'chat',
         'archive',
+        'research_library',
         'settings',
       ];
       const { blob, filename } = await exportWorkspaceData({
@@ -580,7 +595,10 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
                     >
                       {featureOptions.map((opt) => (
                         <option key={opt.id} value={opt.id}>
-                          {cd.featureLabels[opt.id]} ({opt.count})
+                          {opt.id === 'research_library'
+                            ? t.nav.researchLibrary
+                            : cd.featureLabels[opt.id]}{' '}
+                          ({opt.count})
                         </option>
                       ))}
                     </select>

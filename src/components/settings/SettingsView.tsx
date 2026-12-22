@@ -40,6 +40,7 @@ import {
   MessageAnnotation,
   MessySpaceDoc,
   PersonalTemplateDoc,
+  ResearchRecord,
   SettingsSection,
   SourceReferenceRecord,
   StorageHealthInfo,
@@ -87,6 +88,7 @@ interface SettingsViewProps {
   chatThreads: ChatThread[];
   creativeVersions: CreativeVersionSnapshot[];
   sourceReferences: SourceReferenceRecord[];
+  researchRecords?: ResearchRecord[];
   journalEntries: CreativeJournalEntry[];
   storageHealth: StorageHealthInfo;
   syncResult: SyncCycleResult;
@@ -133,6 +135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   chatThreads,
   creativeVersions,
   sourceReferences,
+  researchRecords = [],
   journalEntries,
   storageHealth,
   syncResult,
@@ -1508,6 +1511,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               archiveRecords={archiveRecords}
               creativeVersions={creativeVersions}
               sourceReferences={sourceReferences}
+              researchRecords={researchRecords}
               journalEntries={journalEntries}
               storageHealth={storageHealth}
               syncResult={syncResult}

@@ -14,6 +14,7 @@ import {
   CreativeCanvasDoc,
   MessageAnnotation,
   MessySpaceDoc,
+  ResearchRecord,
 } from '../types/models';
 import { getTranslations } from '../i18n/I18nContext';
 import {
@@ -85,6 +86,7 @@ export function getBuddyPermissionSummary(
     creativeCanvases?: CreativeCanvasDoc[];
     chatThreads?: ChatThread[];
     messageAnnotations?: MessageAnnotation[];
+    researchRecords?: ResearchRecord[];
   }
 ): {
   authorisedRecordCount: number;
@@ -92,6 +94,7 @@ export function getBuddyPermissionSummary(
   authorisedCanvasItemCount: number;
   authorisedCreativeCanvasCount: number;
   authorisedAnnotationCount: number;
+  authorisedResearchCount: number;
   totalAuthorisedUnits: number;
 } {
   const counts = getAuthorisedWorkspaceCounts({
@@ -101,6 +104,7 @@ export function getBuddyPermissionSummary(
     archiveRecords,
     chatThreads: extra?.chatThreads,
     messageAnnotations: extra?.messageAnnotations,
+    researchRecords: extra?.researchRecords,
   });
   return {
     authorisedRecordCount: counts.archiveConversations,
@@ -108,6 +112,7 @@ export function getBuddyPermissionSummary(
     authorisedCanvasItemCount: counts.messySpaceItems,
     authorisedCreativeCanvasCount: counts.creativeCanvases,
     authorisedAnnotationCount: counts.authorisedAnnotations,
+    authorisedResearchCount: counts.researchRecords,
     totalAuthorisedUnits: counts.totalAuthorisedUnits,
   };
 }
@@ -535,6 +540,7 @@ export async function generateBuddyResponse(params: {
   creativeCanvases?: CreativeCanvasDoc[];
   chatThreads?: ChatThread[];
   messageAnnotations?: MessageAnnotation[];
+  researchRecords?: ResearchRecord[];
   activeThreadId?: string;
   buddyId?: string;
   routing: AiFeatureRouting[];
@@ -567,6 +573,7 @@ export async function generateBuddyResponse(params: {
     creativeCanvases = [],
     chatThreads = [],
     messageAnnotations = [],
+    researchRecords = [],
     activeThreadId,
     buddyId: explicitBuddyId,
     routing,
@@ -592,6 +599,7 @@ export async function generateBuddyResponse(params: {
     archiveRecords,
     chatThreads,
     messageAnnotations,
+    researchRecords,
     activeThreadId,
   });
 

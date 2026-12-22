@@ -27,6 +27,7 @@ import {
   LegalNoticeState,
   MessySpaceDoc,
   PersonalTemplateDoc,
+  ResearchRecord,
   SourceReferenceRecord,
   StorageHealthInfo,
   SyncServiceConfig,
@@ -71,6 +72,7 @@ interface DataManagementSectionProps {
   archiveRecords: ArchiveRecord[];
   creativeVersions: CreativeVersionSnapshot[];
   sourceReferences: SourceReferenceRecord[];
+  researchRecords?: ResearchRecord[];
   journalEntries: CreativeJournalEntry[];
   storageHealth: StorageHealthInfo;
   syncResult: SyncCycleResult;
@@ -99,6 +101,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   archiveRecords,
   creativeVersions,
   sourceReferences,
+  researchRecords = [],
   journalEntries,
   storageHealth,
   syncResult,
@@ -417,6 +420,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     ['personal_templates', d.catPersonalTemplates, personalTemplates.length],
     ['versions', d.catVersions, creativeVersions.length],
     ['references', d.catReferences, sourceReferences.length],
+    ['research_library', t.nav.researchLibrary, researchRecords.length],
     ['journal', d.catJournal, journalEntries.length],
     ['settings', d.catSettings, null],
     ['sync_queue', d.catSyncQueue, syncResult.pendingCount],
@@ -1948,6 +1952,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         archiveRecords={archiveRecords}
         creativeVersions={creativeVersions}
         sourceReferences={sourceReferences}
+        researchRecords={researchRecords}
         journalEntries={journalEntries}
         onClose={() => setClearModalOpen(false)}
         onCleared={async (report: ClearDataReport) => {

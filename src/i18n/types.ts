@@ -52,6 +52,7 @@ export interface TranslationSchema {
     creativePreview: string;
     versions: string;
     references: string;
+    researchLibrary: string;
     journal: string;
     settings: string;
     noticesBtn: string;
@@ -81,6 +82,7 @@ export interface TranslationSchema {
       preview: string;
       versions: string;
       references: string;
+      research_library: string;
       journal: string;
       settings: string;
     };

@@ -21,6 +21,8 @@ import {
   MessySpaceDoc,
   PersonalTemplateDoc,
   PreviewMediaDisplayMode,
+  ReferenceAssetRecord,
+  ResearchRecord,
   SourceReferenceRecord,
   StorageHealthInfo,
   SyncConflictItem,
@@ -69,8 +71,9 @@ export const DB_NAME = 'messy-inspiration-db';
  * v5 adds creativeVersions, sourceReferences, and journalEntries stores without altering existing data.
  * v6 adds messySpaces and personalTemplates stores non-destructively.
  * v7 adds messageAnnotations store non-destructively without altering existing records.
+ * v8 adds referenceAssets (content-addressed shared blobs) and researchRecords (AI Research Library) non-destructively.
  */
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 
 export const STORES = {
   SPACES: 'messySpaces',
@@ -85,6 +88,8 @@ export const STORES = {
   SYNC_QUEUE: 'syncQueue',
   CREATIVE_VERSIONS: 'creativeVersions',
   SOURCE_REFERENCES: 'sourceReferences',
+  REFERENCE_ASSETS: 'referenceAssets',
+  RESEARCH_RECORDS: 'researchRecords',
   JOURNAL_ENTRIES: 'journalEntries',
   MESSAGE_ANNOTATIONS: 'messageAnnotations',
   META: 'appMeta',
@@ -143,6 +148,12 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.SOURCE_REFERENCES)) {
         db.createObjectStore(STORES.SOURCE_REFERENCES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.REFERENCE_ASSETS)) {
+        db.createObjectStore(STORES.REFERENCE_ASSETS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.RESEARCH_RECORDS)) {
+        db.createObjectStore(STORES.RESEARCH_RECORDS, { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains(STORES.JOURNAL_ENTRIES)) {
         db.createObjectStore(STORES.JOURNAL_ENTRIES, { keyPath: 'id' });
@@ -361,6 +372,8 @@ export interface InitialWorkspaceData {
   creativeVersions: CreativeVersionSnapshot[];
   versionHistoryConfig: VersionHistoryConfig;
   sourceReferences: SourceReferenceRecord[];
+  referenceAssets: ReferenceAssetRecord[];
+  researchRecords: ResearchRecord[];
   journalEntries: CreativeJournalEntry[];
   messageAnnotations: MessageAnnotation[];
   appearance: AppearanceMode;
@@ -478,6 +491,8 @@ export async function initializeWorkspaceStorage(
     aiConnections,
     creativeVersions,
     sourceReferences,
+    referenceAssets,
+    researchRecords,
     journalEntries,
     messageAnnotations,
     routingMeta,
@@ -503,6 +518,8 @@ export async function initializeWorkspaceStorage(
     getAllFromStore<AiConnectionProfile>(STORES.AI_CONNECTIONS),
     getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
     getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
+    getAllFromStore<ReferenceAssetRecord>(STORES.REFERENCE_ASSETS),
+    getAllFromStore<ResearchRecord>(STORES.RESEARCH_RECORDS),
     getAllFromStore<CreativeJournalEntry>(STORES.JOURNAL_ENTRIES),
     getAllFromStore<MessageAnnotation>(STORES.MESSAGE_ANNOTATIONS),
     getByKey<{ key: string; value: AiFeatureRouting[] }>(
@@ -666,6 +683,8 @@ export async function initializeWorkspaceStorage(
       ? { ...DEFAULT_VERSION_HISTORY_CONFIG, ...versionConfigMeta.value }
       : DEFAULT_VERSION_HISTORY_CONFIG,
     sourceReferences: sourceReferences.sort((a, b) => b.dateAdded - a.dateAdded),
+    referenceAssets,
+    researchRecords: researchRecords.sort((a, b) => b.dateAdded - a.dateAdded),
     journalEntries: journalEntries.sort(
       (a, b) => Number(b.isPinned) - Number(a.isPinned) || b.entryTimestamp - a.entryTimestamp
     ),
@@ -834,6 +853,8 @@ export async function resetToDemoDataExplicit(
     clearStore(STORES.SYNC_QUEUE),
     clearStore(STORES.CREATIVE_VERSIONS),
     clearStore(STORES.SOURCE_REFERENCES),
+    clearStore(STORES.REFERENCE_ASSETS),
+    clearStore(STORES.RESEARCH_RECORDS),
     clearStore(STORES.JOURNAL_ENTRIES),
     clearStore(STORES.MESSAGE_ANNOTATIONS),
     putInStore(STORES.META, { key: 'archive_projects', value: [] }),
@@ -855,6 +876,7 @@ export type ClearFeatureTarget =
   | 'personal_templates'
   | 'versions'
   | 'references'
+  | 'research_library'
   | 'journal'
   | 'chat'
   | 'archive';
@@ -1042,12 +1064,50 @@ export async function clearFeatureDataExplicit(
     }
 
     case 'references': {
-      const refs = await getAllFromStore<SourceReferenceRecord>(
-        STORES.SOURCE_REFERENCES
+      const [refs, research] = await Promise.all([
+        getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
+        getAllFromStore<ResearchRecord>(STORES.RESEARCH_RECORDS),
+      ]);
+      const researchAssetIds = new Set(
+        research.map((rec) => rec.assetId).filter(Boolean) as string[]
       );
-      await clearStore(STORES.SOURCE_REFERENCES);
+      const assetsToRemove = Array.from(
+        new Set(
+          refs
+            .map((r) => r.assetId)
+            .filter((id): id is string => Boolean(id && !researchAssetIds.has(id)))
+        )
+      );
+      await Promise.all([
+        clearStore(STORES.SOURCE_REFERENCES),
+        ...assetsToRemove.map((id) => deleteFromStore(STORES.REFERENCE_ASSETS, id)),
+      ]);
       deletedCounts.sourceReferences = refs.length;
       await pruneSyncQueueByPredicate((e) => e.entityType === 'source_reference');
+      break;
+    }
+
+    case 'research_library': {
+      const [research, refs] = await Promise.all([
+        getAllFromStore<ResearchRecord>(STORES.RESEARCH_RECORDS),
+        getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
+      ]);
+      const trackerAssetIds = new Set(
+        refs.map((r) => r.assetId).filter(Boolean) as string[]
+      );
+      const assetsToRemove = Array.from(
+        new Set(
+          research
+            .map((r) => r.assetId)
+            .filter((id): id is string => Boolean(id && !trackerAssetIds.has(id)))
+        )
+      );
+      await Promise.all([
+        clearStore(STORES.RESEARCH_RECORDS),
+        ...assetsToRemove.map((id) => deleteFromStore(STORES.REFERENCE_ASSETS, id)),
+      ]);
+      deletedCounts.researchRecords = research.length;
+      await pruneSyncQueueByPredicate((e) => e.entityType === 'research_record');
       break;
     }
 
@@ -1142,6 +1202,7 @@ export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
     aiSummaries,
     creativeVersions,
     sourceReferences,
+    researchRecords,
     journalEntries,
     messageAnnotations,
   ] = await Promise.all([
@@ -1155,6 +1216,7 @@ export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
     getAllFromStore<AiSummaryRecord>(STORES.AI_SUMMARIES),
     getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
     getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
+    getAllFromStore<ResearchRecord>(STORES.RESEARCH_RECORDS),
     getAllFromStore<CreativeJournalEntry>(STORES.JOURNAL_ENTRIES),
     getAllFromStore<MessageAnnotation>(STORES.MESSAGE_ANNOTATIONS),
   ]);
@@ -1170,6 +1232,8 @@ export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
     clearStore(STORES.AI_SUMMARIES),
     clearStore(STORES.CREATIVE_VERSIONS),
     clearStore(STORES.SOURCE_REFERENCES),
+    clearStore(STORES.REFERENCE_ASSETS),
+    clearStore(STORES.RESEARCH_RECORDS),
     clearStore(STORES.JOURNAL_ENTRIES),
     clearStore(STORES.MESSAGE_ANNOTATIONS),
     clearStore(STORES.SYNC_QUEUE),
@@ -1202,6 +1266,7 @@ export async function clearAllUserDataExplicit(): Promise<ClearDataReport> {
     aiSummaries: aiSummaries.length,
     creativeVersions: creativeVersions.length,
     sourceReferences: sourceReferences.length,
+    researchRecords: researchRecords.length,
     journalEntries: journalEntries.length,
     messageAnnotations: messageAnnotations.length,
   };
@@ -1635,6 +1700,131 @@ export async function deleteSourceReference(
   }
 }
 
+export async function saveSourceReferencesBatch(
+  refs: SourceReferenceRecord[],
+  options?: SaveOptions
+): Promise<void> {
+  if (refs.length === 0) return;
+  await applyRawStoreBatchAtomic(
+    refs.map((record) => ({ storeName: STORES.SOURCE_REFERENCES, record }))
+  );
+  if (!options?.skipQueue) {
+    for (const ref of refs) {
+      await enqueueSyncMutation('source_reference', ref.id, 'upsert', ref.updatedAt);
+    }
+  }
+}
+
+export async function deleteSourceReferencesBatch(
+  ids: string[],
+  options?: SaveOptions
+): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORES.SOURCE_REFERENCES, 'readwrite');
+    const store = tx.objectStore(STORES.SOURCE_REFERENCES);
+    for (const id of ids) store.delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  if (!options?.skipQueue) {
+    for (const id of ids) {
+      await enqueueSyncMutation('source_reference', id, 'delete');
+    }
+  }
+}
+
+// Content-Addressed Shared Reference Assets CRUD
+export async function saveReferenceAsset(asset: ReferenceAssetRecord): Promise<void> {
+  await putInStore(STORES.REFERENCE_ASSETS, asset);
+}
+
+export async function getReferenceAsset(id: string): Promise<ReferenceAssetRecord | undefined> {
+  return getByKey<ReferenceAssetRecord>(STORES.REFERENCE_ASSETS, id);
+}
+
+export async function hasReferenceAsset(id: string): Promise<boolean> {
+  const existing = await getByKey<ReferenceAssetRecord>(STORES.REFERENCE_ASSETS, id);
+  return Boolean(existing);
+}
+
+export async function getAllReferenceAssets(): Promise<ReferenceAssetRecord[]> {
+  return getAllFromStore<ReferenceAssetRecord>(STORES.REFERENCE_ASSETS);
+}
+
+export async function deleteReferenceAsset(id: string): Promise<void> {
+  await deleteFromStore(STORES.REFERENCE_ASSETS, id);
+}
+
+export async function deleteReferenceAssetsBatch(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORES.REFERENCE_ASSETS, 'readwrite');
+    const store = tx.objectStore(STORES.REFERENCE_ASSETS);
+    for (const id of ids) store.delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// AI Mode Research Library CRUD
+export async function saveResearchRecord(
+  record: ResearchRecord,
+  options?: SaveOptions
+): Promise<void> {
+  await putInStore(STORES.RESEARCH_RECORDS, record);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('research_record', record.id, 'upsert', record.updatedAt);
+  }
+}
+
+export async function deleteResearchRecord(
+  id: string,
+  options?: SaveOptions
+): Promise<void> {
+  await deleteFromStore(STORES.RESEARCH_RECORDS, id);
+  if (!options?.skipQueue) {
+    await enqueueSyncMutation('research_record', id, 'delete');
+  }
+}
+
+export async function saveResearchRecordsBatch(
+  records: ResearchRecord[],
+  options?: SaveOptions
+): Promise<void> {
+  if (records.length === 0) return;
+  await applyRawStoreBatchAtomic(
+    records.map((record) => ({ storeName: STORES.RESEARCH_RECORDS, record }))
+  );
+  if (!options?.skipQueue) {
+    for (const rec of records) {
+      await enqueueSyncMutation('research_record', rec.id, 'upsert', rec.updatedAt);
+    }
+  }
+}
+
+export async function deleteResearchRecordsBatch(
+  ids: string[],
+  options?: SaveOptions
+): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORES.RESEARCH_RECORDS, 'readwrite');
+    const store = tx.objectStore(STORES.RESEARCH_RECORDS);
+    for (const id of ids) store.delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  if (!options?.skipQueue) {
+    for (const id of ids) {
+      await enqueueSyncMutation('research_record', id, 'delete');
+    }
+  }
+}
+
 // Manual Creative Process Journal CRUD
 export async function saveJournalEntry(
   entry: CreativeJournalEntry,
@@ -1704,6 +1894,8 @@ export interface RawWorkspaceDump {
   syncQueue: SyncQueueEntry[];
   creativeVersions: CreativeVersionSnapshot[];
   sourceReferences: SourceReferenceRecord[];
+  referenceAssets?: ReferenceAssetRecord[];
+  researchRecords?: ResearchRecord[];
   journalEntries: CreativeJournalEntry[];
   messageAnnotations: MessageAnnotation[];
   appMetaEntries: Array<{ key: string; value: unknown }>;
@@ -1715,7 +1907,7 @@ export interface RawStoreWrite {
 }
 
 /**
- * Reads ALL 15 IndexedDB object stores directly without seeding, localizing,
+ * Reads ALL 17 IndexedDB object stores directly without seeding, localizing,
  * mutating records, or filtering by active workspace mode.
  */
 export async function readAllRawWorkspaceStores(): Promise<RawWorkspaceDump> {
@@ -1732,6 +1924,8 @@ export async function readAllRawWorkspaceStores(): Promise<RawWorkspaceDump> {
     syncQueue,
     creativeVersions,
     sourceReferences,
+    referenceAssets,
+    researchRecords,
     journalEntries,
     messageAnnotations,
     appMetaEntries,
@@ -1748,6 +1942,8 @@ export async function readAllRawWorkspaceStores(): Promise<RawWorkspaceDump> {
     getAllFromStore<SyncQueueEntry>(STORES.SYNC_QUEUE),
     getAllFromStore<CreativeVersionSnapshot>(STORES.CREATIVE_VERSIONS),
     getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES),
+    getAllFromStore<ReferenceAssetRecord>(STORES.REFERENCE_ASSETS),
+    getAllFromStore<ResearchRecord>(STORES.RESEARCH_RECORDS),
     getAllFromStore<CreativeJournalEntry>(STORES.JOURNAL_ENTRIES),
     getAllFromStore<MessageAnnotation>(STORES.MESSAGE_ANNOTATIONS),
     getAllFromStore<{ key: string; value: unknown }>(STORES.META),
@@ -1766,6 +1962,8 @@ export async function readAllRawWorkspaceStores(): Promise<RawWorkspaceDump> {
     syncQueue,
     creativeVersions,
     sourceReferences,
+    referenceAssets,
+    researchRecords,
     journalEntries,
     messageAnnotations,
     appMetaEntries,

@@ -9,6 +9,8 @@ import {
   CreativeCanvasDoc,
   MessageAnnotation,
   MessySpaceDoc,
+  ResearchBuddyAccess,
+  ResearchRecord,
   ResourceBuddyAccess,
 } from '../types/models';
 import { isAiModeRuntimeAllowed } from './workspaceMode';
@@ -24,6 +26,7 @@ export interface RetrieveBuddyContextParams {
   archiveRecords?: ArchiveRecord[];
   chatThreads?: ChatThread[];
   messageAnnotations?: MessageAnnotation[];
+  researchRecords?: ResearchRecord[];
   activeThreadId?: string;
   maxSources?: number;
   maxChars?: number;
@@ -60,6 +63,7 @@ export interface AuthorisedWorkspaceSummaryCounts {
   chatThreads: number;
   authorisedAnnotations: number;
   privateHiddenAnnotations: number;
+  researchRecords: number;
   totalAuthorisedUnits: number;
 }
 
@@ -171,6 +175,37 @@ export function isAnnotationAuthorisedForBuddy(
   }
   // 'custom' per-Buddy override
   return isResourceAuthorisedForBuddy(annotation.buddyAccess, buddyId);
+}
+
+export function getEffectiveResearchBuddyAccess(
+  record: ResearchRecord,
+  buddyId: string = DEFAULT_BUDDY_ID
+): Omit<ResearchBuddyAccess, 'buddyOverrides'> {
+  const base: ResearchBuddyAccess = record.buddyAccess ?? {
+    allowRecord: false,
+    allowDocuments: false,
+    allowImages: false,
+    allowNotes: false,
+    allowAiEvaluations: false,
+  };
+  const override = base.buddyOverrides?.[buddyId];
+  return {
+    allowRecord: Boolean(override?.allowRecord ?? base.allowRecord),
+    allowDocuments: Boolean(override?.allowDocuments ?? base.allowDocuments),
+    allowImages: Boolean(override?.allowImages ?? base.allowImages),
+    allowNotes: Boolean(override?.allowNotes ?? base.allowNotes),
+    allowAiEvaluations: Boolean(override?.allowAiEvaluations ?? base.allowAiEvaluations),
+  };
+}
+
+export function isResearchRecordAuthorisedForBuddy(
+  record: ResearchRecord,
+  buddyId: string = DEFAULT_BUDDY_ID
+): boolean {
+  if (!isAiModeRuntimeAllowed()) return false;
+  if (record.isDeleted) return false;
+  const eff = getEffectiveResearchBuddyAccess(record, buddyId);
+  return eff.allowRecord;
 }
 
 export function getEffectiveAnnotationStatus(
@@ -358,6 +393,7 @@ export function getAuthorisedWorkspaceCounts(params: {
   archiveRecords?: ArchiveRecord[];
   chatThreads?: ChatThread[];
   messageAnnotations?: MessageAnnotation[];
+  researchRecords?: ResearchRecord[];
 }): AuthorisedWorkspaceSummaryCounts {
   if (!isAiModeRuntimeAllowed()) {
     return {
@@ -368,6 +404,7 @@ export function getAuthorisedWorkspaceCounts(params: {
       chatThreads: 0,
       authorisedAnnotations: 0,
       privateHiddenAnnotations: 0,
+      researchRecords: 0,
       totalAuthorisedUnits: 0,
     };
   }
@@ -428,6 +465,11 @@ export function getAuthorisedWorkspaceCounts(params: {
     }
   }
 
+  const researchRecords = params.researchRecords ?? [];
+  const authorisedResearchCount = researchRecords.filter((rec) =>
+    isResearchRecordAuthorisedForBuddy(rec, buddyId)
+  ).length;
+
   return {
     messySpaceItems: messySpaceCount,
     creativeCanvases: creativeCanvasCount,
@@ -436,11 +478,13 @@ export function getAuthorisedWorkspaceCounts(params: {
     chatThreads: authorisedThreadIds.size,
     authorisedAnnotations,
     privateHiddenAnnotations,
+    researchRecords: authorisedResearchCount,
     totalAuthorisedUnits:
       messySpaceCount +
       creativeCanvasCount +
       archiveConversations +
-      authorisedThreadIds.size,
+      authorisedThreadIds.size +
+      authorisedResearchCount,
   };
 }
 
@@ -459,6 +503,7 @@ export function retrieveAuthorisedBuddyContext(
     archiveRecords: params.archiveRecords,
     chatThreads: params.chatThreads,
     messageAnnotations: params.messageAnnotations,
+    researchRecords: params.researchRecords,
   });
 
   if (!isAiModeRuntimeAllowed()) {
@@ -871,6 +916,147 @@ export function retrieveAuthorisedBuddyContext(
     });
   }
 
+  // E. AI Mode Research Library (granular per-record opt-in permissions)
+  for (const rec of params.researchRecords ?? []) {
+    if (!isResearchRecordAuthorisedForBuddy(rec, buddyId)) continue;
+    const access = getEffectiveResearchBuddyAccess(rec, buddyId);
+
+    const status: ContentStatus =
+      rec.verificationStatus === 'disputed'
+        ? 'incorrect'
+        : rec.verificationStatus === 'verified_by_user'
+          ? 'current'
+          : rec.verificationStatus === 'needs_review'
+            ? 'needs_review'
+            : 'unverified';
+
+    const sections: string[] = [];
+    const haystackParts: string[] = [
+      rec.title,
+      rec.sourceName,
+      rec.sourceUrl,
+      rec.authorOrCreator,
+      rec.subject,
+      rec.periodDescribed,
+      rec.regionContext,
+      rec.category,
+      rec.tags.join(' '),
+    ];
+
+    const metaBits = [
+      `Origin: ${rec.sourceOriginKind}`,
+      `Verification: ${rec.verificationStatus.toUpperCase()}`,
+      `Evidence: ${rec.evidenceStrength.toUpperCase()}`,
+      rec.sourceUrl ? `URL: ${rec.sourceUrl}` : null,
+      rec.sourceName ? `Source: ${rec.sourceName}` : null,
+      rec.authorOrCreator ? `Author: ${rec.authorOrCreator}` : null,
+      rec.publicationDate ? `Date: ${rec.publicationDate}` : null,
+      rec.periodDescribed ? `Period: ${rec.periodDescribed}` : null,
+      rec.regionContext ? `Region: ${rec.regionContext}` : null,
+      `Copyright: ${rec.copyrightStatus}`,
+      rec.licenseDetails ? `License: ${rec.licenseDetails}` : null,
+    ].filter(Boolean);
+    sections.push(metaBits.join(' | '));
+
+    const isImageRecord =
+      Boolean(rec.attachmentMimeType?.startsWith('image/')) ||
+      rec.sourceType === 'image' ||
+      rec.sourceType === 'photograph' ||
+      rec.sourceType === 'illustration';
+
+    if (access.allowDocuments && rec.originalContent.trim()) {
+      haystackParts.push(rec.originalContent);
+      sections.push(`[ORIGINAL USER-IMPORTED DOCUMENT EXCERPT]: ${rec.originalContent.slice(0, 1400)}`);
+    } else if (access.allowImages && isImageRecord) {
+      sections.push(
+        `[AUTHORISED IMAGE METADATA]: ${rec.attachmentFileName || rec.title || 'Unnamed image'} (image content is authorised for reference; no OCR text available unless imported in document excerpt).`
+      );
+    }
+
+    if (access.allowNotes && rec.userNotes.trim()) {
+      haystackParts.push(rec.userNotes);
+      sections.push(`[USER RESEARCH NOTES]: ${rec.userNotes.slice(0, 800)}`);
+    }
+
+    if (access.allowAiEvaluations && rec.aiEvaluation) {
+      haystackParts.push(rec.aiEvaluation.summary, rec.aiEvaluation.credibilityNotes);
+      sections.push(
+        `[AI SOURCE EVALUATION (${rec.aiEvaluation.modelLabel}) — NOT verified fact]: Label=${rec.aiEvaluation.reliabilityLabel} | Summary: ${rec.aiEvaluation.summary}` +
+          (rec.aiEvaluation.conflictsOrCaveats ? ` | Caveats: ${rec.aiEvaluation.conflictsOrCaveats}` : '')
+      );
+    }
+
+    if (access.allowAiEvaluations && rec.aiCopyrightAssessment) {
+      haystackParts.push(rec.aiCopyrightAssessment.summary);
+      sections.push(
+        `[AI COPYRIGHT ASSESSMENT (${rec.aiCopyrightAssessment.modelLabel}) — NOT legal advice]: Label=${rec.aiCopyrightAssessment.label} | ${rec.aiCopyrightAssessment.summary}`
+      );
+    }
+
+    const warnings: string[] = [];
+    if (rec.verificationStatus === 'disputed') {
+      warnings.push(
+        `Research record "${rec.title || rec.id}" is marked DISPUTED by user.`
+      );
+    } else if (rec.verificationStatus === 'unverified') {
+      warnings.push(
+        `Research record "${rec.title || rec.id}" is UNVERIFIED — do not present it as confirmed fact.`
+      );
+    }
+    if (rec.evidenceStrength === 'conflicting') {
+      warnings.push(
+        `Research record "${rec.title || rec.id}" has CONFLICTING evidence strength.`
+      );
+    }
+
+    const score = scoreTextRelevance(
+      params.query,
+      queryTokens,
+      haystackParts.join(' '),
+      status,
+      rec.updatedAt,
+      now
+    );
+
+    candidates.push({
+      ref: {
+        id: `ctx_res_${rec.id}`,
+        sourceType: 'research_record',
+        sourceId: rec.id,
+        title: rec.title || rec.attachmentFileName || rec.sourceUrl || rec.id,
+        subtitle: [
+          rec.sourceName || rec.sourceType,
+          rec.verificationStatus,
+          [
+            access.allowDocuments ? 'doc' : null,
+            access.allowImages ? 'img' : null,
+            access.allowNotes ? 'notes' : null,
+            access.allowAiEvaluations ? 'ai-eval' : null,
+          ]
+            .filter(Boolean)
+            .join('/') || 'metadata',
+        ].join(' · '),
+        contentStatus: status,
+        matchedAnnotationCount: 0,
+        hasOutdatedOrIncorrectWarning: warnings.length > 0,
+        excerptPreview: (
+          (access.allowDocuments && rec.originalContent) ||
+          (access.allowNotes && rec.userNotes) ||
+          rec.sourceUrl ||
+          rec.subject
+        ).slice(0, 140),
+        updatedAt: rec.updatedAt,
+      },
+      score,
+      structuredText: [
+        `[SOURCE: Research Library Record | Title: "${rec.title || rec.id}" | Verification: ${rec.verificationStatus.toUpperCase()}]`,
+        ...sections,
+      ].join('\n'),
+      outdatedOrIncorrectFindings: warnings,
+      matchedAnnotations: [],
+    });
+  }
+
   // Filter / Rank Candidates cleanly within context budget
   // When queryTokens exist, prioritize items with actual keyword matches when available,
   // while still keeping top recent items if nothing matched keywords cleanly.
@@ -914,7 +1100,8 @@ export function retrieveAuthorisedBuddyContext(
           '2. Prefer [Status: CURRENT] sources over [OUTDATED], [INCORRECT], [NEEDS_REVIEW], or [UNVERIFIED] content.',
           '3. When a message or item is marked OUTDATED or INCORRECT (either by item status or user annotation), DO NOT state the outdated/incorrect claim as current fact. Explain clearly that it is marked outdated/incorrect and rely on the user annotation or current sources.',
           '4. If unresolved contradictions exist across authorised sources, explicitly flag the conflict instead of silently picking one side.',
-          '5. Never fabricate access to unauthorised materials.',
+          '5. For Research Library records, cite the original title and URL when present, distinguish [ORIGINAL USER-IMPORTED DOCUMENT EXCERPT] from [USER RESEARCH NOTES] and [AI SOURCE EVALUATION], clearly state when no authorised source matches the user question, and NEVER invent citations, URLs, or verification claims.',
+          '6. Never fabricate access to unauthorised materials.',
           '',
           ...selectedUnits.map((u) => u.structuredText),
           conflictWarnings.length > 0

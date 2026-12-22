@@ -762,8 +762,8 @@ test('Scenario F: Single shared IndexedDB, non-destructive migrations, abort han
   const dbSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/db.ts'), 'utf8');
   assert(
     dbSrc.includes("export const DB_NAME = 'messy-inspiration-db';") &&
-      dbSrc.includes('const DB_VERSION = 7;'),
-    'Single shared DB_NAME and incremental DB_VERSION = 7'
+      dbSrc.includes('const DB_VERSION = 8;'),
+    'Single shared DB_NAME and incremental DB_VERSION = 8'
   );
   // Every createObjectStore in onupgradeneeded must be guarded non-destructively
   const upgradeMatch = dbSrc.match(/request\.onupgradeneeded\s*=\s*\(\)\s*=>\s*\{([\s\S]*?)\n\s*\};/);

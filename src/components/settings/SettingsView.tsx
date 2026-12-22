@@ -34,6 +34,7 @@ import {
   CreativeJournalEntry,
   CreativePreviewData,
   CreativeVersionSnapshot,
+  DiscoveredModelInfo,
   LegalNoticeDocId,
   LegalNoticeState,
   MessageAnnotation,
@@ -200,6 +201,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [pendingKeyEdits, setPendingKeyEdits] = useState<Record<string, string>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
   const [modelsByProfileId, setModelsByProfileId] = useState<Record<string, string[]>>({});
+  const [modelDetailsByProfileId, setModelDetailsByProfileId] = useState<
+    Record<string, DiscoveredModelInfo[]>
+  >({});
   const [modelsLoadingByProfileId, setModelsLoadingByProfileId] = useState<Record<string, boolean>>({});
   const [modelsErrorByProfileId, setModelsErrorByProfileId] = useState<Record<string, string | null>>({});
   const [manualModelModeByProfileId, setManualModelModeByProfileId] = useState<Record<string, boolean>>({});
@@ -218,12 +222,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         manualToggle: string;
         dropdownToggle: string;
         manualHint: string;
-        discoveredCount: (n: number) => string;
+        discoveredCount: (chatCount: number, unknownCount: number, embCount: number) => string;
         testFirstHint: string;
+        chatGroupLabel: string;
+        unknownGroupLabel: string;
+        unknownCapabilityHint: string;
+        embeddingOnlyWarning: (modelId: string) => string;
+        embeddingModelsHeading: (count: number) => string;
+        embeddingModelsDesc: string;
+        noChatModelsFound: string;
       }
     > = {
       en: {
-        selectPlaceholder: 'Select a discovered model...',
+        selectPlaceholder: 'Select a chat model...',
         loading: 'Loading models...',
         refreshAria: 'Refresh models from endpoint',
         refreshTitle: 'Refresh models',
@@ -232,11 +243,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         manualToggle: 'Enter manually',
         dropdownToggle: 'Choose from list',
         manualHint: 'Manual fallback (optional)',
-        discoveredCount: (n) => `${n} model${n === 1 ? '' : 's'} detected`,
+        discoveredCount: (chatCount, unknownCount, embCount) => {
+          const parts: string[] = [];
+          if (chatCount > 0) parts.push(`${chatCount} chat`);
+          if (unknownCount > 0) parts.push(`${unknownCount} unverified`);
+          if (embCount > 0) parts.push(`${embCount} embedding-only excluded`);
+          return parts.length > 0 ? `Detected: ${parts.join(' · ')}` : 'No models detected';
+        },
         testFirstHint: 'Test or refresh to load models from this endpoint.',
+        chatGroupLabel: 'Chat / Generation Models',
+        unknownGroupLabel: 'Capability Unknown (verify before chat)',
+        unknownCapabilityHint: 'This endpoint did not report capability metadata for some models. Only select models that support chat.',
+        embeddingOnlyWarning: (modelId) =>
+          `"${modelId}" is an embedding-only model and does not support Chat with Buddies. Please choose a chat-capable model.`,
+        embeddingModelsHeading: (count) => `Embedding Models (${count}) — reserved`,
+        embeddingModelsDesc:
+          'Excluded from Chat with Buddies because they cannot generate replies. Kept visible for future embedding and search features.',
+        noChatModelsFound: 'No chat-capable models were found on this endpoint (only embedding models were returned).',
       },
       'zh-TW': {
-        selectPlaceholder: '請選擇偵測到的模型...',
+        selectPlaceholder: '請選擇對話模型...',
         loading: '正在讀取模型清單...',
         refreshAria: '從端點重新整理模型清單',
         refreshTitle: '重新整理模型清單',
@@ -245,11 +271,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         manualToggle: '手動輸入',
         dropdownToggle: '改用下拉選單',
         manualHint: '手動輸入模式（選用備援）',
-        discoveredCount: (n) => `已偵測到 ${n} 個可用模型`,
+        discoveredCount: (chatCount, unknownCount, embCount) => {
+          const parts: string[] = [];
+          if (chatCount > 0) parts.push(`${chatCount} 個對話模型`);
+          if (unknownCount > 0) parts.push(`${unknownCount} 個能力未確認`);
+          if (embCount > 0) parts.push(`${embCount} 個 Embedding 模型已排除`);
+          return parts.length > 0 ? `已偵測：${parts.join(' · ')}` : '未偵測到可用模型';
+        },
         testFirstHint: '點擊「測試連線」或重新整理即可載入端點模型清單。',
+        chatGroupLabel: '對話／生成模型（Chat Models）',
+        unknownGroupLabel: '能力未確認（請確認支援對話後再選）',
+        unknownCapabilityHint: '此端點未提供部分模型的能力資訊，請僅選擇支援對話生成的模型。',
+        embeddingOnlyWarning: (modelId) =>
+          `「${modelId}」屬於向量嵌入（Embedding）專用模型，不支援 Chat with Buddies 對話生成，請改選對話模型。`,
+        embeddingModelsHeading: (count) => `向量嵌入模型（Embedding Models，${count} 個・保留）`,
+        embeddingModelsDesc:
+          '已從對話下拉選單排除，因無法用於聊天生成；保留清單供未來向量檢索／語意搜尋功能使用。',
+        noChatModelsFound: '此端點未偵測到支援對話的模型（僅回傳 Embedding 模型）。',
       },
       'zh-CN': {
-        selectPlaceholder: '请选择检测到的模型...',
+        selectPlaceholder: '请选择对话模型...',
         loading: '正在读取模型列表...',
         refreshAria: '从端点刷新模型列表',
         refreshTitle: '刷新模型列表',
@@ -258,11 +299,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         manualToggle: '手动输入',
         dropdownToggle: '改用下拉菜单',
         manualHint: '手动输入模式（可选备用）',
-        discoveredCount: (n) => `已检测到 ${n} 个可用模型`,
+        discoveredCount: (chatCount, unknownCount, embCount) => {
+          const parts: string[] = [];
+          if (chatCount > 0) parts.push(`${chatCount} 个对话模型`);
+          if (unknownCount > 0) parts.push(`${unknownCount} 个能力未确认`);
+          if (embCount > 0) parts.push(`${embCount} 个 Embedding 模型已排除`);
+          return parts.length > 0 ? `已检测：${parts.join(' · ')}` : '未检测到可用模型';
+        },
         testFirstHint: '点击“测试连接”或刷新即可加载端点模型列表。',
+        chatGroupLabel: '对话 / 生成模型（Chat Models）',
+        unknownGroupLabel: '能力未确认（请确认支持对话后再选）',
+        unknownCapabilityHint: '此端点未提供部分模型的能力信息，请仅选择支持对话生成的模型。',
+        embeddingOnlyWarning: (modelId) =>
+          `“${modelId}”属于向量嵌入（Embedding）专用模型，不支持 Chat with Buddies 对话生成，请改选对话模型。`,
+        embeddingModelsHeading: (count) => `向量嵌入模型（Embedding Models，${count} 个・保留）`,
+        embeddingModelsDesc:
+          '已从对话下拉菜单排除，因无法用于聊天生成；保留列表供未来向量检索/语义搜索功能使用。',
+        noChatModelsFound: '此端点未检测到支持对话的模型（仅返回 Embedding 模型）。',
       },
       ja: {
-        selectPlaceholder: '検出されたモデルを選択...',
+        selectPlaceholder: 'チャットモデルを選択...',
         loading: 'モデル一覧を読み込み中...',
         refreshAria: 'エンドポイントからモデル一覧を更新',
         refreshTitle: 'モデル一覧を更新',
@@ -271,11 +327,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         manualToggle: '手動入力',
         dropdownToggle: 'リストから選択',
         manualHint: '手動入力（オプション）',
-        discoveredCount: (n) => `${n} 件のモデルを検出`,
+        discoveredCount: (chatCount, unknownCount, embCount) => {
+          const parts: string[] = [];
+          if (chatCount > 0) parts.push(`チャット ${chatCount}`);
+          if (unknownCount > 0) parts.push(`未確認 ${unknownCount}`);
+          if (embCount > 0) parts.push(`Embedding 除外 ${embCount}`);
+          return parts.length > 0 ? `検出：${parts.join(' · ')}` : 'モデル未検出';
+        },
         testFirstHint: '「接続テスト」または更新でモデル一覧を取得できます。',
+        chatGroupLabel: 'チャット／生成モデル',
+        unknownGroupLabel: '機能未確認（チャット対応を確認してください）',
+        unknownCapabilityHint: '一部モデルの機能メタデータが取得できませんでした。チャット対応モデルのみを選択してください。',
+        embeddingOnlyWarning: (modelId) =>
+          `「${modelId}」は埋め込み専用（Embedding）モデルのため Chat with Buddies には使用できません。チャット対応モデルを選択してください。`,
+        embeddingModelsHeading: (count) => `埋め込みモデル（Embedding，${count} 件・予約）`,
+        embeddingModelsDesc:
+          '応答生成に非対応のためチャット選択欄からは除外しています。将来の検索・埋め込み機能向けに一覧のみ保持しています。',
+        noChatModelsFound: 'チャット対応モデルが見つかりませんでした（埋め込みモデルのみ検出）。',
       },
       ko: {
-        selectPlaceholder: '감지된 모델 선택...',
+        selectPlaceholder: '채팅 모델 선택...',
         loading: '모델 목록 불러오는 중...',
         refreshAria: '엔드포인트에서 모델 목록 새로고침',
         refreshTitle: '모델 목록 새로고침',
@@ -284,8 +355,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         manualToggle: '직접 입력',
         dropdownToggle: '목록에서 선택',
         manualHint: '직접 입력 (선택 사항)',
-        discoveredCount: (n) => `모델 ${n}개 감지됨`,
+        discoveredCount: (chatCount, unknownCount, embCount) => {
+          const parts: string[] = [];
+          if (chatCount > 0) parts.push(`채팅 ${chatCount}`);
+          if (unknownCount > 0) parts.push(`미확인 ${unknownCount}`);
+          if (embCount > 0) parts.push(`임베딩 제외 ${embCount}`);
+          return parts.length > 0 ? `감지됨: ${parts.join(' · ')}` : '감지된 모델 없음';
+        },
         testFirstHint: '연결 테스트 또는 새로고침으로 모델 목록을 불러올 수 있습니다.',
+        chatGroupLabel: '채팅 / 생성 모델',
+        unknownGroupLabel: '기능 미확인 (채팅 지원 여부 확인 필요)',
+        unknownCapabilityHint: '일부 모델의 기능 메타데이터를 확인할 수 없습니다. 채팅을 지원하는 모델만 선택해 주세요.',
+        embeddingOnlyWarning: (modelId) =>
+          `"${modelId}"은(는) 임베딩 전용 모델이라 Chat with Buddies에서 사용할 수 없습니다. 채팅 지원 모델을 선택해 주세요.`,
+        embeddingModelsHeading: (count) => `임베딩 모델 (${count}개 · 예약됨)`,
+        embeddingModelsDesc:
+          '응답 생성이 불가능하여 채팅 선택 목록에서 제외되었습니다. 향후 검색/임베딩 기능을 위해 목록만 표시됩니다.',
+        noChatModelsFound: '채팅 지원 모델을 찾지 못했습니다(임베딩 모델만 반환됨).',
       },
     };
     return map[language] ?? map['zh-TW'];
@@ -309,12 +395,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setModelsFetchedOnce((prev) => ({ ...prev, [profile.id]: true }));
       if (result.success) {
         setModelsByProfileId((prev) => ({ ...prev, [profile.id]: result.models }));
+        setModelDetailsByProfileId((prev) => ({
+          ...prev,
+          [profile.id]: result.modelDetails ?? [],
+        }));
         setModelsErrorByProfileId((prev) => ({
           ...prev,
           [profile.id]: result.models.length === 0 ? modelUiCopy.emptyNoModels : null,
         }));
       } else {
         setModelsByProfileId((prev) => ({ ...prev, [profile.id]: [] }));
+        setModelDetailsByProfileId((prev) => ({ ...prev, [profile.id]: [] }));
         setModelsErrorByProfileId((prev) => ({
           ...prev,
           [profile.id]: result.message || modelUiCopy.emptyNoModels,
@@ -322,6 +413,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     } catch {
       setModelsByProfileId((prev) => ({ ...prev, [profile.id]: [] }));
+      setModelDetailsByProfileId((prev) => ({ ...prev, [profile.id]: [] }));
     } finally {
       setModelsLoadingByProfileId((prev) => ({ ...prev, [profile.id]: false }));
     }
@@ -458,6 +550,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const discovered = Array.isArray(result.models) ? result.models : [];
       setModelsFetchedOnce((prev) => ({ ...prev, [profile.id]: true }));
       setModelsByProfileId((prev) => ({ ...prev, [profile.id]: discovered }));
+      setModelDetailsByProfileId((prev) => ({
+        ...prev,
+        [profile.id]: result.modelDetails ?? [],
+      }));
       if (!result.success) {
         setModelsErrorByProfileId((prev) => ({
           ...prev,
@@ -1043,12 +1139,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                         {(() => {
                           const discovered = modelsByProfileId[profile.id] ?? [];
+                          const details = modelDetailsByProfileId[profile.id] ?? [];
+                          const detailMap = new Map(details.map((d) => [d.id, d]));
+                          const chatModels = discovered.filter(
+                            (id) => detailMap.get(id)?.capability === 'chat'
+                          );
+                          const embeddingModels = discovered.filter(
+                            (id) => detailMap.get(id)?.capability === 'embedding_only'
+                          );
+                          const unknownModels = discovered.filter((id) => {
+                            const cap = detailMap.get(id)?.capability;
+                            return !cap || cap === 'unknown';
+                          });
+                          const selectableChatOptions = [...chatModels, ...unknownModels];
+
                           const isLoadingModels = Boolean(modelsLoadingByProfileId[profile.id]);
                           const modelErr = modelsErrorByProfileId[profile.id];
                           const isManual = Boolean(manualModelModeByProfileId[profile.id]);
                           const currentModel = profile.modelIdentifier.trim();
-                          const hasCurrentOutsideList =
-                            Boolean(currentModel) && !discovered.includes(currentModel);
+                          const currentIsEmbeddingOnly =
+                            Boolean(currentModel) &&
+                            detailMap.get(currentModel)?.capability === 'embedding_only';
+                          const hasCurrentOutsideSelectable =
+                            Boolean(currentModel) &&
+                            !selectableChatOptions.includes(currentModel) &&
+                            !currentIsEmbeddingOnly;
 
                           if (isManual) {
                             return (
@@ -1065,15 +1180,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   placeholder={t.settings.connections.defaultModelPlaceholder}
                                   className="w-full px-2.5 py-1.5 text-xs rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 text-[#1E1F1C] dark:text-[#ECEAE4]"
                                 />
-                                <p className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93]">
-                                  {modelUiCopy.manualHint}
-                                </p>
+                                {currentIsEmbeddingOnly ? (
+                                  <p className="text-[10.5px] text-amber-800 dark:text-amber-300 wrap-anywhere">
+                                    {modelUiCopy.embeddingOnlyWarning(currentModel)}
+                                  </p>
+                                ) : (
+                                  <p className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93]">
+                                    {modelUiCopy.manualHint}
+                                  </p>
+                                )}
                               </div>
                             );
                           }
 
                           return (
-                            <div className="space-y-1">
+                            <div className="space-y-1.5">
                               <div className="flex items-center gap-1.5">
                                 <select
                                   value={profile.modelIdentifier}
@@ -1092,16 +1213,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       ? modelUiCopy.loading
                                       : modelUiCopy.selectPlaceholder}
                                   </option>
-                                  {hasCurrentOutsideList && (
+                                  {currentIsEmbeddingOnly && (
+                                    <option value={currentModel} disabled>
+                                      {currentModel} — Embedding
+                                    </option>
+                                  )}
+                                  {hasCurrentOutsideSelectable && (
                                     <option value={currentModel}>
                                       {currentModel}{modelUiCopy.currentSavedSuffix}
                                     </option>
                                   )}
-                                  {discovered.map((modelId) => (
-                                    <option key={modelId} value={modelId}>
-                                      {modelId}
-                                    </option>
-                                  ))}
+                                  {chatModels.length > 0 && unknownModels.length > 0 ? (
+                                    <>
+                                      <optgroup label={modelUiCopy.chatGroupLabel}>
+                                        {chatModels.map((modelId) => (
+                                          <option key={modelId} value={modelId}>
+                                            {modelId}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                      <optgroup label={modelUiCopy.unknownGroupLabel}>
+                                        {unknownModels.map((modelId) => (
+                                          <option key={modelId} value={modelId}>
+                                            {modelId}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    </>
+                                  ) : (
+                                    selectableChatOptions.map((modelId) => (
+                                      <option key={modelId} value={modelId}>
+                                        {modelId}
+                                      </option>
+                                    ))
+                                  )}
                                 </select>
                                 <button
                                   type="button"
@@ -1116,6 +1261,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   />
                                 </button>
                               </div>
+                              {currentIsEmbeddingOnly && (
+                                <p className="text-[10.5px] text-amber-800 dark:text-amber-300 wrap-anywhere">
+                                  {modelUiCopy.embeddingOnlyWarning(currentModel)}
+                                </p>
+                              )}
                               {isLoadingModels ? (
                                 <p className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93]">
                                   {modelUiCopy.loading}
@@ -1125,9 +1275,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   {modelErr}
                                 </p>
                               ) : discovered.length > 0 ? (
-                                <p className="text-[10.5px] text-[#2F5E4E] dark:text-[#78C4A8]">
-                                  {modelUiCopy.discoveredCount(discovered.length)}
-                                </p>
+                                <>
+                                  {selectableChatOptions.length === 0 ? (
+                                    <p className="text-[10.5px] text-amber-800 dark:text-amber-300">
+                                      {modelUiCopy.noChatModelsFound}
+                                    </p>
+                                  ) : (
+                                    <p className="text-[10.5px] text-[#2F5E4E] dark:text-[#78C4A8]">
+                                      {modelUiCopy.discoveredCount(
+                                        chatModels.length,
+                                        unknownModels.length,
+                                        embeddingModels.length
+                                      )}
+                                    </p>
+                                  )}
+                                  {unknownModels.length > 0 && (
+                                    <p className="text-[10px] text-[#6E6C66] dark:text-[#9D9A93]">
+                                      {modelUiCopy.unknownCapabilityHint}
+                                    </p>
+                                  )}
+                                  {embeddingModels.length > 0 && (
+                                    <details className="rounded border border-[#1E1F1C]/10 dark:border-white/10 bg-white/60 dark:bg-[#232421]/60 px-2 py-1 text-[10.5px] text-[#5D5B55] dark:text-[#A8A49B]">
+                                      <summary className="cursor-pointer font-medium select-none">
+                                        {modelUiCopy.embeddingModelsHeading(embeddingModels.length)}
+                                      </summary>
+                                      <p className="mt-1 text-[10px] text-[#6E6C66] dark:text-[#9D9A93]">
+                                        {modelUiCopy.embeddingModelsDesc}
+                                      </p>
+                                      <ul className="mt-1 space-y-0.5 font-mono text-[10px]">
+                                        {embeddingModels.map((embId) => (
+                                          <li key={embId} className="truncate">
+                                            {embId}
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    </details>
+                                  )}
+                                </>
                               ) : (
                                 <p className="text-[10.5px] text-[#6E6C66] dark:text-[#9D9A93]">
                                   {modelUiCopy.testFirstHint}

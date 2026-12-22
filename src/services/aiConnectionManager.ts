@@ -3,6 +3,8 @@ import {
   AiFeatureRouting,
   AiProviderCategory,
   AppLanguage,
+  DiscoveredModelInfo,
+  ModelChatCapability,
 } from '../types/models';
 import { getTranslations } from '../i18n/I18nContext';
 import { assertAiModeAllowed } from './workspaceMode';
@@ -279,60 +281,171 @@ export function createEmptyConnectionProfile(
 export interface EndpointModelDiscoveryResult {
   success: boolean;
   models: string[];
+  modelDetails?: DiscoveredModelInfo[];
+  chatModels?: string[];
+  embeddingModels?: string[];
+  unknownCapabilityModels?: string[];
   source?: 'openai_models' | 'ollama_tags';
   status?: number;
   message?: string;
 }
 
-function extractModelIdsFromPayload(payload: unknown): string[] {
+const CHAT_CAPABILITY_TOKENS = new Set([
+  'completion',
+  'chat',
+  'tools',
+  'vision',
+  'thinking',
+  'generate',
+  'text-generation',
+]);
+
+const EMBEDDING_CAPABILITY_TOKENS = new Set(['embedding', 'embeddings']);
+
+/** Encoder-only GGUF architecture families that cannot perform chat generation. */
+const ENCODER_ONLY_FAMILIES = new Set([
+  'bert',
+  'nomic-bert',
+  'jina-bert-v2',
+  'xlm-roberta',
+  'roberta',
+  'bge',
+  'mpnet',
+  'modernbert',
+  'qwen3-embedding',
+]);
+
+interface RawModelMeta {
+  id: string;
+  capabilities?: string[];
+  families?: string[];
+  family?: string;
+  type?: string;
+  parameterSize?: string;
+}
+
+/**
+ * Classifies whether a model supports chat/generation, is embedding-only,
+ * or has unknown capability (safe fallback — never guesses blindly).
+ */
+export function classifyModelCapabilities(meta: {
+  capabilities?: string[];
+  family?: string;
+  families?: string[];
+  type?: string;
+  details?: { family?: string; families?: string[]; parameter_size?: string };
+}): ModelChatCapability {
+  const caps = (meta.capabilities ?? [])
+    .map((c) => String(c).trim().toLowerCase())
+    .filter(Boolean);
+
+  if (caps.length > 0) {
+    if (caps.some((c) => CHAT_CAPABILITY_TOKENS.has(c))) {
+      return 'chat';
+    }
+    if (caps.every((c) => EMBEDDING_CAPABILITY_TOKENS.has(c))) {
+      return 'embedding_only';
+    }
+    if (caps.some((c) => EMBEDDING_CAPABILITY_TOKENS.has(c))) {
+      return 'embedding_only';
+    }
+  }
+
+  const rawType = typeof meta.type === 'string' ? meta.type.trim().toLowerCase() : '';
+  if (rawType === 'embeddings' || rawType === 'embedding') {
+    return 'embedding_only';
+  }
+  if (rawType === 'llm' || rawType === 'chat' || rawType === 'vlm') {
+    return 'chat';
+  }
+
+  const families = new Set<string>();
+  const addFamily = (f?: string) => {
+    if (typeof f === 'string' && f.trim()) families.add(f.trim().toLowerCase());
+  };
+  addFamily(meta.family);
+  addFamily(meta.details?.family);
+  (meta.families ?? []).forEach(addFamily);
+  (meta.details?.families ?? []).forEach(addFamily);
+
+  if (families.size > 0) {
+    const familyList = Array.from(families);
+    if (familyList.every((f) => ENCODER_ONLY_FAMILIES.has(f))) {
+      return 'embedding_only';
+    }
+  }
+
+  return 'unknown';
+}
+
+function extractModelEntriesFromPayload(payload: unknown): RawModelMeta[] {
   if (!payload || typeof payload !== 'object') return [];
   const obj = payload as Record<string, unknown>;
-  const collected: string[] = [];
+  const byId = new Map<string, RawModelMeta>();
 
-  // OpenAI-compatible: { data: [{ id: "model-name" }] }
-  if (Array.isArray(obj.data)) {
-    obj.data.forEach((entry) => {
-      if (typeof entry === 'string' && entry.trim()) {
-        collected.push(entry.trim());
-      } else if (entry && typeof entry === 'object') {
-        const rec = entry as Record<string, unknown>;
-        const id = rec.id ?? rec.name ?? rec.model;
-        if (typeof id === 'string' && id.trim()) {
-          collected.push(id.trim());
-        }
-      }
+  const register = (entry: unknown) => {
+    if (typeof entry === 'string' && entry.trim()) {
+      const id = entry.trim();
+      if (!byId.has(id)) byId.set(id, { id });
+      return;
+    }
+    if (!entry || typeof entry !== 'object') return;
+    const rec = entry as Record<string, unknown>;
+    const rawId = rec.id ?? rec.name ?? rec.model;
+    if (typeof rawId !== 'string' || !rawId.trim()) return;
+    const id = rawId.trim();
+    const details =
+      rec.details && typeof rec.details === 'object'
+        ? (rec.details as Record<string, unknown>)
+        : undefined;
+    const capabilities = Array.isArray(rec.capabilities)
+      ? rec.capabilities.map((c) => String(c))
+      : undefined;
+    const families = Array.isArray(details?.families)
+      ? details.families.map((f) => String(f))
+      : Array.isArray(rec.families)
+        ? rec.families.map((f) => String(f))
+        : undefined;
+    const family =
+      typeof details?.family === 'string'
+        ? details.family
+        : typeof rec.family === 'string'
+          ? rec.family
+          : undefined;
+    const type = typeof rec.type === 'string' ? rec.type : undefined;
+    const parameterSize =
+      typeof details?.parameter_size === 'string' ? details.parameter_size : undefined;
+
+    const existing = byId.get(id);
+    byId.set(id, {
+      id,
+      capabilities: capabilities ?? existing?.capabilities,
+      families: families ?? existing?.families,
+      family: family ?? existing?.family,
+      type: type ?? existing?.type,
+      parameterSize: parameterSize ?? existing?.parameterSize,
     });
-  }
+  };
 
-  // Ollama native /api/tags: { models: [{ name: "phi4-mini:latest", model: "..." }] }
-  if (Array.isArray(obj.models)) {
-    obj.models.forEach((entry) => {
-      if (typeof entry === 'string' && entry.trim()) {
-        collected.push(entry.trim());
-      } else if (entry && typeof entry === 'object') {
-        const rec = entry as Record<string, unknown>;
-        const name = rec.name ?? rec.model ?? rec.id;
-        if (typeof name === 'string' && name.trim()) {
-          collected.push(name.trim());
-        }
-      }
-    });
-  }
+  if (Array.isArray(obj.data)) obj.data.forEach(register);
+  if (Array.isArray(obj.models)) obj.models.forEach(register);
 
-  return Array.from(new Set(collected));
+  return Array.from(byId.values());
 }
 
 async function fetchJsonWithTimeout(
   url: string,
   headers: Record<string, string>,
-  timeoutMs = 5000
+  timeoutMs = 5000,
+  options?: { method?: 'GET' | 'POST'; body?: string }
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
-      method: 'GET',
+      method: options?.method ?? 'GET',
       headers,
+      body: options?.body,
       signal: controller.signal,
     });
   } finally {
@@ -341,12 +454,186 @@ async function fetchJsonWithTimeout(
 }
 
 /**
- * Discovers real model IDs from an OpenAI-compatible `/v1/models` endpoint
- * (LM Studio, Ollama, vLLM, etc.) with automatic fallback to Ollama's `/api/tags`.
+ * Queries Ollama's read-only `/api/show` metadata endpoint to inspect real model
+ * capabilities (e.g., `completion` / `thinking` vs `embedding`).
+ * Safely returns `null` for non-Ollama servers such as LM Studio.
+ */
+export async function probeSingleOllamaModelShow(params: {
+  origin: string;
+  model: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+}): Promise<DiscoveredModelInfo | null> {
+  const { origin, model, headers = {}, timeoutMs = 2500 } = params;
+  if (!origin || !origin.startsWith('http') || !model.trim()) return null;
+  try {
+    const res = await fetchJsonWithTimeout(
+      `${origin}/api/show`,
+      { 'Content-Type': 'application/json', ...headers },
+      timeoutMs,
+      {
+        method: 'POST',
+        body: JSON.stringify({ model: model.trim() }),
+      }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      capabilities?: string[];
+      details?: { family?: string; families?: string[]; parameter_size?: string };
+    };
+    const capabilities = Array.isArray(json?.capabilities)
+      ? json.capabilities.map((c) => String(c))
+      : undefined;
+    const families = Array.isArray(json?.details?.families)
+      ? json.details.families.map((f) => String(f))
+      : json?.details?.family
+        ? [json.details.family]
+        : undefined;
+    const capability = classifyModelCapabilities({
+      capabilities,
+      details: json?.details,
+    });
+    return {
+      id: model.trim(),
+      capability,
+      capabilities,
+      families,
+      parameterSize:
+        typeof json?.details?.parameter_size === 'string'
+          ? json.details.parameter_size
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function partitionDiscoveredModels(details: DiscoveredModelInfo[]): {
+  chatModels: string[];
+  embeddingModels: string[];
+  unknownCapabilityModels: string[];
+} {
+  const chatModels: string[] = [];
+  const embeddingModels: string[] = [];
+  const unknownCapabilityModels: string[] = [];
+  for (const item of details) {
+    if (item.capability === 'chat') {
+      chatModels.push(item.id);
+    } else if (item.capability === 'embedding_only') {
+      embeddingModels.push(item.id);
+    } else {
+      unknownCapabilityModels.push(item.id);
+    }
+  }
+  return { chatModels, embeddingModels, unknownCapabilityModels };
+}
+
+async function enrichModelsWithCapabilities(params: {
+  origin: string;
+  entries: RawModelMeta[];
+  headers: Record<string, string>;
+  shouldProbeOllamaShow: boolean;
+  timeoutMs: number;
+}): Promise<DiscoveredModelInfo[]> {
+  const { origin, entries, headers, shouldProbeOllamaShow, timeoutMs } = params;
+  const initialDetails: DiscoveredModelInfo[] = entries.map((entry) => {
+    const families = entry.families ?? (entry.family ? [entry.family] : undefined);
+    return {
+      id: entry.id,
+      capability: classifyModelCapabilities({
+        capabilities: entry.capabilities,
+        family: entry.family,
+        families: entry.families,
+        type: entry.type,
+      }),
+      capabilities: entry.capabilities,
+      families,
+      parameterSize: entry.parameterSize,
+    };
+  });
+
+  if (!shouldProbeOllamaShow || initialDetails.length === 0) {
+    return initialDetails;
+  }
+
+  // Probe unknown models via Ollama /api/show with bounded concurrency so we never overload the server
+  const probeTimeout = Math.min(2500, Math.max(800, Math.round(timeoutMs * 0.6)));
+  const maxProbes = Math.min(initialDetails.length, 24);
+  const enriched = initialDetails.slice();
+
+  // First test the first unknown model to confirm whether /api/show exists on this server
+  const firstUnknownIdx = enriched.findIndex(
+    (item, idx) => idx < maxProbes && item.capability === 'unknown'
+  );
+  if (firstUnknownIdx < 0) {
+    return enriched;
+  }
+  const firstShow = await probeSingleOllamaModelShow({
+    origin,
+    model: enriched[firstUnknownIdx].id,
+    headers,
+    timeoutMs: probeTimeout,
+  });
+  if (!firstShow) {
+    // Non-Ollama server (e.g. LM Studio) or /api/show disabled — keep safe fallback metadata
+    return enriched;
+  }
+  enriched[firstUnknownIdx] = {
+    ...enriched[firstUnknownIdx],
+    ...firstShow,
+    capability:
+      firstShow.capability !== 'unknown'
+        ? firstShow.capability
+        : enriched[firstUnknownIdx].capability,
+  };
+
+  const remainingIndices: number[] = [];
+  for (let i = 0; i < maxProbes; i++) {
+    if (i !== firstUnknownIdx && enriched[i].capability === 'unknown') {
+      remainingIndices.push(i);
+    }
+  }
+
+  const concurrency = 3;
+  for (let i = 0; i < remainingIndices.length; i += concurrency) {
+    const batch = remainingIndices.slice(i, i + concurrency);
+    const results = await Promise.all(
+      batch.map((idx) =>
+        probeSingleOllamaModelShow({
+          origin,
+          model: enriched[idx].id,
+          headers,
+          timeoutMs: probeTimeout,
+        })
+      )
+    );
+    results.forEach((showRes, offset) => {
+      const targetIdx = batch[offset];
+      if (!showRes) return;
+      enriched[targetIdx] = {
+        ...enriched[targetIdx],
+        ...showRes,
+        capability:
+          showRes.capability !== 'unknown'
+            ? showRes.capability
+            : enriched[targetIdx].capability,
+      };
+    });
+  }
+
+  return enriched;
+}
+
+/**
+ * Discovers real model IDs and capabilities from an OpenAI-compatible `/v1/models`
+ * endpoint (LM Studio, Ollama, vLLM, etc.) with automatic fallback to Ollama's
+ * `/api/tags` and read-only `/api/show` capability probing.
  * Never invents or hardcodes model names.
  */
 export async function fetchEndpointModels(
-  profile: Pick<AiConnectionProfile, 'endpointUrl' | 'apiKeySecret'>,
+  profile: Pick<AiConnectionProfile, 'endpointUrl' | 'apiKeySecret'> & {
+    category?: AiConnectionProfile['category'];
+  },
   language: AppLanguage = 'zh-TW',
   timeoutMs = 5000
 ): Promise<EndpointModelDiscoveryResult> {
@@ -377,6 +664,12 @@ export async function fetchEndpointModels(
     headers.Authorization = `Bearer ${profile.apiKeySecret}`;
   }
 
+  const isLocalHost =
+    profile.category === 'local_model' ||
+    ['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(
+      parsedUrl.hostname.toLowerCase()
+    );
+
   const openaiModelsUrl = base.endsWith('/chat/completions')
     ? base.replace(/\/chat\/completions$/, '/models')
     : base.endsWith('/models')
@@ -389,40 +682,52 @@ export async function fetchEndpointModels(
 
   let lastHttpStatus: number | undefined;
 
+  const finalizeResult = async (
+    entries: RawModelMeta[],
+    source: 'openai_models' | 'ollama_tags',
+    status: number
+  ): Promise<EndpointModelDiscoveryResult> => {
+    const modelDetails = await enrichModelsWithCapabilities({
+      origin: parsedUrl.origin,
+      entries,
+      headers,
+      shouldProbeOllamaShow: source === 'ollama_tags' || isLocalHost,
+      timeoutMs,
+    });
+    const parts = partitionDiscoveredModels(modelDetails);
+    return {
+      success: true,
+      models: modelDetails.map((d) => d.id),
+      modelDetails,
+      ...parts,
+      source,
+      status,
+      message: t.connectionTestSuccess(status, parsedUrl.origin),
+    };
+  };
+
   try {
     const res = await fetchJsonWithTimeout(openaiModelsUrl, headers, timeoutMs);
     lastHttpStatus = res.status;
     if (res.ok) {
-      let models: string[] = [];
+      let entries: RawModelMeta[] = [];
       try {
         const json = (await res.json()) as unknown;
-        models = extractModelIdsFromPayload(json);
+        entries = extractModelEntriesFromPayload(json);
       } catch {
-        models = [];
+        entries = [];
       }
-      if (models.length > 0) {
-        return {
-          success: true,
-          models,
-          source: 'openai_models',
-          status: res.status,
-          message: t.connectionTestSuccess(res.status, parsedUrl.origin),
-        };
+      if (entries.length > 0) {
+        return await finalizeResult(entries, 'openai_models', res.status);
       }
       // If /v1/models responded 200 with empty list, also probe Ollama's /api/tags
       try {
         const ollamaRes = await fetchJsonWithTimeout(ollamaTagsUrl, headers, timeoutMs);
         if (ollamaRes.ok) {
           const ollamaJson = (await ollamaRes.json()) as unknown;
-          const ollamaModels = extractModelIdsFromPayload(ollamaJson);
-          if (ollamaModels.length > 0) {
-            return {
-              success: true,
-              models: ollamaModels,
-              source: 'ollama_tags',
-              status: ollamaRes.status,
-              message: t.connectionTestSuccess(ollamaRes.status, parsedUrl.origin),
-            };
+          const ollamaEntries = extractModelEntriesFromPayload(ollamaJson);
+          if (ollamaEntries.length > 0) {
+            return await finalizeResult(ollamaEntries, 'ollama_tags', ollamaRes.status);
           }
         }
       } catch {
@@ -431,6 +736,10 @@ export async function fetchEndpointModels(
       return {
         success: true,
         models: [],
+        modelDetails: [],
+        chatModels: [],
+        embeddingModels: [],
+        unknownCapabilityModels: [],
         source: 'openai_models',
         status: res.status,
         message: t.connectionTestSuccess(res.status, parsedUrl.origin),
@@ -445,20 +754,14 @@ export async function fetchEndpointModels(
     const ollamaRes = await fetchJsonWithTimeout(ollamaTagsUrl, headers, timeoutMs);
     lastHttpStatus = ollamaRes.status;
     if (ollamaRes.ok) {
-      let ollamaModels: string[] = [];
+      let ollamaEntries: RawModelMeta[] = [];
       try {
         const ollamaJson = (await ollamaRes.json()) as unknown;
-        ollamaModels = extractModelIdsFromPayload(ollamaJson);
+        ollamaEntries = extractModelEntriesFromPayload(ollamaJson);
       } catch {
-        ollamaModels = [];
+        ollamaEntries = [];
       }
-      return {
-        success: true,
-        models: ollamaModels,
-        source: 'ollama_tags',
-        status: ollamaRes.status,
-        message: t.connectionTestSuccess(ollamaRes.status, parsedUrl.origin),
-      };
+      return await finalizeResult(ollamaEntries, 'ollama_tags', ollamaRes.status);
     }
   } catch {
     // Handled below
@@ -487,6 +790,10 @@ export async function testAiConnectionEndpoint(
   success: boolean;
   message: string;
   models?: string[];
+  modelDetails?: DiscoveredModelInfo[];
+  chatModels?: string[];
+  embeddingModels?: string[];
+  unknownCapabilityModels?: string[];
   source?: 'openai_models' | 'ollama_tags';
 }> {
   assertAiModeAllowed();
@@ -495,6 +802,10 @@ export async function testAiConnectionEndpoint(
     success: result.success,
     message: result.message ?? '',
     models: result.models,
+    modelDetails: result.modelDetails,
+    chatModels: result.chatModels,
+    embeddingModels: result.embeddingModels,
+    unknownCapabilityModels: result.unknownCapabilityModels,
     source: result.source,
   };
 }

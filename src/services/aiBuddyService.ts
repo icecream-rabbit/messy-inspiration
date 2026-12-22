@@ -352,8 +352,12 @@ function formatBuddyModelErrorMessage(params: {
         'Network error while contacting the model endpoint. Check the endpoint URL and connection status, then retry.',
       model_unavailable:
         `The selected model ("${model}") is not available on the server. Confirm it is pulled/loaded in Settings → AI Connections, then retry.`,
+      model_unsupported:
+        `The selected model ("${model}") does not support chat generation (for example, it is an embedding-only model). Open Settings → AI Connections and choose a chat-capable model.`,
       model_loading_timeout:
         `Timed out while the model ("${model}") was still loading into memory${secs ? ` (${secs})` : ''}. Larger models or switching models can take longer on the first run—retry once loading finishes.`,
+      first_response_timeout:
+        `Model ("${model}") appeared loaded in memory, but no initial response arrived within ${secs || 'the timeout window'}. It may be evaluating the prompt, competing with another active request/model, queued internally, or stalled. Check the diagnostic summary below and retry when ready.`,
       request_queued_timeout:
         `Timed out while waiting in the model server queue${secs ? ` (${secs})` : ''}. Another browser or request may be using the local server—wait for it to finish and retry.`,
       generation_stalled:
@@ -367,6 +371,8 @@ function formatBuddyModelErrorMessage(params: {
         `The model ("${model}") returned an empty reply. Retry your message or check the selected model.`,
       insufficient_resources:
         `The local model server reported insufficient memory or resources while running "${model}". Try closing other model sessions or switching to a smaller model.`,
+      runtime_error:
+        'A browser runtime error occurred while processing the model response. Check the diagnostic details below before retrying.',
       http_error:
         `The model server returned an error${statusLabel ? ` (${statusLabel})` : ''}. Check the server status and endpoint settings, then retry.`,
       missing_model:
@@ -381,8 +387,12 @@ function formatBuddyModelErrorMessage(params: {
         '連線到模型端點時發生網路錯誤。請確認端點網址與網路狀態後再重試。',
       model_unavailable:
         `模型伺服器找不到所選模型「${model}」。請在「設定 → AI 連線設定」確認模型已安裝並重新選擇。`,
+      model_unsupported:
+        `所選模型「${model}」不支援對話生成（例如它是僅供向量嵌入使用的 Embedding 模型）。請前往「設定 → AI 連線設定」改選支援對話的模型。`,
       model_loading_timeout:
         `等待模型「${model}」載入記憶體逾時${zhSecs ? `（${zhSecs}）` : ''}。首次載入或切換模型可能需要較久時間，請待載入完成後再重試。`,
+      first_response_timeout:
+        `模型「${model}」已顯示載入於記憶體中，但在${zhSecs || '等待期間'}內仍未收到任何初始回應。可能原因包括正在處理提示詞（prefill／推理）、與其他模型或請求競爭資源、伺服器內部排隊或卡住。可展開下方診斷資訊確認，稍後再重試。`,
       request_queued_timeout:
         `請求在模型伺服器佇列中等待逾時${zhSecs ? `（${zhSecs}）` : ''}。可能有其他瀏覽器或請求正在佔用本機模型，請稍候再重試。`,
       generation_stalled:
@@ -396,6 +406,8 @@ function formatBuddyModelErrorMessage(params: {
         `模型「${model}」回傳空白內容。請重試或檢查所選模型狀態。`,
       insufficient_resources:
         `本機模型服務執行「${model}」時回報記憶體或資源不足。請先結束其他佔用資源的對話或改用較小的模型。`,
+      runtime_error:
+        '處理模型回應時發生瀏覽器執行階段錯誤（Runtime Error）。可展開下方診斷資訊確認細節後再重試。',
       http_error:
         `模型伺服器回傳錯誤${statusLabel ? `（${statusLabel}）` : ''}。請檢查服務狀態與端點設定後再重試。`,
       missing_model:
@@ -410,8 +422,12 @@ function formatBuddyModelErrorMessage(params: {
         '连接到模型端点时发生网络错误。请确认端点地址与网络状态后再重试。',
       model_unavailable:
         `模型服务器未找到所选模型“${model}”。请在“设置 → AI 连接设置”确认模型已安装并重新选择。`,
+      model_unsupported:
+        `所选模型“${model}”不支持对话生成（例如它是仅用于向量嵌入的 Embedding 模型）。请前往“设置 → AI 连接设置”改选支持对话的模型。`,
       model_loading_timeout:
         `等待模型“${model}”加载到内存超时${zhSecs ? `（${zhSecs}）` : ''}。首次加载或切换模型可能需要更久，请待加载完成后再重试。`,
+      first_response_timeout:
+        `模型“${model}”已显示加载在内存中，但在${zhSecs || '等待期间'}内仍未收到初始响应。可能正在处理提示词、与其他模型或请求竞争资源、服务器内部排队或卡住。可展开下方诊断信息确认后再重试。`,
       request_queued_timeout:
         `请求在模型服务器队列中等待超时${zhSecs ? `（${zhSecs}）` : ''}。可能有其他浏览器或请求正在占用本地模型，请稍后再重试。`,
       generation_stalled:
@@ -425,6 +441,8 @@ function formatBuddyModelErrorMessage(params: {
         `模型“${model}”返回了空内容。请重试或检查所选模型状态。`,
       insufficient_resources:
         `本地模型服务运行“${model}”时报告内存或资源不足。请先关闭其他占用资源的会话或改用更小的模型。`,
+      runtime_error:
+        '处理模型响应时发生浏览器运行时错误（Runtime Error）。可展开下方诊断信息确认细节后再重试。',
       http_error:
         `模型服务器返回错误${statusLabel ? `（${statusLabel}）` : ''}。请检查服务状态与端点设置后再重试。`,
       missing_model:
@@ -439,8 +457,12 @@ function formatBuddyModelErrorMessage(params: {
         'モデルエンドポイントへの接続中にネットワークエラーが発生しました。URL と接続状態を確認してください。',
       model_unavailable:
         `選択されたモデル「${model}」がサーバーに見つかりません。「設定 → AI 接続設定」でモデルを確認してください。`,
+      model_unsupported:
+        `選択されたモデル「${model}」はチャット生成に非対応です（埋め込み専用モデルなど）。「設定 → AI 接続設定」でチャット対応モデルを選択してください。`,
       model_loading_timeout:
         `モデル「${model}」の読み込み待ちがタイムアウトしました${jaSecs ? `（${jaSecs}）` : ''}。初回ロードや切り替えには時間がかかることがあります。`,
+      first_response_timeout:
+        `モデル「${model}」はメモリ上に読み込まれていますが、${jaSecs || '制限時間'}以内に初期応答が届きませんでした。プロンプト処理中、他モデル・リクエストとの競合、内部キュー待ち、または停止状態の可能性があります。診断情報を確認して再試行してください。`,
       request_queued_timeout:
         `モデルサーバーの待機キューでタイムアウトしました${jaSecs ? `（${jaSecs}）` : ''}。別のブラウザやリクエストが処理中の可能性があります。`,
       generation_stalled:
@@ -454,6 +476,8 @@ function formatBuddyModelErrorMessage(params: {
         `モデル「${model}」が空の応答を返しました。再試行するかモデルの状態を確認してください。`,
       insufficient_resources:
         `「${model}」の実行中にメモリまたはリソース不足が報告されました。他のセッションを閉じるか、小さいモデルをお試しください。`,
+      runtime_error:
+        'モデル応答の処理中にブラウザのランタイムエラーが発生しました。下の診断情報を確認してから再試行してください。',
       http_error:
         `モデルサーバーがエラーを返しました${statusLabel ? `（${statusLabel}）` : ''}。サーバー状態と設定を確認して再試行してください。`,
       missing_model:
@@ -468,8 +492,12 @@ function formatBuddyModelErrorMessage(params: {
         '모델 엔드포인트 연결 중 네트워크 오류가 발생했습니다. URL과 연결 상태를 확인해 주세요.',
       model_unavailable:
         `선택한 모델("${model}")을 서버에서 찾을 수 없습니다. 설정 → AI 연결 설정에서 설치된 모델을 선택해 주세요.`,
+      model_unsupported:
+        `선택한 모델("${model}")은 채팅 생성을 지원하지 않습니다(예: 임베딩 전용 모델). 설정 → AI 연결 설정에서 채팅 지원 모델을 선택해 주세요.`,
       model_loading_timeout:
         `모델("${model}")을 메모리에 불러오는 중 시간이 초과되었습니다${koSecs ? ` (${koSecs})` : ''}. 첫 실행이나 모델 전환 시 시간이 더 걸릴 수 있습니다.`,
+      first_response_timeout:
+        `모델("${model}")이 메모리에 로드된 것으로 보이지만 ${koSecs || '제한 시간'} 내에 첫 응답이 도착하지 않았습니다. 프롬프트 처리, 다른 모델/요청과의 경합, 내부 대기 또는 지연 상태일 수 있습니다. 아래 진단 정보를 확인 후 다시 시도해 주세요.`,
       request_queued_timeout:
         `모델 서버 대기열에서 대기 시간이 초과되었습니다${koSecs ? ` (${koSecs})` : ''}. 다른 브라우저나 요청이 로컬 모델을 사용 중일 수 있습니다.`,
       generation_stalled:
@@ -483,6 +511,8 @@ function formatBuddyModelErrorMessage(params: {
         `모델("${model}")이 빈 응답을 반환했습니다. 다시 시도하거나 모델 상태를 확인해 주세요.`,
       insufficient_resources:
         `"${model}" 실행 중 메모리 또는 리소스가 부족하다는 오류가 보고되었습니다. 다른 세션을 닫거나 더 작은 모델을 사용해 주세요.`,
+      runtime_error:
+        '모델 응답 처리 중 브라우저 런타임 오류가 발생했습니다. 아래 진단 정보를 확인한 뒤 다시 시도해 주세요.',
       http_error:
         `모델 서버에서 오류가 반환되었습니다${statusLabel ? ` (${statusLabel})` : ''}. 서버 상태와 설정을 확인해 주세요.`,
       missing_model:
@@ -523,6 +553,7 @@ export async function generateBuddyResponse(params: {
   isError?: boolean;
   errorReason?: string;
   errorCategory?: AiModelErrorCategory;
+  diagnosticSummary?: string;
   requestId?: string;
 }> {
   assertAiModeAllowed();
@@ -724,6 +755,7 @@ export async function generateBuddyResponse(params: {
       isError: true,
       errorReason: execRes.rawDetail,
       errorCategory: execRes.errorCategory,
+      diagnosticSummary: execRes.diagnosticSummary,
       requestId: execRes.requestId,
     };
   }

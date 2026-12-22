@@ -238,6 +238,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingHintLocal: string;
         sendingBtn: string;
         stopBtn: string;
+        stopAria: string;
+        coldStartHint: string;
+        awaitingFirstResponseHint: string;
+        otherModelLoadedHint: (count: number) => string;
+        diagToggle: string;
         errorBadge: string;
         stages: Record<string, string>;
         errorBadges: Partial<Record<AiModelErrorCategory, string>>;
@@ -252,10 +257,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingHintLocal: 'Generating with local model',
         sendingBtn: 'Sending...',
         stopBtn: 'Stop',
+        stopAria: 'Stop generating response',
+        coldStartHint: 'First request after startup or switching models may take longer while loading into memory.',
+        awaitingFirstResponseHint: 'Model is loaded in memory; waiting for first response (may be evaluating prompt, busy with another request, or queued).',
+        otherModelLoadedHint: (count) =>
+          `${count} other model${count === 1 ? '' : 's'} currently loaded in memory—resource contention or swapping may slow responses.`,
+        diagToggle: 'Diagnostic details (no message content)',
         errorBadge: 'Request failed',
         stages: {
           connecting: 'Connecting to model...',
           model_loading: 'Loading model into memory...',
+          awaiting_first_response: 'Model loaded — waiting for first response...',
           request_queued: 'Waiting in server queue...',
           thinking: 'Model is thinking...',
           generating: 'Generating response...',
@@ -263,13 +275,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         errorBadges: {
           ollama_unreachable: 'Server unreachable',
           model_unavailable: 'Model unavailable',
+          model_unsupported: 'Not a chat model',
           model_loading_timeout: 'Model load timeout',
-          request_queued_timeout: 'Queue timeout',
+          first_response_timeout: 'First response timeout',
+          request_queued_timeout: 'Server busy timeout',
           generation_stalled: 'No output received',
           generation_timeout: 'Generation timeout',
           insufficient_resources: 'Insufficient resources',
           invalid_response: 'Incomplete response',
           empty_response: 'Empty response',
+          runtime_error: 'Runtime error',
           missing_model: 'No model selected',
           offline_cloud: 'Offline',
         },
@@ -283,10 +298,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingHintLocal: '正在由本機模型產生回覆',
         sendingBtn: '處理中...',
         stopBtn: '停止',
+        stopAria: '停止生成回覆',
+        coldStartHint: '首次啟動或切換模型時，需要較多時間將模型載入記憶體。',
+        awaitingFirstResponseHint: '模型已載入記憶體，正在等待第一個回應（可能正在處理提示詞、與其他請求競爭資源或內部排隊中）。',
+        otherModelLoadedHint: (count) =>
+          `目前另有 ${count} 個模型載入於記憶體中，資源競爭或模型切換可能會拖慢回應速度。`,
+        diagToggle: '診斷資訊（不含對話內容）',
         errorBadge: '回應失敗',
         stages: {
           connecting: '正在連線至模型...',
           model_loading: '模型正在載入記憶體...',
+          awaiting_first_response: '模型已載入，等待初始回應...',
           request_queued: '正在伺服器佇列等待...',
           thinking: '模型正在思考中...',
           generating: '正在生成回覆...',
@@ -294,13 +316,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         errorBadges: {
           ollama_unreachable: '無法連線服務',
           model_unavailable: '找不到模型',
+          model_unsupported: '模型不支援對話',
           model_loading_timeout: '模型載入逾時',
-          request_queued_timeout: '佇列等待逾時',
+          first_response_timeout: '等待初始回應逾時',
+          request_queued_timeout: '伺服器忙碌逾時',
           generation_stalled: '未收到模型輸出',
           generation_timeout: '生成逾時',
           insufficient_resources: '記憶體／資源不足',
           invalid_response: '回覆格式不完整',
           empty_response: '模型回傳空白',
+          runtime_error: '執行階段錯誤',
           missing_model: '未選擇模型',
           offline_cloud: '目前離線',
         },
@@ -314,10 +339,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingHintLocal: '正在由本地模型生成回复',
         sendingBtn: '处理中...',
         stopBtn: '停止',
+        stopAria: '停止生成回复',
+        coldStartHint: '首次启动或切换模型时，需要较长时间将模型加载到内存。',
+        awaitingFirstResponseHint: '模型已加载在内存中，正在等待首个响应（可能正在处理提示词、与其他请求竞争资源或内部排队中）。',
+        otherModelLoadedHint: (count) =>
+          `当前另有 ${count} 个模型加载在内存中，资源竞争或模型切换可能会减慢响应速度。`,
+        diagToggle: '诊断信息（不含对话内容）',
         errorBadge: '响应失败',
         stages: {
           connecting: '正在连接模型...',
           model_loading: '模型正在加载到内存...',
+          awaiting_first_response: '模型已加载，等待初始响应...',
           request_queued: '正在服务器队列等待...',
           thinking: '模型正在思考...',
           generating: '正在生成回复...',
@@ -325,13 +357,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         errorBadges: {
           ollama_unreachable: '无法连接服务',
           model_unavailable: '未找到模型',
+          model_unsupported: '模型不支持对话',
           model_loading_timeout: '模型加载超时',
-          request_queued_timeout: '队列等待超时',
+          first_response_timeout: '等待初始响应超时',
+          request_queued_timeout: '服务器繁忙超时',
           generation_stalled: '未收到输出',
           generation_timeout: '生成超时',
           insufficient_resources: '内存/资源不足',
           invalid_response: '响应不完整',
           empty_response: '返回空白',
+          runtime_error: '运行时错误',
           missing_model: '未选择模型',
           offline_cloud: '当前离线',
         },
@@ -345,10 +380,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingHintLocal: 'ローカルモデルで生成中',
         sendingBtn: '処理中...',
         stopBtn: '停止',
+        stopAria: '応答の生成を停止',
+        coldStartHint: '起動後やモデル切り替え後の初回リクエストは、メモリへの読み込みに時間がかかる場合があります。',
+        awaitingFirstResponseHint: 'モデルはメモリに読み込み済みです。初回応答を待機中（プロンプト処理・他リクエストとの競合・内部待機の可能性があります）。',
+        otherModelLoadedHint: (count) =>
+          `現在、他に ${count} 個のモデルがメモリに読み込まれています。競合や切り替えで応答が遅くなる場合があります。`,
+        diagToggle: '診断情報（会話内容は含まれません）',
         errorBadge: '応答エラー',
         stages: {
           connecting: 'モデルに接続中...',
           model_loading: 'モデルを読み込み中...',
+          awaiting_first_response: '読み込み済み・初回応答待ち...',
           request_queued: 'サーバーの順番待ち中...',
           thinking: 'モデルが思考中...',
           generating: '応答を生成中...',
@@ -356,13 +398,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         errorBadges: {
           ollama_unreachable: 'サーバーに接続不可',
           model_unavailable: 'モデル未検出',
+          model_unsupported: 'チャット非対応モデル',
           model_loading_timeout: '読み込みタイムアウト',
-          request_queued_timeout: '待機キュータイムアウト',
+          first_response_timeout: '初回応答タイムアウト',
+          request_queued_timeout: 'サーバー混雑タイムアウト',
           generation_stalled: '出力なし',
           generation_timeout: '生成タイムアウト',
           insufficient_resources: 'リソース不足',
           invalid_response: '不完全な応答',
           empty_response: '空の応答',
+          runtime_error: 'ランタイムエラー',
           missing_model: 'モデル未選択',
           offline_cloud: 'オフライン',
         },
@@ -376,10 +421,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         waitingHintLocal: '로컬 모델에서 생성 중',
         sendingBtn: '처리 중...',
         stopBtn: '중지',
+        stopAria: '응답 생성 중지',
+        coldStartHint: '시작 후 또는 모델 전환 후 첫 요청은 메모리 로딩에 시간이 더 걸릴 수 있습니다.',
+        awaitingFirstResponseHint: '모델이 메모리에 로드되었으며 첫 응답을 기다리는 중입니다(프롬프트 처리, 다른 요청과 경합 또는 내부 대기 가능).',
+        otherModelLoadedHint: (count) =>
+          `현재 다른 모델 ${count}개가 메모리에 로드되어 있어 리소스 경합이나 전환으로 응답이 느려질 수 있습니다.`,
+        diagToggle: '진단 정보 (대화 내용 미포함)',
         errorBadge: '응답 실패',
         stages: {
           connecting: '모델에 연결 중...',
           model_loading: '모델을 불러오는 중...',
+          awaiting_first_response: '로드됨 — 첫 응답 대기 중...',
           request_queued: '서버 대기열에서 대기 중...',
           thinking: '모델이 추론 중...',
           generating: '응답 생성 중...',
@@ -387,13 +439,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         errorBadges: {
           ollama_unreachable: '서버 연결 불가',
           model_unavailable: '모델 없음',
+          model_unsupported: '채팅 미지원 모델',
           model_loading_timeout: '모델 로드 시간 초과',
-          request_queued_timeout: '대기열 시간 초과',
+          first_response_timeout: '첫 응답 시간 초과',
+          request_queued_timeout: '서버 혼잡 시간 초과',
           generation_stalled: '출력 없음',
           generation_timeout: '생성 시간 초과',
           insufficient_resources: '리소스 부족',
           invalid_response: '불완전한 응답',
           empty_response: '빈 응답',
+          runtime_error: '런타임 오류',
           missing_model: '모델 미선택',
           offline_cloud: '오프라인',
         },
@@ -530,9 +585,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
   }, [prefillPrompt, onConsumePrefill]);
 
+  const stopTargetThreadId = activeThread?.id ?? activeThreadId;
+
   useEffect(() => {
     messageEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeThread?.messages.length, isSending]);
+  }, [activeThread?.messages.length, isSending, activeRequestProgress?.stage]);
 
   useEffect(() => {
     setVisibleMatchLimit(THREAD_LIST_PAGE_SIZE);
@@ -2356,6 +2413,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         </div>
                       )}
                       <ReadableMessageBody content={msg.content} inverted={isUser} />
+                      {msg.isError && msg.diagnosticSummary && (
+                        <details className="mt-2 pt-1.5 border-t border-amber-300/60 dark:border-amber-800/70 text-[10.5px] text-amber-900/90 dark:text-amber-200/90">
+                          <summary className="cursor-pointer select-none font-medium">
+                            {buddyUiCopy.diagToggle}
+                          </summary>
+                          <div className="mt-1 font-mono break-all text-[10px] opacity-90">
+                            {msg.diagnosticSummary}
+                          </div>
+                        </details>
+                      )}
                     </div>
                   )}
 
@@ -2533,11 +2600,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       {elapsedSecs}s
                     </span>
                   )}
-                  {onCancelRequest && activeThread && (
+                  {onCancelRequest && stopTargetThreadId && (
                     <button
                       type="button"
-                      onClick={() => onCancelRequest(activeThread.id)}
-                      className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded-md border border-[#1E1F1C]/15 dark:border-white/15 hover:bg-[#F6F5F0] dark:hover:bg-white/10 text-[11px] font-medium text-[#4F4D47] dark:text-[#ECEAE4] cursor-pointer"
+                      data-testid="buddy-status-stop-btn"
+                      aria-label={buddyUiCopy.stopAria}
+                      onClick={() => onCancelRequest(stopTargetThreadId)}
+                      className="inline-flex items-center gap-1 ml-1 px-2.5 py-1 rounded-md bg-red-700 hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500 text-white text-[11px] font-medium cursor-pointer shrink-0 transition-colors"
                     >
                       <Square className="w-2.5 h-2.5 fill-current" />
                       <span>{buddyUiCopy.stopBtn}</span>
@@ -2550,9 +2619,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </div>
                 )}
                 {connectionMode === 'connected' && isLocalBuddyModel && !partialText && (
-                  <span className="px-1 text-[10.5px] text-[#7A7770] dark:text-[#9D9A93]">
-                    {buddyUiCopy.waitingHintLocal}
-                  </span>
+                  <div className="flex flex-col gap-0.5 px-1 text-[10.5px] text-[#7A7770] dark:text-[#9D9A93]">
+                    <span>
+                      {stageKey === 'model_loading' || activeRequestProgress?.isColdStart
+                        ? buddyUiCopy.coldStartHint
+                        : stageKey === 'awaiting_first_response'
+                          ? buddyUiCopy.awaitingFirstResponseHint
+                          : buddyUiCopy.waitingHintLocal}
+                    </span>
+                    {(activeRequestProgress?.otherLoadedCount ?? 0) > 0 && (
+                      <span className="text-amber-700 dark:text-amber-300/90">
+                        {buddyUiCopy.otherModelLoadedHint(
+                          activeRequestProgress!.otherLoadedCount!
+                        )}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             );
@@ -2618,13 +2700,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <span>{t.chat.attachFilesBtn}</span>
             </button>
 
-            {isSending && onCancelRequest && activeThread ? (
+            {isSending && onCancelRequest && stopTargetThreadId ? (
               <button
                 type="button"
-                onClick={() => onCancelRequest(activeThread.id)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md border border-[#1E1F1C]/20 dark:border-white/20 text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#F6F5F0] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                data-testid="buddy-stop-btn"
+                aria-label={buddyUiCopy.stopAria}
+                onClick={() => onCancelRequest(stopTargetThreadId)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 min-h-[34px] text-xs font-medium rounded-md bg-red-700 hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500 text-white shadow-xs transition-colors cursor-pointer shrink-0"
               >
-                <Square className="w-3 h-3 fill-current" />
+                <Square className="w-3 h-3 fill-current shrink-0" />
                 <span>{buddyUiCopy.stopBtn}</span>
               </button>
             ) : (

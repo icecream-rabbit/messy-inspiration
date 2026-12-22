@@ -142,7 +142,9 @@ export type AiModelErrorCategory =
   | 'ollama_unreachable'
   | 'network_error'
   | 'model_unavailable'
+  | 'model_unsupported'
   | 'model_loading_timeout'
+  | 'first_response_timeout'
   | 'request_queued_timeout'
   | 'generation_stalled'
   | 'generation_timeout'
@@ -150,13 +152,25 @@ export type AiModelErrorCategory =
   | 'invalid_response'
   | 'empty_response'
   | 'insufficient_resources'
+  | 'runtime_error'
   | 'http_error'
   | 'missing_model'
   | 'offline_cloud';
 
+export type ModelChatCapability = 'chat' | 'embedding_only' | 'unknown';
+
+export interface DiscoveredModelInfo {
+  id: string;
+  capability: ModelChatCapability;
+  capabilities?: string[];
+  families?: string[];
+  parameterSize?: string;
+}
+
 export type AiRequestLifecycleStage =
   | 'connecting'
   | 'model_loading'
+  | 'awaiting_first_response'
   | 'request_queued'
   | 'thinking'
   | 'generating'
@@ -187,6 +201,10 @@ export interface BuddyRequestProgress {
   firstTokenMs?: number;
   chunkCount: number;
   partialText?: string;
+  isColdStart?: boolean;
+  modelLoaded?: boolean;
+  loadedModelsCount?: number;
+  otherLoadedCount?: number;
 }
 
 export interface ChatMessage {
@@ -204,6 +222,8 @@ export interface ChatMessage {
   isError?: boolean;
   errorReason?: string;
   errorCategory?: AiModelErrorCategory;
+  /** Privacy-safe metadata summary only (never prompts, replies, or API keys). */
+  diagnosticSummary?: string;
   retryPromptText?: string;
 }
 

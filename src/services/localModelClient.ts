@@ -5,6 +5,7 @@ import {
   BuddyRequestProgress,
 } from '../types/models';
 import { assertAiModeAllowed } from './workspaceMode';
+import { probeSingleOllamaModelShow } from './aiConnectionManager';
 
 export type ChatEndpointProtocol = 'openai_chat_completions' | 'ollama_native_chat';
 
@@ -22,11 +23,64 @@ export interface AiDiagnosticLogEntry {
   chunkCount: number;
   httpStatus?: number;
   errorCategory?: AiModelErrorCategory;
+  errorName?: string;
+  isColdStart?: boolean;
+  modelLoadedBefore?: boolean;
+  modelLoadedAfter?: boolean;
+  loadedModelsCount?: number;
+  otherLoadedCount?: number;
+  lastProbeStage?: 'model_loading' | 'awaiting_first_response' | null;
+  hadReasoningOnly?: boolean;
   note?: string;
 }
 
 const MAX_DIAGNOSTIC_ENTRIES = 60;
 const diagnosticBuffer: AiDiagnosticLogEntry[] = [];
+
+/**
+ * Formats a concise, strictly privacy-safe metadata summary for troubleshooting
+ * (never includes prompts, user text, replies, annotations, or API keys).
+ */
+export function formatDiagnosticSummary(entry: {
+  requestId: string;
+  stage: AiRequestLifecycleStage;
+  errorCategory?: AiModelErrorCategory;
+  elapsedMs: number;
+  firstByteMs?: number;
+  firstTokenMs?: number;
+  chunkCount: number;
+  httpStatus?: number;
+  isColdStart?: boolean;
+  modelLoadedAfter?: boolean;
+  loadedModelsCount?: number;
+  otherLoadedCount?: number;
+  hadReasoningOnly?: boolean;
+  errorName?: string;
+}): string {
+  const parts: string[] = [
+    `req=${entry.requestId}`,
+    `stage=${entry.stage}`,
+  ];
+  if (entry.errorCategory) parts.push(`category=${entry.errorCategory}`);
+  if (entry.errorName) parts.push(`err=${entry.errorName}`);
+  if (typeof entry.httpStatus === 'number') parts.push(`http=${entry.httpStatus}`);
+  parts.push(`firstByte=${entry.firstByteMs !== undefined ? `${entry.firstByteMs}ms` : '-'}`);
+  parts.push(`firstToken=${entry.firstTokenMs !== undefined ? `${entry.firstTokenMs}ms` : '-'}`);
+  parts.push(`chunks=${entry.chunkCount}`);
+  parts.push(`elapsed=${entry.elapsedMs}ms`);
+  if (entry.isColdStart !== undefined) parts.push(`coldStart=${entry.isColdStart ? 'yes' : 'no'}`);
+  if (entry.loadedModelsCount !== undefined) {
+    parts.push(`loadedModels=${entry.loadedModelsCount}`);
+  }
+  if (entry.otherLoadedCount !== undefined) {
+    parts.push(`otherLoaded=${entry.otherLoadedCount}`);
+  }
+  if (entry.modelLoadedAfter !== undefined) {
+    parts.push(`loadedAfter=${entry.modelLoadedAfter ? 'yes' : 'no'}`);
+  }
+  if (entry.hadReasoningOnly) parts.push('reasoningOnly=yes');
+  return parts.join(' · ');
+}
 
 /**
  * Records privacy-safe metadata ONLY (never prompts, user text, replies,
@@ -39,26 +93,37 @@ export function recordAiDiagnostic(entry: AiDiagnosticLogEntry): void {
   }
   if (typeof console !== 'undefined') {
     const label = `[AI Buddy] ${entry.requestId} ${entry.stage} model=${entry.model} ${entry.elapsedMs}ms`;
+    const meta = {
+      endpointOrigin: entry.endpointOrigin,
+      protocol: entry.protocol,
+      streamMode: entry.streamMode,
+      firstByteMs: entry.firstByteMs,
+      firstTokenMs: entry.firstTokenMs,
+      chunkCount: entry.chunkCount,
+      httpStatus: entry.httpStatus,
+      errorCategory: entry.errorCategory,
+      errorName: entry.errorName,
+      isColdStart: entry.isColdStart,
+      modelLoadedBefore: entry.modelLoadedBefore,
+      modelLoadedAfter: entry.modelLoadedAfter,
+      loadedModelsCount: entry.loadedModelsCount,
+      otherLoadedCount: entry.otherLoadedCount,
+      hadReasoningOnly: entry.hadReasoningOnly,
+    };
     if (entry.stage === 'failed') {
-      console.warn(label, {
-        endpointOrigin: entry.endpointOrigin,
-        protocol: entry.protocol,
-        streamMode: entry.streamMode,
-        firstByteMs: entry.firstByteMs,
-        firstTokenMs: entry.firstTokenMs,
-        chunkCount: entry.chunkCount,
-        httpStatus: entry.httpStatus,
-        errorCategory: entry.errorCategory,
-      });
+      console.warn(label, meta);
+    } else if (
+      entry.stage === 'completed' ||
+      entry.stage === 'cancelled' ||
+      entry.stage === 'model_loading' ||
+      entry.stage === 'awaiting_first_response' ||
+      entry.stage === 'request_queued'
+    ) {
+      if (typeof console.info === 'function') {
+        console.info(label, meta);
+      }
     } else if (typeof console.debug === 'function') {
-      console.debug(label, {
-        endpointOrigin: entry.endpointOrigin,
-        protocol: entry.protocol,
-        streamMode: entry.streamMode,
-        firstByteMs: entry.firstByteMs,
-        firstTokenMs: entry.firstTokenMs,
-        chunkCount: entry.chunkCount,
-      });
+      console.debug(label, meta);
     }
   }
 }
@@ -328,6 +393,14 @@ function classifyHttpError(
 ): AiModelErrorCategory {
   const lower = detail.toLowerCase();
   if (
+    (status === 400 || status === 422 || status === 501) &&
+    /does not support chat|does not support (?:completion|generate|text generation)|not a chat model|embedding.*model|only supports embedding|cannot generate/.test(
+      lower
+    )
+  ) {
+    return 'model_unsupported';
+  }
+  if (
     status === 404 ||
     /model .*not found|no such model|pull .*model|unknown model/.test(lower)
   ) {
@@ -344,6 +417,59 @@ function classifyHttpError(
     return 'request_queued_timeout';
   }
   return 'http_error';
+}
+
+function classifyCaughtRuntimeError(
+  err: unknown,
+  context: { isLocalModel: boolean; hadHeaders: boolean }
+): { category: AiModelErrorCategory; errorName?: string; message: string } {
+  if (!(err instanceof Error)) {
+    return {
+      category: context.hadHeaders
+        ? 'network_error'
+        : context.isLocalModel
+          ? 'ollama_unreachable'
+          : 'network_error',
+      message: 'Network error',
+    };
+  }
+  const errorName = err.name || 'Error';
+  const msg = err.message || errorName;
+  const lower = msg.toLowerCase();
+
+  const isJsRuntimeError =
+    errorName === 'ReferenceError' ||
+    errorName === 'RangeError' ||
+    errorName === 'SyntaxError' ||
+    errorName === 'EvalError' ||
+    errorName === 'URIError' ||
+    (errorName === 'TypeError' &&
+      !/failed to fetch|load failed|network\s*error|network request failed|fetch|aborted|body stream/i.test(
+        lower
+      ));
+
+  if (isJsRuntimeError) {
+    return {
+      category: 'runtime_error',
+      errorName,
+      message: `${errorName}: ${msg.slice(0, 200)}`,
+    };
+  }
+
+  // If HTTP headers already arrived, the server WAS reachable — stream dropped/reset mid-flight
+  if (context.hadHeaders) {
+    return {
+      category: 'network_error',
+      errorName,
+      message: `Stream interrupted after connection opened: ${msg.slice(0, 180)}`,
+    };
+  }
+
+  return {
+    category: context.isLocalModel ? 'ollama_unreachable' : 'network_error',
+    errorName,
+    message: msg,
+  };
 }
 
 function extractInlineErrorMessage(payload: Record<string, unknown>): string | null {
@@ -366,6 +492,7 @@ export interface ChatCompletionExecutionResult {
   firstTokenMs?: number;
   chunkCount: number;
   finishReason?: string;
+  diagnosticSummary: string;
 }
 
 export interface ChatCompletionExecutionError {
@@ -379,6 +506,12 @@ export interface ChatCompletionExecutionError {
   firstTokenMs?: number;
   chunkCount: number;
   timedOutAfterMs?: number;
+  isColdStart?: boolean;
+  modelLoadedAfter?: boolean;
+  loadedModelsCount?: number;
+  otherLoadedCount?: number;
+  hadReasoningOnly?: boolean;
+  diagnosticSummary: string;
 }
 
 export interface ExecuteChatCompletionParams {
@@ -487,8 +620,16 @@ export async function executeChatCompletionRequest(
     | 'idle_generation'
     | 'max_total' = null;
   let modelUnavailableFromProbe = false;
-  let lastProbeStage: 'model_loading' | 'request_queued' | null = null;
+  let modelUnsupportedFromProbe = false;
+  let lastProbeStage: 'model_loading' | 'awaiting_first_response' | null = null;
+  let isColdStart: boolean | undefined;
+  let modelLoadedBefore: boolean | undefined;
+  let modelLoadedAfter: boolean | undefined;
+  let loadedModelsCount: number | undefined;
+  let otherLoadedCount: number | undefined;
   let streamClosedNormally = false;
+  let showCapabilityChecked = false;
+  let probePollCount = 0;
   let headersTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let idleTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let maxTotalTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
@@ -514,6 +655,11 @@ export async function executeChatCompletionRequest(
         firstTokenMs,
         chunkCount,
         httpStatus,
+        isColdStart,
+        modelLoadedBefore,
+        loadedModelsCount,
+        otherLoadedCount,
+        lastProbeStage,
       });
     }
     params.onProgress?.({
@@ -525,6 +671,15 @@ export async function executeChatCompletionRequest(
       firstByteMs,
       firstTokenMs,
       chunkCount,
+      isColdStart,
+      loadedModelsCount,
+      otherLoadedCount,
+      modelLoaded:
+        lastProbeStage === 'awaiting_first_response'
+          ? true
+          : lastProbeStage === 'model_loading'
+            ? false
+            : modelLoadedBefore,
       partialText: includePartial
         ? visibleText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '').trim()
         : undefined,
@@ -534,17 +689,36 @@ export async function executeChatCompletionRequest(
   const failAndLog = (
     errorCategory: AiModelErrorCategory,
     rawDetail: string,
-    timedOutAfterMs?: number
+    timedOutAfterMs?: number,
+    extra?: { hadReasoningOnly?: boolean; errorName?: string }
   ): ChatCompletionExecutionError => {
-    stage = errorCategory === 'request_cancelled' ? 'cancelled' : 'failed';
+    const failedStage: AiRequestLifecycleStage =
+      errorCategory === 'request_cancelled' ? 'cancelled' : 'failed';
+    stage = failedStage;
     const ms = elapsed();
+    const diagnosticSummary = formatDiagnosticSummary({
+      requestId,
+      stage: failedStage,
+      errorCategory,
+      elapsedMs: ms,
+      firstByteMs,
+      firstTokenMs,
+      chunkCount,
+      httpStatus,
+      isColdStart,
+      modelLoadedAfter,
+      loadedModelsCount,
+      otherLoadedCount,
+      hadReasoningOnly: extra?.hadReasoningOnly,
+      errorName: extra?.errorName,
+    });
     recordAiDiagnostic({
       requestId,
       timestamp: Date.now(),
       endpointOrigin: resolved.origin,
       model: params.model,
       protocol: resolved.protocol,
-      stage,
+      stage: failedStage,
       streamMode,
       elapsedMs: ms,
       firstByteMs,
@@ -552,6 +726,14 @@ export async function executeChatCompletionRequest(
       chunkCount,
       httpStatus,
       errorCategory,
+      errorName: extra?.errorName,
+      isColdStart,
+      modelLoadedBefore,
+      modelLoadedAfter,
+      loadedModelsCount,
+      otherLoadedCount,
+      lastProbeStage,
+      hadReasoningOnly: extra?.hadReasoningOnly,
     });
     return {
       ok: false,
@@ -564,6 +746,12 @@ export async function executeChatCompletionRequest(
       firstTokenMs,
       chunkCount,
       timedOutAfterMs,
+      isColdStart,
+      modelLoadedAfter,
+      loadedModelsCount,
+      otherLoadedCount,
+      hadReasoningOnly: extra?.hadReasoningOnly,
+      diagnosticSummary,
     };
   };
 
@@ -637,33 +825,80 @@ export async function executeChatCompletionRequest(
     controller.abort();
   }, timeouts.maxTotalTimeoutMs);
 
-  // Schedule non-blocking read-only Ollama status probe if headers are slow
-  if (params.isLocalModel && timeouts.statusProbeDelayMs > 0) {
-    probeTimer = globalThis.setTimeout(() => {
-      void (async () => {
-        if (controller.signal.aborted || firstByteMs !== undefined) return;
-        const probe = await probeOllamaStatus({
-          origin: resolved.origin,
-          model: params.model,
-          timeoutMs: timeouts.statusProbeTimeoutMs,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted || firstByteMs !== undefined) return;
-        if (!probe.isOllama) return;
+  // Schedule non-blocking read-only Ollama status probe (and bounded follow-up polls) if headers are slow
+  const runHeaderProbe = () => {
+    if (controller.signal.aborted || firstByteMs !== undefined) return;
+    if (probePollCount >= 12) return;
+    probePollCount += 1;
+
+    void (async () => {
+      if (controller.signal.aborted || firstByteMs !== undefined) return;
+      const probe = await probeOllamaStatus({
+        origin: resolved.origin,
+        model: params.model,
+        timeoutMs: timeouts.statusProbeTimeoutMs,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || firstByteMs !== undefined) return;
+      if (probe.isOllama) {
         if (probe.modelInstalled === false) {
           modelUnavailableFromProbe = true;
           controller.abort();
           return;
         }
+        // Record whether the model was already loaded during the first successful probe
+        if (modelLoadedBefore === undefined && probe.modelLoaded !== undefined) {
+          modelLoadedBefore = probe.modelLoaded;
+          isColdStart = probe.modelLoaded === false;
+        }
+        // Track loaded model counts honestly (Ollama /api/ps shows memory residency, NOT queue depth)
+        if (probe.modelLoaded !== undefined && Array.isArray(probe.loadedModels)) {
+          loadedModelsCount = probe.loadedModels.length;
+          otherLoadedCount = probe.loadedModels.filter(
+            (m) => !modelNamesMatch(m, params.model)
+          ).length;
+        }
+        // Emit honest /api/ps status immediately without waiting for optional /api/show
         if (probe.modelLoaded === false) {
           lastProbeStage = 'model_loading';
           emitProgress('model_loading');
         } else if (probe.modelLoaded === true) {
-          lastProbeStage = 'request_queued';
-          emitProgress('request_queued');
+          // /api/ps proves the model is resident in memory, NOT that the request is confirmed queued.
+          lastProbeStage = 'awaiting_first_response';
+          emitProgress('awaiting_first_response');
         }
-      })();
-    }, timeouts.statusProbeDelayMs);
+        // One-shot capability check via /api/show if the request is still waiting
+        if (!showCapabilityChecked) {
+          showCapabilityChecked = true;
+          const showInfo = await probeSingleOllamaModelShow({
+            origin: resolved.origin,
+            model: params.model,
+            headers: params.apiKeySecret
+              ? { Authorization: `Bearer ${params.apiKeySecret}` }
+              : undefined,
+            timeoutMs: Math.min(timeouts.statusProbeTimeoutMs || 1500, 1500),
+          });
+          if (controller.signal.aborted || firstByteMs !== undefined) return;
+          if (showInfo?.capability === 'embedding_only') {
+            modelUnsupportedFromProbe = true;
+            controller.abort();
+            return;
+          }
+        }
+        // Re-poll gently while still waiting on headers so model_loading -> awaiting_first_response updates live
+        if (!controller.signal.aborted && firstByteMs === undefined && probePollCount < 12) {
+          const nextDelay = Math.min(
+            Math.max(timeouts.statusProbeDelayMs * 2, 10_000),
+            15_000
+          );
+          probeTimer = globalThis.setTimeout(runHeaderProbe, nextDelay);
+        }
+      }
+    })();
+  };
+
+  if (params.isLocalModel && timeouts.statusProbeDelayMs > 0) {
+    probeTimer = globalThis.setTimeout(runHeaderProbe, timeouts.statusProbeDelayMs);
   }
 
   const headers: Record<string, string> = {
@@ -910,6 +1145,18 @@ export async function executeChatCompletionRequest(
     }
 
     const totalMs = elapsed();
+    const diagnosticSummary = formatDiagnosticSummary({
+      requestId,
+      stage: 'completed',
+      elapsedMs: totalMs,
+      firstByteMs,
+      firstTokenMs,
+      chunkCount,
+      httpStatus,
+      isColdStart,
+      loadedModelsCount,
+      otherLoadedCount,
+    });
     recordAiDiagnostic({
       requestId,
       timestamp: Date.now(),
@@ -923,6 +1170,10 @@ export async function executeChatCompletionRequest(
       firstTokenMs,
       chunkCount,
       httpStatus,
+      isColdStart,
+      modelLoadedBefore,
+      loadedModelsCount,
+      otherLoadedCount,
     });
 
     return {
@@ -935,6 +1186,7 @@ export async function executeChatCompletionRequest(
       firstTokenMs,
       chunkCount,
       finishReason,
+      diagnosticSummary,
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AiModeBlockedError') {
@@ -952,17 +1204,53 @@ export async function executeChatCompletionRequest(
       );
     }
 
+    if (modelUnsupportedFromProbe) {
+      return failAndLog(
+        'model_unsupported',
+        `Model "${params.model}" is an embedding-only model and does not support chat generation`
+      );
+    }
+
+    // Read-only post-failure /api/ps probe on local timeouts/stream drops to record whether
+    // Ollama had the model loaded after the failure (no retry of generation request).
+    if (
+      params.isLocalModel &&
+      timeouts.statusProbeDelayMs > 0 &&
+      (timeoutReason !== null || firstByteMs !== undefined)
+    ) {
+      const postProbe = await probeOllamaStatus({
+        origin: resolved.origin,
+        model: params.model,
+        timeoutMs: Math.min(timeouts.statusProbeTimeoutMs || 1500, 1500),
+      });
+      if (postProbe.isOllama && postProbe.modelLoaded !== undefined) {
+        modelLoadedAfter = postProbe.modelLoaded;
+        if (Array.isArray(postProbe.loadedModels)) {
+          loadedModelsCount = postProbe.loadedModels.length;
+          otherLoadedCount = postProbe.loadedModels.filter(
+            (m) => !modelNamesMatch(m, params.model)
+          ).length;
+        }
+      }
+    }
+
+    const hadReasoningOnly =
+      Boolean(reasoningText.trim() || /<think>/i.test(visibleText)) &&
+      !visibleText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
     if (timeoutReason) {
       if (timeoutReason === 'first_response') {
         const category: AiModelErrorCategory =
           lastProbeStage === 'model_loading'
             ? 'model_loading_timeout'
-            : lastProbeStage === 'request_queued'
-              ? 'request_queued_timeout'
+            : lastProbeStage === 'awaiting_first_response'
+              ? 'first_response_timeout'
               : 'generation_timeout';
         return failAndLog(
           category,
-          `Timed out waiting for initial response after ${Math.round(timeouts.firstResponseTimeoutMs / 1000)}s`,
+          lastProbeStage === 'awaiting_first_response'
+            ? `Model appeared loaded in memory, but no initial response arrived within ${Math.round(timeouts.firstResponseTimeoutMs / 1000)}s (may be evaluating prompt, competing with another request/model, queued, or stalled)`
+            : `Timed out waiting for initial response after ${Math.round(timeouts.firstResponseTimeoutMs / 1000)}s`,
           timeouts.firstResponseTimeoutMs
         );
       }
@@ -971,22 +1259,31 @@ export async function executeChatCompletionRequest(
           chunkCount === 0 ? 'generation_stalled' : 'generation_timeout',
           chunkCount === 0
             ? `No output received for ${Math.round(timeouts.idleGenerationTimeoutMs / 1000)}s after connection opened`
-            : `Generation stopped responding for ${Math.round(timeouts.idleGenerationTimeoutMs / 1000)}s`,
-          timeouts.idleGenerationTimeoutMs
+            : hadReasoningOnly
+              ? `Model stopped responding during reasoning after ${Math.round(timeouts.idleGenerationTimeoutMs / 1000)}s`
+              : `Generation stopped responding for ${Math.round(timeouts.idleGenerationTimeoutMs / 1000)}s`,
+          timeouts.idleGenerationTimeoutMs,
+          { hadReasoningOnly }
         );
       }
       return failAndLog(
         'generation_timeout',
-        `Exceeded maximum total timeout of ${Math.round(timeouts.maxTotalTimeoutMs / 1000)}s`,
-        timeouts.maxTotalTimeoutMs
+        hadReasoningOnly
+          ? `Exceeded maximum total timeout of ${Math.round(timeouts.maxTotalTimeoutMs / 1000)}s while the model was still reasoning without emitting a final answer`
+          : `Exceeded maximum total timeout of ${Math.round(timeouts.maxTotalTimeoutMs / 1000)}s`,
+        timeouts.maxTotalTimeoutMs,
+        { hadReasoningOnly }
       );
     }
 
-    const rawMsg = err instanceof Error ? err.message : 'Network error';
-    return failAndLog(
-      params.isLocalModel ? 'ollama_unreachable' : 'network_error',
-      rawMsg
-    );
+    const classified = classifyCaughtRuntimeError(err, {
+      isLocalModel: params.isLocalModel,
+      hadHeaders: firstByteMs !== undefined,
+    });
+    return failAndLog(classified.category, classified.message, undefined, {
+      errorName: classified.errorName,
+      hadReasoningOnly: hadReasoningOnly || undefined,
+    });
   } finally {
     clearPhaseTimers();
     if (reader && !streamClosedNormally) {

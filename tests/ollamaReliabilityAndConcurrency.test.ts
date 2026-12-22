@@ -317,9 +317,9 @@ test('3 & 4. Two independent browser clients share one queued Ollama endpoint wi
 });
 
 // ---------------------------------------------------------------------------
-// 5. Queued request is NOT misreported as failed connection
+// 5. Waiting on a resident model reports honest awaiting_first_response (NOT false queue claim)
 // ---------------------------------------------------------------------------
-test('5. Queued request transitions to request_queued via /api/ps probe and succeeds', async () => {
+test('5. Waiting on a loaded model transitions to honest awaiting_first_response via /api/ps probe and succeeds', async () => {
   setRuntimeWorkspaceMode('ai');
   const origFetch = globalThis.fetch;
   const stages: string[] = [];
@@ -338,11 +338,11 @@ test('5. Queued request transitions to request_queued via /api/ps probe and succ
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
-    // Hold main POST headers past probe delay (simulating waiting in queue)
+    // Hold main POST headers past probe delay (simulating prefill / contention / internal wait)
     await new Promise((r) => setTimeout(r, 90));
     return new Response(
       makeSseStream([
-        sseLine({ choices: [{ delta: { content: 'Finished after queue!' }, finish_reason: 'stop' }] }),
+        sseLine({ choices: [{ delta: { content: 'Finished after waiting!' }, finish_reason: 'stop' }] }),
         'data: [DONE]\n\n',
       ]),
       { status: 200, headers: { 'content-type': 'text/event-stream' } }
@@ -351,7 +351,7 @@ test('5. Queued request transitions to request_queued via /api/ps probe and succ
 
   try {
     const res = await generateBuddyResponse({
-      userText: 'Queued test',
+      userText: 'Waiting test',
       attachments: [],
       history: [],
       archiveRecords: [],
@@ -369,8 +369,15 @@ test('5. Queued request transitions to request_queued via /api/ps probe and succ
     });
 
     assert.equal(res.isError, undefined);
-    assert.equal(res.content, 'Finished after queue!');
-    assert.ok(stages.includes('request_queued'), `expected request_queued in ${stages.join(',')}`);
+    assert.equal(res.content, 'Finished after waiting!');
+    assert.ok(
+      stages.includes('awaiting_first_response'),
+      `expected awaiting_first_response in ${stages.join(',')}`
+    );
+    assert.ok(
+      !stages.includes('request_queued'),
+      'must NOT emit confirmed request_queued when /api/ps only proves model residency'
+    );
   } finally {
     globalThis.fetch = origFetch;
   }

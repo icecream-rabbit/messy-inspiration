@@ -1471,6 +1471,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 isError: result.isError,
                 errorReason: result.errorReason,
                 errorCategory: result.errorCategory,
+                diagnosticSummary: result.diagnosticSummary,
                 retryPromptText: result.isError ? text : undefined,
                 retrievedSources:
                   result.retrievedSources.length > 0
@@ -1510,6 +1511,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 deliveryStatus: 'failed_offline',
                 isError: true,
                 errorReason: fallbackErr,
+                errorCategory: 'runtime_error',
+                diagnosticSummary: `stage=failed · category=runtime_error · err=${err instanceof Error ? err.name : 'UnknownError'}`,
                 retryPromptText: text,
               };
               const updatedThread: ChatThread = {
@@ -1647,6 +1650,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 isError: result.isError,
                 errorReason: result.errorReason,
                 errorCategory: result.errorCategory,
+                diagnosticSummary: result.diagnosticSummary,
                 retryPromptText: result.isError ? promptText : undefined,
                 retrievedSources:
                   result.retrievedSources.length > 0
@@ -1690,6 +1694,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 deliveryStatus: 'failed_offline',
                 isError: true,
                 errorReason: fallbackErr,
+                errorCategory: 'runtime_error',
+                diagnosticSummary: `stage=failed · category=runtime_error · err=${err instanceof Error ? err.name : 'UnknownError'}`,
                 retryPromptText: promptText,
               };
               const updatedThread: ChatThread = {
@@ -2986,6 +2992,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const showRightChatColumn =
     workspaceMode === 'ai' && rightChatOpen && activeView !== 'chat';
 
+  // Keep activeThreadId aligned with ChatPanel's fallback so isSending & Stop button
+  // always reflect the thread actually displayed to the user.
+  const resolvedActiveThreadId = chatThreads.some((th) => th.id === activeThreadId)
+    ? activeThreadId
+    : chatThreads[0]?.id ?? '';
+
   const activeViewLabel =
     activeView === 'messy_space'
       ? t.nav.viewLabels.messySpace
@@ -3207,13 +3219,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           )}
 
           {workspaceMode === 'ai' && activeView === 'chat' && (
-            <div className="flex-1 min-h-0 flex bg-[#F6F5F0] dark:bg-[#161715]">
-              <div className="w-full h-full">
+            <div className="flex-1 min-h-0 min-w-0 flex bg-[#F6F5F0] dark:bg-[#161715]">
+              <div className="w-full h-full min-h-0 min-w-0">
                 <ChatPanel
                   threads={chatThreads}
                   folders={chatFolders}
                   tags={chatTags}
-                  activeThreadId={activeThreadId}
+                  activeThreadId={resolvedActiveThreadId}
                   onSelectThread={setActiveThreadId}
                   onCreateThread={handleCreateThread}
                   onRenameThread={handleRenameThread}
@@ -3232,8 +3244,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   onClearThreadMessages={handleClearThreadMessages}
                   onRetryOfflineMessage={handleRetryOfflineMessage}
                   onCancelRequest={cancelBuddyThreadRequest}
-                  activeRequestProgress={buddyProgressByThread[activeThreadId]}
-                  isSending={Boolean(pendingBuddyThreads[activeThreadId])}
+                  activeRequestProgress={buddyProgressByThread[resolvedActiveThreadId]}
+                  isSending={Boolean(pendingBuddyThreads[resolvedActiveThreadId])}
                   connectionMode={buddyConnectionStatus.mode}
                   connectedModelLabel={
                     buddyConnectionStatus.profile?.modelIdentifier ||
@@ -3451,7 +3463,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               threads={chatThreads}
               folders={chatFolders}
               tags={chatTags}
-              activeThreadId={activeThreadId}
+              activeThreadId={resolvedActiveThreadId}
               onSelectThread={setActiveThreadId}
               onCreateThread={handleCreateThread}
               onRenameThread={handleRenameThread}
@@ -3470,8 +3482,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onClearThreadMessages={handleClearThreadMessages}
               onRetryOfflineMessage={handleRetryOfflineMessage}
               onCancelRequest={cancelBuddyThreadRequest}
-              activeRequestProgress={buddyProgressByThread[activeThreadId]}
-              isSending={Boolean(pendingBuddyThreads[activeThreadId])}
+              activeRequestProgress={buddyProgressByThread[resolvedActiveThreadId]}
+              isSending={Boolean(pendingBuddyThreads[resolvedActiveThreadId])}
               connectionMode={buddyConnectionStatus.mode}
               connectedModelLabel={
                 buddyConnectionStatus.profile?.modelIdentifier ||

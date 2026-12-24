@@ -3,7 +3,11 @@ import JSZip from 'jszip';
 import {
   classifyAndParseJsonDataset,
   detectCsvColumnMapping,
+  detectCsvColumnMappingWithDiagnostics,
+  detectNativeBackupPrefix,
   inspectZipArchive,
+  isQuarantinedUntrustedKey,
+  MAX_BACKUP_JSON_INSPECTION_BYTES,
   parseAndValidateCsv,
   parseCsvTable,
   parseMarkdownDocument,
@@ -361,7 +365,217 @@ async function runTests() {
   );
   console.log('   ✓ ZIP pre-extraction security checks, Q7 limits, and runtime byte cap passed');
 
-  console.log('\nALL PHASE 1 PARSER & ARCHIVE INSPECTOR TESTS PASSED!');
+  console.log('6. Batch B: single JSZip load, forged zero-uncompressed headers, empty entries, ratio cap & cancellation...');
+  const { inspectAndOpenZipArchive, isQuarantinedUntrustedKey } = await import(
+    '../src/services/bulkImportParsers'
+  );
+
+  // Single JSZip.loadAsync via inspectAndOpenZipArchive
+  const originalLoadAsync = JSZip.loadAsync.bind(JSZip);
+  let loadAsyncCalls = 0;
+  JSZip.loadAsync = ((...args: Parameters<typeof JSZip.loadAsync>) => {
+    loadAsyncCalls += 1;
+    return originalLoadAsync(...args);
+  }) as typeof JSZip.loadAsync;
+  try {
+    const opened = await inspectAndOpenZipArchive(genericZipBytes);
+    assert.equal(opened.report.ok, true);
+    assert.ok(opened.zip, 'Validated JSZip handle returned for reuse');
+    assert.equal(loadAsyncCalls, 1, 'inspectAndOpenZipArchive calls JSZip.loadAsync exactly once');
+  } finally {
+    JSZip.loadAsync = originalLoadAsync;
+  }
+
+  // Genuine 0-byte stored entry allowed
+  const emptyStoredRaw = buildSyntheticRawZip({
+    entries: [
+      {
+        name: 'Project Alpha/empty.txt',
+        compressedSize: 0,
+        uncompressedSize: 0,
+      },
+    ],
+  });
+  // Patch method to 0 (STORE) and verify genuine empty entry passes CD scan
+  const emptyStoredCdView = new DataView(emptyStoredRaw.buffer);
+  emptyStoredCdView.setUint16(10, 0, true);
+  // Real JSZip empty file round-trip
+  const emptyZip = new JSZip();
+  emptyZip.file('Project Alpha/empty.txt', '');
+  const emptyZipBytes = await emptyZip.generateAsync({ type: 'uint8array', compression: 'STORE' });
+  const emptyZipReport = await inspectZipArchive(emptyZipBytes);
+  assert.equal(emptyZipReport.ok, true);
+  assert.equal(emptyZipReport.entries.length, 1);
+  assert.equal(emptyZipReport.entries[0].uncompressedSize, 0);
+
+  // Forged compressedSize > 0 with uncompressedSize === 0 (STORE) rejected
+  const forgedZeroStoreRaw = buildSyntheticRawZip({
+    entries: [
+      {
+        name: 'Project Alpha/spoofed.bin',
+        compressedSize: 128,
+        uncompressedSize: 0,
+      },
+    ],
+  });
+  new DataView(forgedZeroStoreRaw.buffer).setUint16(10, 0, true);
+  const forgedStoreReport = await inspectZipArchive(forgedZeroStoreRaw);
+  assert.equal(forgedStoreReport.ok, false);
+  assert.ok(forgedStoreReport.securityViolations.some((v) => v.code === 'malformed_archive'));
+  assert.ok(forgedStoreReport.securityViolations.some((v) => /zero uncompressed bytes/i.test(v.message)));
+
+  // Forged compressedSize > 2 with uncompressedSize === 0 (DEFLATE) rejected
+  const forgedZeroDeflateRaw = buildSyntheticRawZip({
+    entries: [
+      {
+        name: 'Project Alpha/spoofed_deflate.bin',
+        compressedSize: 64,
+        uncompressedSize: 0,
+      },
+    ],
+  });
+  const forgedDeflateReport = await inspectZipArchive(forgedZeroDeflateRaw);
+  assert.equal(forgedDeflateReport.ok, false);
+  assert.ok(forgedDeflateReport.securityViolations.some((v) => v.code === 'malformed_archive'));
+
+  // Runtime compression ratio check defends against spoofed declared uncompressedSize
+  await assert.rejects(
+    () =>
+      readZipEntryBytesSafely(docEntry, {
+        maxFileUncompressedBytes: 10 * 1024,
+        expectedCompressedSize: 1,
+        maxCompressionRatio: 5,
+      }),
+    /actual compression ratio/i
+  );
+
+  // Runtime AbortSignal cancellation aborts promptly with AbortError
+  const abortCtrl = new AbortController();
+  abortCtrl.abort();
+  await assert.rejects(
+    () => readZipEntryBytesSafely(docEntry, { signal: abortCtrl.signal }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+
+  // Expanded untrusted key quarantine catches snake_case & permission/AI variants
+  assert.equal(isQuarantinedUntrustedKey('ai_evaluation'), true);
+  assert.equal(isQuarantinedUntrustedKey('ai_copyright_assessment'), true);
+  assert.equal(isQuarantinedUntrustedKey('buddy_access'), true);
+  assert.equal(isQuarantinedUntrustedKey('BuddyPermissions'), true);
+  assert.equal(isQuarantinedUntrustedKey('assetId'), true);
+  assert.equal(isQuarantinedUntrustedKey('isDeleted'), true);
+  assert.equal(isQuarantinedUntrustedKey('archiveShelfNumber'), false);
+  console.log('   ✓ Batch B ZIP safety, single-load, ratio/abort checks & quarantine passed');
+
+  console.log('Batch C (C2): Strict CSV header matching, ambiguity warnings & extraFields quarantine...');
+  const falsePositiveHeaders = [
+    'surname',
+    'username',
+    'filename',
+    'update_flag',
+    'validate',
+    'resource_id',
+    'datasource',
+    'author_id',
+    'hyperlink_count',
+    'content_type',
+    'folder_id',
+    'platform_version',
+    'comment_count',
+    'group_id',
+    'archive_code',
+    'Title',
+    'Source URL',
+  ];
+  const strictDiag = detectCsvColumnMappingWithDiagnostics(falsePositiveHeaders);
+  assert.equal(strictDiag.mapping.title, 15);
+  assert.equal(strictDiag.mapping.sourceUrl, 16);
+  assert.equal(strictDiag.mapping.creator, undefined);
+  assert.equal(strictDiag.mapping.sourceName, undefined);
+  assert.equal(strictDiag.mapping.publicationDate, undefined);
+  assert.equal(strictDiag.mapping.folderName, undefined);
+  assert.equal(strictDiag.mapping.category, undefined);
+  assert.equal(strictDiag.mapping.notes, undefined);
+  assert.equal(strictDiag.mapping.originalContent, undefined);
+  assert.equal(strictDiag.unmappedColumns.length, 15);
+
+  const ambiguousCsv =
+    'Title,Name,Source URL,archiveShelf,aiEvaluation,buddy_access,author_id\n' +
+    '"Document 001","Alt Heading","https://example.org/doc-001","Shelf B2","fake_ai","full","auth_42"\n';
+  const ambReport = parseAndValidateCsv(ambiguousCsv);
+  assert.equal(ambReport.suggestedMapping.title, 0);
+  assert.equal(ambReport.suggestedMapping.sourceUrl, 2);
+  assert.equal(ambReport.ambiguousColumns?.length, 1);
+  assert.equal(ambReport.ambiguousColumns?.[0].field, 'title');
+  assert.ok(ambReport.warnings.some((w) => /multiple csv columns/i.test(w)));
+  assert.ok(ambReport.warnings.some((w) => /aiEvaluation/i.test(w)));
+  assert.ok(ambReport.warnings.some((w) => /buddy_access/i.test(w)));
+  assert.equal(ambReport.validRows.length, 1);
+  assert.equal(ambReport.validRows[0].extraFields?.Name, 'Alt Heading');
+  assert.equal(ambReport.validRows[0].extraFields?.archiveShelf, 'Shelf B2');
+  assert.equal(ambReport.validRows[0].extraFields?.author_id, 'auth_42');
+  assert.equal(ambReport.validRows[0].extraFields?.aiEvaluation, undefined);
+  assert.equal(ambReport.validRows[0].extraFields?.buddy_access, undefined);
+  console.log('   ✓ C2 strict CSV header matching, ambiguity & quarantine passed');
+
+  console.log('Batch C (C3): Oversized backup.json bounded prefix inspection...');
+  assert.deepEqual(
+    detectNativeBackupPrefix('\uFEFF{"schemaId":"messy-inspiration-backup","exportVersion":7,"appName":"Messy Inspiration"'),
+    { isNative: true, backupVersion: 7 }
+  );
+  assert.deepEqual(
+    detectNativeBackupPrefix('{"records":[{"title":"Document 001"}]}'),
+    { isNative: false }
+  );
+  assert.deepEqual(detectNativeBackupPrefix('not json'), { isNative: false });
+
+  // Genuine >32 MB STORE backup.json with native markers -> rejected as native_backup, NOT generic_archive
+  const oversizeTarget = MAX_BACKUP_JSON_INSPECTION_BYTES + 1024;
+  const nativePrefix = '{"schemaId":"messy-inspiration-backup","exportVersion":7,"appName":"Messy Inspiration","pad":"';
+  const nativePayload = new Uint8Array(oversizeTarget);
+  nativePayload.fill(0x61); // 'a'
+  const prefixBytes = new TextEncoder().encode(nativePrefix);
+  nativePayload.set(prefixBytes, 0);
+  nativePayload[oversizeTarget - 2] = 0x22; // '"'
+  nativePayload[oversizeTarget - 1] = 0x7d; // '}'
+
+  const oversizeNativeZip = new JSZip();
+  oversizeNativeZip.file('backup.json', nativePayload, { compression: 'STORE' });
+  const oversizeNativeBytes = await oversizeNativeZip.generateAsync({
+    type: 'uint8array',
+    compression: 'STORE',
+  });
+  const oversizeNativeReport = await inspectZipArchive(oversizeNativeBytes);
+  assert.equal(oversizeNativeReport.ok, false);
+  assert.equal(oversizeNativeReport.archiveKind, 'native_backup');
+  assert.equal(oversizeNativeReport.backupVersion, 7);
+  assert.ok(
+    oversizeNativeReport.securityViolations.some((v) => v.code === 'file_size_exceeded')
+  );
+
+  // Genuine >32 MB STORE backup.json WITHOUT native markers -> rejected as invalid, NOT generic_archive
+  const genericPayload = new Uint8Array(oversizeTarget);
+  genericPayload.fill(0x62); // 'b'
+  const genericPrefixBytes = new TextEncoder().encode('{"items":"');
+  genericPayload.set(genericPrefixBytes, 0);
+  genericPayload[oversizeTarget - 2] = 0x22;
+  genericPayload[oversizeTarget - 1] = 0x7d;
+
+  const oversizeGenericZip = new JSZip();
+  oversizeGenericZip.file('backup.json', genericPayload, { compression: 'STORE' });
+  const oversizeGenericBytes = await oversizeGenericZip.generateAsync({
+    type: 'uint8array',
+    compression: 'STORE',
+  });
+  const oversizeGenericReport = await inspectZipArchive(oversizeGenericBytes);
+  assert.equal(oversizeGenericReport.ok, false);
+  assert.equal(oversizeGenericReport.archiveKind, 'invalid');
+  assert.ok(
+    oversizeGenericReport.securityViolations.some((v) => v.code === 'file_size_exceeded')
+  );
+  console.log('   ✓ C3 oversized backup.json prefix detection & safe rejection passed');
+
+  console.log('\nALL PHASE 1 + BATCH B + BATCH C PARSER & ARCHIVE INSPECTOR TESTS PASSED!');
 }
 
 runTests().catch((err) => {

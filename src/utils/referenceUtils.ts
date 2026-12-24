@@ -14,7 +14,7 @@ import {
 } from '../types/models';
 import { parseCsvTable } from '../services/bulkImportParsers';
 
-const VALID_REF_TYPES = new Set<ReferenceType>([
+export const VALID_REF_TYPES = new Set<ReferenceType>([
   'photograph',
   'image',
   'illustration',
@@ -26,7 +26,7 @@ const VALID_REF_TYPES = new Set<ReferenceType>([
   'other',
 ]);
 
-const VALID_COPYRIGHT = new Set<ReferenceCopyrightStatus>([
+export const VALID_COPYRIGHT = new Set<ReferenceCopyrightStatus>([
   'unknown',
   'public_domain',
   'copyrighted',
@@ -34,7 +34,7 @@ const VALID_COPYRIGHT = new Set<ReferenceCopyrightStatus>([
   'needs_verification',
 ]);
 
-const VALID_PERMISSION = new Set<ReferenceUsagePermission>([
+export const VALID_PERMISSION = new Set<ReferenceUsagePermission>([
   'personal_reference_only',
   'personal_use',
   'educational_use',
@@ -44,17 +44,25 @@ const VALID_PERMISSION = new Set<ReferenceUsagePermission>([
   'unknown',
 ]);
 
-const VALID_COMMERCIAL = new Set<ReferenceCommercialUse>([
+export const VALID_COMMERCIAL = new Set<ReferenceCommercialUse>([
   'allowed',
   'not_allowed',
   'requires_permission',
   'unknown',
 ]);
 
-const VALID_ATTRIBUTION = new Set<ReferenceAttributionRequirement>([
+export const VALID_ATTRIBUTION = new Set<ReferenceAttributionRequirement>([
   'required',
   'not_required',
   'unknown',
+]);
+
+export const VALID_LINK_STATUS = new Set<ReferenceLinkStatus>([
+  'not_checked',
+  'available',
+  'unavailable',
+  'redirected',
+  'check_failed',
 ]);
 
 function createRefId(index = 0): string {
@@ -90,6 +98,12 @@ export function createBlankReferenceRecord(
     imageBlob: overrides.imageBlob,
     imageFileName: overrides.imageFileName,
     imageMimeType: overrides.imageMimeType,
+    assetId: overrides.assetId,
+    contentHash: overrides.contentHash,
+    fileSize: overrides.fileSize,
+    detachedFromFile: overrides.detachedFromFile,
+    isDeleted: overrides.isDeleted,
+    deletedAt: overrides.deletedAt,
     notes: overrides.notes ?? '',
     tags: overrides.tags ?? [],
     copyrightStatus: overrides.copyrightStatus ?? 'unknown',
@@ -100,6 +114,11 @@ export function createBlankReferenceRecord(
     linkStatus: overrides.linkStatus ?? 'not_checked',
     linkCheckedAt: overrides.linkCheckedAt,
     linkStatusDetail: overrides.linkStatusDetail,
+    folderName: overrides.folderName,
+    folderPath: overrides.folderPath,
+    linkedResearchRecordId: overrides.linkedResearchRecordId,
+    migrationProvenance: overrides.migrationProvenance,
+    migratedExtras: overrides.migratedExtras,
     linkedMessyItemIds: overrides.linkedMessyItemIds ?? [],
     linkedCanvasIds: overrides.linkedCanvasIds ?? [],
   };
@@ -472,14 +491,14 @@ export function exportReferencesToMarkdown(records: SourceReferenceRecord[]): st
 // AI Mode Research Library Helpers
 // ---------------------------------------------------------------------------
 
-const VALID_VERIFICATION_STATUS = new Set<ResearchVerificationStatus>([
+export const VALID_VERIFICATION_STATUS = new Set<ResearchVerificationStatus>([
   'unverified',
   'needs_review',
   'verified_by_user',
   'disputed',
 ]);
 
-const VALID_EVIDENCE_STRENGTH = new Set<ResearchEvidenceStrength>([
+export const VALID_EVIDENCE_STRENGTH = new Set<ResearchEvidenceStrength>([
   'strong_supporting',
   'well_supported',
   'tentative',
@@ -488,7 +507,7 @@ const VALID_EVIDENCE_STRENGTH = new Set<ResearchEvidenceStrength>([
   'insufficient_information',
 ]);
 
-const VALID_RESEARCH_ORIGIN = new Set<ResearchSourceOriginKind>([
+export const VALID_RESEARCH_ORIGIN = new Set<ResearchSourceOriginKind>([
   'user_import',
   'manual_url',
   'manual_entry',
@@ -564,6 +583,9 @@ export function createBlankResearchRecord(
     updatedAt: overrides.updatedAt ?? now,
     isDeleted: overrides.isDeleted,
     deletedAt: overrides.deletedAt,
+    folderPath: overrides.folderPath,
+    migrationProvenance: overrides.migrationProvenance,
+    migratedExtras: overrides.migratedExtras,
     linkedSourceReferenceId: overrides.linkedSourceReferenceId,
   };
 }

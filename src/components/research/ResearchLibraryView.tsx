@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   BookOpenCheck,
   Check,
   CheckSquare,
@@ -24,9 +25,13 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { getResearchAndBulkCopy } from '../../i18n/researchAndBulkCopy';
+import { getBulkAndMigrationCopy } from '../../i18n/bulkAndMigrationCopy';
+import { BulkImportModal } from '../shared/BulkImportModal';
+import { WorkspaceMigrationModal } from '../shared/WorkspaceMigrationModal';
 import {
   AiConnectionProfile,
   AiFeatureRouting,
+  MigrationBatchRecord,
   ReferenceAssetRecord,
   ReferenceCopyrightStatus,
   ReferenceType,
@@ -36,6 +41,7 @@ import {
   ResearchSourceOriginKind,
   ResearchVerificationStatus,
   SourceReferenceRecord,
+  WorkspaceMode,
 } from '../../types/models';
 import {
   createBlankResearchRecord,
@@ -70,8 +76,27 @@ export interface ResearchLibraryViewProps {
   aiProfiles: AiConnectionProfile[];
   onSaveRecord: (record: ResearchRecord) => Promise<void>;
   onSaveRecordsBatch: (records: ResearchRecord[]) => Promise<void>;
+  onSaveSourceReferencesBatch?: (records: SourceReferenceRecord[]) => Promise<void>;
+  onDeleteSourceReferencesBatch?: (ids: string[]) => Promise<void>;
+  onSaveMigrationBatches?: (batches: MigrationBatchRecord[]) => Promise<void>;
+  onCommitMigrationAtomic?: (payload: {
+    trackerRecords?: SourceReferenceRecord[];
+    researchRecords?: ResearchRecord[];
+    deletedTrackerIds?: string[];
+    deletedResearchIds?: string[];
+    migrationBatches: MigrationBatchRecord[];
+  }) => Promise<void>;
+  onReadPersistedMigrationState?: () => Promise<{
+    sourceReferences: SourceReferenceRecord[];
+    researchRecords: ResearchRecord[];
+    referenceAssets: ReferenceAssetRecord[];
+    migrationBatches: MigrationBatchRecord[];
+  }>;
+  workspaceMode?: WorkspaceMode;
+  migrationBatches?: MigrationBatchRecord[];
   onDeleteRecordsBatch: (ids: string[]) => Promise<void>;
   onSaveReferenceAsset: (asset: ReferenceAssetRecord) => Promise<void>;
+  onSaveReferenceAssetsBatch?: (assets: ReferenceAssetRecord[]) => Promise<void>;
   onHasReferenceAsset: (assetId: string) => Promise<boolean>;
   onDeleteReferenceAssetsBatch: (assetIds: string[]) => Promise<void>;
 }
@@ -111,13 +136,24 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
   aiProfiles,
   onSaveRecord,
   onSaveRecordsBatch,
+  onSaveSourceReferencesBatch,
+  onDeleteSourceReferencesBatch,
+  onSaveMigrationBatches,
+  onCommitMigrationAtomic,
+  onReadPersistedMigrationState,
+  workspaceMode = 'ai',
+  migrationBatches = [],
   onDeleteRecordsBatch,
   onSaveReferenceAsset,
+  onSaveReferenceAssetsBatch,
   onHasReferenceAsset,
   onDeleteReferenceAssetsBatch,
 }) => {
   const { language, t } = useI18n();
   const c = getResearchAndBulkCopy(language).research;
+  const bulkAndMigCopy = getBulkAndMigrationCopy(language);
+  const bulkWizardCopy = bulkAndMigCopy.importWizard;
+  const migrationCopy = bulkAndMigCopy.migration;
   const refCopy = t.references;
 
   const assetById = useMemo(() => {
@@ -131,6 +167,7 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
   const [verificationFilter, setVerificationFilter] = useState<'all' | ResearchVerificationStatus>('all');
   const [evidenceFilter, setEvidenceFilter] = useState<'all' | ResearchEvidenceStrength>('all');
   const [originFilter, setOriginFilter] = useState<'all' | ResearchSourceOriginKind>('all');
+  const [folderFilter, setFolderFilter] = useState<string>('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -146,6 +183,8 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
 
   // Import modal
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showBulkWizard, setShowBulkWizard] = useState(false);
+  const [showMigrationModal, setShowMigrationModal] = useState(false);
   const [importPaste, setImportPaste] = useState('');
   const [importBusy, setImportBusy] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -166,6 +205,15 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
   const trashedRecords = useMemo(() => records.filter((r) => Boolean(r.isDeleted)), [records]);
   const tabRecords = activeTab === 'active' ? activeRecords : trashedRecords;
 
+  const folderOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const rec of tabRecords) {
+      const name = (rec.folderName ?? '').trim();
+      if (name) set.add(name);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [tabRecords]);
+
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return tabRecords
@@ -173,6 +221,11 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
         if (verificationFilter !== 'all' && rec.verificationStatus !== verificationFilter) return false;
         if (evidenceFilter !== 'all' && rec.evidenceStrength !== evidenceFilter) return false;
         if (originFilter !== 'all' && rec.sourceOriginKind !== originFilter) return false;
+        if (folderFilter === '__unfiled__') {
+          if ((rec.folderName ?? '').trim() !== '') return false;
+        } else if (folderFilter !== 'all') {
+          if ((rec.folderName ?? '').trim() !== folderFilter) return false;
+        }
         if (!q) return true;
         return (
           rec.title.toLowerCase().includes(q) ||
@@ -184,11 +237,12 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
           rec.periodDescribed.toLowerCase().includes(q) ||
           rec.userNotes.toLowerCase().includes(q) ||
           rec.originalContent.toLowerCase().includes(q) ||
+          (rec.folderName ?? '').toLowerCase().includes(q) ||
           rec.tags.some((tg) => tg.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [tabRecords, searchQuery, verificationFilter, evidenceFilter, originFilter]);
+  }, [tabRecords, searchQuery, verificationFilter, evidenceFilter, originFilter, folderFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -200,7 +254,7 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
   useEffect(() => {
     setCurrentPage(1);
     setSelectedIds(new Set());
-  }, [activeTab, searchQuery, verificationFilter, evidenceFilter, originFilter]);
+  }, [activeTab, searchQuery, verificationFilter, evidenceFilter, originFilter, folderFilter]);
 
   const openEditor = (rec: ResearchRecord) => {
     setAiError(null);
@@ -544,6 +598,22 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setShowMigrationModal(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#232421] hover:bg-[#EFECE5] dark:hover:bg-[#2A2C29] cursor-pointer"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>{migrationCopy.openBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBulkWizard(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#4C6473]/35 dark:border-[#8EB6CC]/35 bg-[#E8EEF2] dark:bg-[#223038] text-[#4C6473] dark:text-[#8EB6CC] hover:bg-[#DCE6EC] dark:hover:bg-[#293A44] cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{bulkWizardCopy.openBtn}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowImportModal(true)}
               className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#232421] hover:bg-[#EFECE5] dark:hover:bg-[#2A2C29] cursor-pointer"
             >
@@ -662,6 +732,18 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
             <option value="all">{c.filterAllOrigin}</option>
             {(Object.keys(c.originLabels) as ResearchSourceOriginKind[]).map((k) => (
               <option key={k} value={k}>{c.originLabels[k]}</option>
+            ))}
+          </select>
+
+          <select
+            value={folderFilter}
+            onChange={(e) => setFolderFilter(e.target.value)}
+            className="px-2.5 py-1.5 rounded bg-white dark:bg-[#232421] border border-[#1E1F1C]/12 dark:border-white/12 max-w-[260px]"
+          >
+            <option value="all">{bulkWizardCopy.folderFilterAll}</option>
+            <option value="__unfiled__">{bulkWizardCopy.folderFilterUnfiled}</option>
+            {folderOptions.map((name) => (
+              <option key={name} value={name}>{name}</option>
             ))}
           </select>
         </div>
@@ -1442,6 +1524,64 @@ export const ResearchLibraryView: React.FC<ResearchLibraryViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showBulkWizard && (
+        <BulkImportModal
+          open={showBulkWizard}
+          defaultDestination="research_library"
+          sourceReferences={sourceReferences}
+          researchRecords={records}
+          referenceAssets={referenceAssets}
+          onReadExistingPersisted={onReadPersistedMigrationState}
+          onSaveSourceReferencesBatch={async (items) => {
+            if (!onSaveSourceReferencesBatch) {
+              throw new Error('Source & Reference Tracker save handler is not connected.');
+            }
+            await onSaveSourceReferencesBatch(items);
+          }}
+          onSaveResearchRecordsBatch={onSaveRecordsBatch}
+          onSaveReferenceAsset={onSaveReferenceAsset}
+          onSaveReferenceAssetsBatch={onSaveReferenceAssetsBatch}
+          onClose={() => setShowBulkWizard(false)}
+        />
+      )}
+
+      {showMigrationModal && (
+        <WorkspaceMigrationModal
+          open={showMigrationModal}
+          defaultDirection="research_to_tracker"
+          workspaceMode={workspaceMode}
+          sourceReferences={sourceReferences}
+          researchRecords={records}
+          referenceAssets={referenceAssets}
+          selectedSourceIds={Array.from(selectedIds)}
+          filteredSourceIds={filteredRecords.map((item) => item.id)}
+          migrationBatches={migrationBatches}
+          onSaveSourceReferencesBatch={async (items) => {
+            if (!onSaveSourceReferencesBatch) {
+              throw new Error('Source & Reference Tracker save handler is not connected.');
+            }
+            await onSaveSourceReferencesBatch(items);
+          }}
+          onDeleteSourceReferencesBatch={async (ids) => {
+            if (!onDeleteSourceReferencesBatch) {
+              throw new Error('Source & Reference Tracker delete handler is not connected.');
+            }
+            await onDeleteSourceReferencesBatch(ids);
+          }}
+          onSaveResearchRecordsBatch={onSaveRecordsBatch}
+          onDeleteResearchRecordsBatch={onDeleteRecordsBatch}
+          onSaveMigrationBatches={async (batches) => {
+            if (!onSaveMigrationBatches) {
+              throw new Error('Migration history save handler is not connected.');
+            }
+            await onSaveMigrationBatches(batches);
+          }}
+          onCommitMigrationAtomic={onCommitMigrationAtomic}
+          onReadPersistedMigrationState={onReadPersistedMigrationState}
+          onClose={() => setShowMigrationModal(false)}
+        />
       )}
     </div>
   );

@@ -1115,6 +1115,8 @@ export interface WorkspaceExportBundle {
   syncQueue?: SyncQueueEntry[];
   /** Informational only — restore never switches the user's active mode. */
   workspaceMode?: WorkspaceMode;
+  /** Compact migration history stored under appMeta key `migration_batches`. */
+  migrationBatches?: MigrationBatchRecord[];
   /**
    * Included in JSON full backups so images & documents survive export/import.
    */
@@ -1233,6 +1235,14 @@ export interface SourceReferenceRecord {
   linkStatus: ReferenceLinkStatus;
   linkCheckedAt?: number;
   linkStatusDetail?: string;
+  /** Full folder hierarchy segments (Q6); `folderName` holds readable relative path label. */
+  folderPath?: string[];
+  /** Optional link to a corresponding AI Research Library record ID when copied/migrated. */
+  linkedResearchRecordId?: string;
+  /** Additive provenance metadata for copied/migrated records (Q4 keeps original timestamps separate). */
+  migrationProvenance?: MigrationProvenance;
+  /** Unmapped non-AI fields preserved separately from user notes (Q2, Q3 strictly excludes AI fields). */
+  migratedExtras?: SourceReferenceMigratedExtras;
   linkedMessyItemIds: string[];
   linkedCanvasIds: string[];
 }
@@ -1369,8 +1379,148 @@ export interface ResearchRecord {
   updatedAt: number;
   isDeleted?: boolean;
   deletedAt?: number;
+  /** Full folder hierarchy segments (Q6); `folderName` holds readable relative path label. */
+  folderPath?: string[];
+  /** Additive provenance metadata for copied/migrated records (Q4 keeps original timestamps separate). */
+  migrationProvenance?: MigrationProvenance;
+  /** Unmapped Tracker fields preserved separately from user notes (Q2). */
+  migratedExtras?: ResearchMigratedExtras;
   /** Optional reference to an existing SourceReferenceRecord ID if linked/copied from Tracker. */
   linkedSourceReferenceId?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Cross-Workspace Migration Provenance, Extras & Option B Rollback Metadata
+// ---------------------------------------------------------------------------
+
+export type MigrationDirection =
+  | 'tracker_to_research'
+  | 'research_to_tracker';
+
+export type MigrationSourceWorkspace =
+  | 'source_reference_tracker'
+  | 'research_library';
+
+export type MigrationExtraPrimitive = string | number | boolean | string[];
+
+export interface MigrationProvenance {
+  batchId: string;
+  sourceWorkspace: MigrationSourceWorkspace;
+  sourceRecordId: string;
+  direction: MigrationDirection;
+  /** Timestamp of migration action — kept strictly separate from original `dateAdded`/`updatedAt` (Q4). */
+  migratedAt: number;
+  sourceContentDigest?: string;
+  originalDateAdded?: number;
+  originalUpdatedAt?: number;
+  migratedInMode?: WorkspaceMode;
+  unmappedFieldCount?: number;
+  schemaVersion?: number;
+}
+
+/**
+ * Non-AI fields preserved when migrating Research Library -> Source & Reference Tracker (Q2).
+ * Per Q3, `aiEvaluation`, `aiCopyrightAssessment`, and `buddyAccess` MUST NEVER appear here.
+ */
+export interface SourceReferenceMigratedExtras {
+  periodDescribed?: string;
+  regionContext?: string;
+  subject?: string;
+  originalContent?: string;
+  licenseDetails?: string;
+  attributionText?: string;
+  verificationStatus?: ResearchVerificationStatus;
+  evidenceStrength?: ResearchEvidenceStrength;
+  sourceOriginKind?: ResearchSourceOriginKind;
+  relatedRecordIds?: string[];
+  extraFields?: Record<string, MigrationExtraPrimitive>;
+}
+
+/**
+ * Unmapped Source & Reference Tracker fields preserved when migrating to Research Library (Q2).
+ */
+export interface ResearchMigratedExtras {
+  commercialUse?: ReferenceCommercialUse;
+  attribution?: ReferenceAttributionRequirement;
+  linkStatus?: ReferenceLinkStatus;
+  linkCheckedAt?: number;
+  linkStatusDetail?: string;
+  detachedFromFile?: boolean;
+  extraFields?: Record<string, MigrationExtraPrimitive>;
+}
+
+/**
+ * Compact snapshot value map for Rollback Option B.
+ * Stores overwritten primitive/string-array text and metadata values only (never attachment Blobs).
+ */
+export type MigrationOverwriteFieldMap = Record<
+  string,
+  string | number | boolean | string[] | null
+>;
+
+/**
+ * Compact Rollback Option B snapshot recorded ONLY when a migration explicitly
+ * updates a pre-existing destination record.
+ */
+export interface MigrationOverwriteSnapshot {
+  snapshotVersion: 1;
+  targetRecordId: string;
+  targetWorkspace: MigrationSourceWorkspace;
+  capturedAt: number;
+  /** Destination record's `updatedAt` prior to the migration overwrite (used for edit detection). */
+  baseUpdatedAt: number;
+  /** Deterministic content digest of overwritten destination fields right before migration. */
+  baseContentDigest: string;
+  /** ONLY fields that were actually overwritten by the migration (no Blobs). */
+  overwrittenFields: MigrationOverwriteFieldMap;
+  /** Keys that previously existed on the destination record (keys absent here were originally undefined). */
+  hadOriginalFieldKeys: string[];
+  /** Verified UTF-8 serialized byte size of `overwrittenFields` (capped for storage safety). */
+  byteSize: number;
+}
+
+export type MigrationBatchAction = 'created' | 'updated' | 'skipped' | 'failed';
+
+export type MigrationBatchStatus =
+  | 'completed'
+  | 'partial'
+  | 'rolled_back'
+  | 'partially_rolled_back';
+
+export interface MigrationBatchItem {
+  sourceRecordId: string;
+  destinationRecordId: string;
+  direction: MigrationDirection;
+  action: MigrationBatchAction;
+  sourceContentDigest?: string;
+  destinationContentDigestAtMigration?: string;
+  destinationUpdatedAtAtMigration?: number;
+  sharedAssetId?: string;
+  errorMessage?: string;
+  /** Present only when `action === 'updated'` and Option B captured overwritten fields. */
+  overwriteSnapshot?: MigrationOverwriteSnapshot;
+}
+
+/**
+ * Compact migration history entry retained in `appMeta` key `migration_batches`
+ * until explicitly cleared by the user (Q8).
+ */
+export interface MigrationBatchRecord {
+  id: string;
+  direction: MigrationDirection;
+  createdAt: number;
+  completedAt?: number;
+  createdInMode: WorkspaceMode;
+  status: MigrationBatchStatus;
+  flattenFolders?: boolean;
+  sourceCount: number;
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  items: MigrationBatchItem[];
+  rolledBackAt?: number;
+  rollbackItemCount?: number;
 }
 
 export type JournalCategory =

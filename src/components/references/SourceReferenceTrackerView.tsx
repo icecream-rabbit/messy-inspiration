@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Bookmark,
   Check,
   CheckSquare,
@@ -28,9 +29,13 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { getResearchAndBulkCopy } from '../../i18n/researchAndBulkCopy';
+import { getBulkAndMigrationCopy } from '../../i18n/bulkAndMigrationCopy';
+import { BulkImportModal } from '../shared/BulkImportModal';
+import { WorkspaceMigrationModal } from '../shared/WorkspaceMigrationModal';
 import {
   CanvasItem,
   CreativeCanvasDoc,
+  MigrationBatchRecord,
   ReferenceAssetRecord,
   ReferenceAttributionRequirement,
   ReferenceCommercialUse,
@@ -41,6 +46,7 @@ import {
   ResearchRecord,
   SourceReferenceRecord,
   StorageHealthInfo,
+  WorkspaceMode,
 } from '../../types/models';
 import {
   checkSourceUrlAvailability,
@@ -73,9 +79,28 @@ export interface SourceReferenceTrackerViewProps {
   isOnline: boolean;
   onSaveReference: (record: SourceReferenceRecord) => Promise<void>;
   onSaveReferencesBatch?: (records: SourceReferenceRecord[]) => Promise<void>;
+  onSaveResearchRecordsBatch?: (records: ResearchRecord[]) => Promise<void>;
+  onDeleteResearchRecordsBatch?: (ids: string[]) => Promise<void>;
+  onSaveMigrationBatches?: (batches: MigrationBatchRecord[]) => Promise<void>;
+  onCommitMigrationAtomic?: (payload: {
+    trackerRecords?: SourceReferenceRecord[];
+    researchRecords?: ResearchRecord[];
+    deletedTrackerIds?: string[];
+    deletedResearchIds?: string[];
+    migrationBatches: MigrationBatchRecord[];
+  }) => Promise<void>;
+  onReadPersistedMigrationState?: () => Promise<{
+    sourceReferences: SourceReferenceRecord[];
+    researchRecords: ResearchRecord[];
+    referenceAssets: ReferenceAssetRecord[];
+    migrationBatches: MigrationBatchRecord[];
+  }>;
+  workspaceMode?: WorkspaceMode;
+  migrationBatches?: MigrationBatchRecord[];
   onDeleteReference: (id: string) => Promise<void>;
   onDeleteReferencesBatch?: (ids: string[]) => Promise<void>;
   onSaveReferenceAsset?: (asset: ReferenceAssetRecord) => Promise<void>;
+  onSaveReferenceAssetsBatch?: (assets: ReferenceAssetRecord[]) => Promise<void>;
   onHasReferenceAsset?: (assetId: string) => Promise<boolean>;
   onDeleteReferenceAssetsBatch?: (assetIds: string[]) => Promise<void>;
   onJumpToMessyItem: (itemId: string) => void;
@@ -121,9 +146,17 @@ export const SourceReferenceTrackerView: React.FC<
   isOnline,
   onSaveReference,
   onSaveReferencesBatch,
+  onSaveResearchRecordsBatch,
+  onDeleteResearchRecordsBatch,
+  onSaveMigrationBatches,
+  onCommitMigrationAtomic,
+  onReadPersistedMigrationState,
+  workspaceMode = 'anti_ai',
+  migrationBatches = [],
   onDeleteReference,
   onDeleteReferencesBatch,
   onSaveReferenceAsset,
+  onSaveReferenceAssetsBatch,
   onHasReferenceAsset,
   onDeleteReferenceAssetsBatch,
   onJumpToMessyItem,
@@ -132,6 +165,9 @@ export const SourceReferenceTrackerView: React.FC<
   const { language, t } = useI18n();
   const r = t.references;
   const b = getResearchAndBulkCopy(language).bulk;
+  const bulkAndMigCopy = getBulkAndMigrationCopy(language);
+  const bulkWizardCopy = bulkAndMigCopy.importWizard;
+  const migrationCopy = bulkAndMigCopy.migration;
 
   const assetById = useMemo(() => {
     const map = new Map<string, ReferenceAssetRecord>();
@@ -191,6 +227,8 @@ export const SourceReferenceTrackerView: React.FC<
 
   // Batch URL / list import modal
   const [showBatchModal, setShowBatchModal] = useState(false);
+  const [showBulkWizard, setShowBulkWizard] = useState(false);
+  const [showMigrationModal, setShowMigrationModal] = useState(false);
   const [batchRawText, setBatchRawText] = useState('');
   const [batchDefaultCategory, setBatchDefaultCategory] = useState('');
   const batchFileRef = useRef<HTMLInputElement>(null);
@@ -966,6 +1004,22 @@ export const SourceReferenceTrackerView: React.FC<
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowMigrationModal(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#1E1F1C]/15 dark:border-white/15 bg-white dark:bg-[#232421] text-[#1E1F1C] dark:text-[#ECEAE4] hover:bg-[#EFECE5] dark:hover:bg-[#2A2C29] cursor-pointer"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>{migrationCopy.openBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBulkWizard(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#2F5E4E]/35 dark:border-[#78C4A8]/35 bg-[#EBF2EF] dark:bg-[#22352E] text-[#2F5E4E] dark:text-[#88C7B0] hover:bg-[#DFECE6] dark:hover:bg-[#294037] cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{bulkWizardCopy.openBtn}</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -2875,6 +2929,89 @@ export const SourceReferenceTrackerView: React.FC<
             </div>
           </div>
         </div>
+      )}
+
+      {showBulkWizard && (
+        <BulkImportModal
+          open={showBulkWizard}
+          defaultDestination="source_reference_tracker"
+          sourceReferences={references}
+          researchRecords={researchRecords}
+          referenceAssets={referenceAssets}
+          onReadExistingPersisted={onReadPersistedMigrationState}
+          onSaveSourceReferencesBatch={async (records) => {
+            if (onSaveReferencesBatch) {
+              await onSaveReferencesBatch(records);
+            } else {
+              for (const rec of records) {
+                await onSaveReference(rec);
+              }
+            }
+          }}
+          onSaveResearchRecordsBatch={async (records) => {
+            if (!onSaveResearchRecordsBatch) {
+              throw new Error('Research Library save handler is not connected.');
+            }
+            await onSaveResearchRecordsBatch(records);
+          }}
+          onSaveReferenceAsset={async (asset) => {
+            if (!onSaveReferenceAsset) {
+              throw new Error('Reference asset save handler is not connected.');
+            }
+            await onSaveReferenceAsset(asset);
+          }}
+          onSaveReferenceAssetsBatch={onSaveReferenceAssetsBatch}
+          onClose={() => setShowBulkWizard(false)}
+        />
+      )}
+
+      {showMigrationModal && (
+        <WorkspaceMigrationModal
+          open={showMigrationModal}
+          defaultDirection="tracker_to_research"
+          workspaceMode={workspaceMode}
+          sourceReferences={references}
+          researchRecords={researchRecords}
+          referenceAssets={referenceAssets}
+          selectedSourceIds={Array.from(selectedIds)}
+          filteredSourceIds={filteredReferences.map((item) => item.id)}
+          migrationBatches={migrationBatches}
+          onSaveSourceReferencesBatch={async (records) => {
+            if (onSaveReferencesBatch) {
+              await onSaveReferencesBatch(records);
+            } else {
+              for (const rec of records) await onSaveReference(rec);
+            }
+          }}
+          onDeleteSourceReferencesBatch={async (ids) => {
+            if (onDeleteReferencesBatch) {
+              await onDeleteReferencesBatch(ids);
+            } else {
+              for (const id of ids) await onDeleteReference(id);
+            }
+          }}
+          onSaveResearchRecordsBatch={async (records) => {
+            if (!onSaveResearchRecordsBatch) {
+              throw new Error('Research Library save handler is not connected.');
+            }
+            await onSaveResearchRecordsBatch(records);
+          }}
+          onDeleteResearchRecordsBatch={async (ids) => {
+            if (!onDeleteResearchRecordsBatch) {
+              throw new Error('Research Library delete handler is not connected.');
+            }
+            await onDeleteResearchRecordsBatch(ids);
+          }}
+          onSaveMigrationBatches={async (batches) => {
+            if (!onSaveMigrationBatches) {
+              throw new Error('Migration history save handler is not connected.');
+            }
+            await onSaveMigrationBatches(batches);
+          }}
+          onCommitMigrationAtomic={onCommitMigrationAtomic}
+          onReadPersistedMigrationState={onReadPersistedMigrationState}
+          onClose={() => setShowMigrationModal(false)}
+        />
       )}
     </div>
   );

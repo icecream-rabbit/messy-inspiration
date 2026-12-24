@@ -26,6 +26,7 @@ import {
   LegalNoticeState,
   MessageAnnotation,
   MessySpaceDoc,
+  MigrationBatchRecord,
   PersonalTemplateDoc,
   PreviewMediaDisplayMode,
   ReferenceAssetRecord,
@@ -63,6 +64,19 @@ import {
 } from '../utils/referenceUtils';
 import { resolveAndAssignArchiveProjects } from './archiveProjectResolver';
 import { getRuntimeWorkspaceMode } from './workspaceMode';
+import {
+  inspectAndOpenZipArchive,
+  readZipEntryBytesSafely,
+  validateArchiveEntryPath,
+  ZIP_SAFETY_LIMITS,
+} from './bulkImportParsers';
+import {
+  mergeResearchBuddyAccessNonWidening,
+  MIGRATION_BATCHES_META_KEY,
+  sanitizeResearchRecordForRestore,
+  sanitizeSourceReferenceForRestore,
+  validateMigrationBatches,
+} from './migrationMetadata';
 
 export const BACKUP_SCHEMA_ID = 'messy-inspiration-backup' as const;
 export const CURRENT_BACKUP_SCHEMA_VERSION = 7;
@@ -139,6 +153,7 @@ const KNOWN_BUNDLE_KEYS = new Set([
   'syncConflicts',
   'syncQueue',
   'workspaceMode',
+  'migrationBatches',
   'blobs',
 ]);
 
@@ -298,6 +313,8 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
   const rawSyncServiceConfig = getMetaValue<SyncServiceConfig>(meta, 'sync_service_config');
   const syncConflicts = getMetaValue<SyncConflictItem[]>(meta, 'sync_conflicts');
   const storedWorkspaceMode = getMetaValue<WorkspaceMode>(meta, 'workspace_mode');
+  const rawMigrationBatches = getMetaValue<unknown>(meta, MIGRATION_BATCHES_META_KEY);
+  const migrationBatches = validateMigrationBatches(rawMigrationBatches);
 
   // Full Backup is strictly mode-independent and always includes ALL categories.
   const effectiveCategories: ExportCategory[] =
@@ -475,6 +492,10 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     journalEntries: filteredJournal.length,
     aiConnections: serializedAiConnections.length,
     syncQueue: filteredSyncQueue.length,
+    migrationBatches:
+      options.scope === 'full' || includeReferences || includeResearchLibrary
+        ? migrationBatches.length
+        : 0,
   };
 
   const countByCat: Record<ExportCategory, number> = {
@@ -950,6 +971,11 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
       syncConflicts: includeSettings ? syncConflicts : undefined,
       syncQueue: includeSyncQueue ? filteredSyncQueue : undefined,
       workspaceMode: includeSettings ? storedWorkspaceMode : undefined,
+      migrationBatches:
+        (options.scope === 'full' || includeReferences || includeResearchLibrary) &&
+        migrationBatches.length > 0
+          ? migrationBatches
+          : undefined,
     };
 
     zip.file('backup.json', JSON.stringify(bundle, null, 2));
@@ -1162,6 +1188,11 @@ export async function exportWorkspaceData(options: ExportOptions): Promise<{
     syncConflicts: includeSettings ? syncConflicts : undefined,
     syncQueue: includeSyncQueue ? filteredSyncQueue : undefined,
     workspaceMode: includeSettings ? storedWorkspaceMode : undefined,
+    migrationBatches:
+      (options.scope === 'full' || includeReferences || includeResearchLibrary) &&
+      migrationBatches.length > 0
+        ? migrationBatches
+        : undefined,
     blobs: blobsMap,
   };
 
@@ -1219,6 +1250,7 @@ export interface ParsedBackupPackage {
   syncConflicts?: SyncConflictItem[];
   syncQueue?: SyncQueueEntry[];
   workspaceMode?: WorkspaceMode;
+  migrationBatches?: MigrationBatchRecord[];
 }
 
 function validateAndNormalizeBundleObject(
@@ -1280,6 +1312,7 @@ function validateAndNormalizeBundleObject(
     'aiFeatureRouting',
     'syncConflicts',
     'syncQueue',
+    'migrationBatches',
   ];
   for (const field of arrayFields) {
     if (sanitized[field] !== undefined && !Array.isArray(sanitized[field])) {
@@ -1341,6 +1374,7 @@ function synthesizeManifestIfMissing(
     journalEntries: pkg.journalEntries?.length ?? 0,
     aiConnections: pkg.aiConnections?.length ?? 0,
     syncQueue: pkg.syncQueue?.length ?? 0,
+    migrationBatches: pkg.migrationBatches?.length ?? 0,
   };
 
   const hasCatData: Record<ExportCategory, boolean> = {
@@ -1444,20 +1478,95 @@ export async function parseBackupImportFile(
   const parseWarnings: string[] = [];
 
   if (lower.endsWith('.zip')) {
-    let zip: JSZip;
-    try {
-      zip = await JSZip.loadAsync(file);
-    } catch {
+    const zipBytes = new Uint8Array(await file.arrayBuffer());
+    const { report: inspection, zip } = await inspectAndOpenZipArchive(zipBytes);
+    if (!inspection.ok) {
+      const reasons = inspection.securityViolations.map((v) => v.message).join(' ');
+      throw new Error(`ZIP backup rejected by security check: ${reasons}`);
+    }
+    if (!zip) {
       throw new Error(svc.invalidJsonFile);
     }
+
+    const inspectedEntryByPath = new Map(
+      inspection.entries.map((entry) => [entry.normalizedPath, entry])
+    );
+
     const jsonFile = zip.file('backup.json');
     if (!jsonFile) {
       throw new Error(svc.zipMissingBackupJson);
     }
+
+    let totalReadBytes = 0;
+    const readAssetBlobSafely = async (
+      assetKey: string | undefined,
+      mimeType: string
+    ): Promise<Blob | undefined> => {
+      if (!assetKey) return undefined;
+      const pathCheck = validateArchiveEntryPath(
+        assetKey,
+        ZIP_SAFETY_LIMITS.maxFolderDepth
+      );
+      if (!pathCheck.ok) {
+        throw new Error(
+          `ZIP backup rejected due to unsafe asset path "${assetKey}": ${pathCheck.message}`
+        );
+      }
+      const entry = zip.file(pathCheck.normalizedPath);
+      if (!entry) {
+        parseWarnings.push(`Missing ZIP asset: ${assetKey}`);
+        return undefined;
+      }
+      const meta = inspectedEntryByPath.get(pathCheck.normalizedPath);
+      const remainingTotal =
+        ZIP_SAFETY_LIMITS.maxTotalUncompressedBytes - totalReadBytes;
+      if (remainingTotal <= 0) {
+        throw new Error(
+          'ZIP backup exceeded the maximum allowed total uncompressed size during restoration.'
+        );
+      }
+      const bytes = await readZipEntryBytesSafely(entry, {
+        maxFileUncompressedBytes: Math.min(
+          ZIP_SAFETY_LIMITS.maxFileUncompressedBytes,
+          remainingTotal
+        ),
+        expectedCompressedSize: meta?.compressedSize,
+        expectedMethod: meta?.method,
+      });
+      totalReadBytes += bytes.byteLength;
+      const safeBuffer = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength
+      ) as ArrayBuffer;
+      return new Blob([safeBuffer], {
+        type: mimeType || 'application/octet-stream',
+      });
+    };
+
     let rawObj: unknown;
     try {
-      rawObj = JSON.parse(await jsonFile.async('string'));
-    } catch {
+      const jsonMeta = inspectedEntryByPath.get('backup.json');
+      const jsonBytes = await readZipEntryBytesSafely(jsonFile, {
+        maxFileUncompressedBytes: Math.min(
+          ZIP_SAFETY_LIMITS.maxFileUncompressedBytes,
+          32 * 1024 * 1024
+        ),
+        expectedCompressedSize: jsonMeta?.compressedSize,
+        expectedMethod: jsonMeta?.method,
+      });
+      totalReadBytes += jsonBytes.byteLength;
+      const jsonText = new TextDecoder('utf-8', { fatal: false }).decode(jsonBytes);
+      rawObj = JSON.parse(jsonText);
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('inflated past') ||
+          err.message.includes('compression ratio') ||
+          err.message.includes('suspicious metadata') ||
+          err.message.includes('zero compressed bytes'))
+      ) {
+        throw new Error(`ZIP backup rejected by security check: ${err.message}`);
+      }
       throw new Error(svc.invalidJsonFile);
     }
     const { bundle, schemaVersion, unsupportedCategories } =
@@ -1465,18 +1574,10 @@ export async function parseBackupImportFile(
 
     const canvasItems: CanvasItem[] = await Promise.all(
       (bundle.canvasItems ?? []).map(async (item) => {
-        let blob: Blob | undefined;
-        if (item.blobAssetKey) {
-          const entry = zip.file(item.blobAssetKey);
-          if (entry) {
-            const ab = await entry.async('arraybuffer');
-            blob = new Blob([ab], {
-              type: item.mimeType || 'application/octet-stream',
-            });
-          } else {
-            parseWarnings.push(`Missing ZIP asset: ${item.blobAssetKey}`);
-          }
-        }
+        const blob = await readAssetBlobSafely(
+          item.blobAssetKey,
+          item.mimeType || 'application/octet-stream'
+        );
         const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = item;
         return { ...rest, blob };
       })
@@ -1491,18 +1592,10 @@ export async function parseBackupImportFile(
             attachments: msg.attachments
               ? await Promise.all(
                   msg.attachments.map(async (att) => {
-                    let blob: Blob | undefined;
-                    if (att.blobAssetKey) {
-                      const entry = zip.file(att.blobAssetKey);
-                      if (entry) {
-                        const ab = await entry.async('arraybuffer');
-                        blob = new Blob([ab], {
-                          type: att.mimeType || 'application/octet-stream',
-                        });
-                      } else {
-                        parseWarnings.push(`Missing ZIP asset: ${att.blobAssetKey}`);
-                      }
-                    }
+                    const blob = await readAssetBlobSafely(
+                      att.blobAssetKey,
+                      att.mimeType || 'application/octet-stream'
+                    );
                     const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = att;
                     return { ...rest, blob };
                   })
@@ -1518,18 +1611,10 @@ export async function parseBackupImportFile(
         ...cc,
         elements: await Promise.all(
           (cc.elements ?? []).map(async (el) => {
-            let blob: Blob | undefined;
-            if (el.blobAssetKey) {
-              const entry = zip.file(el.blobAssetKey);
-              if (entry) {
-                const ab = await entry.async('arraybuffer');
-                blob = new Blob([ab], {
-                  type: el.mimeType || 'application/octet-stream',
-                });
-              } else {
-                parseWarnings.push(`Missing ZIP asset: ${el.blobAssetKey}`);
-              }
-            }
+            const blob = await readAssetBlobSafely(
+              el.blobAssetKey,
+              el.mimeType || 'application/octet-stream'
+            );
             const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = el;
             return { ...rest, blob };
           })
@@ -1539,64 +1624,42 @@ export async function parseBackupImportFile(
 
     const sourceReferences: SourceReferenceRecord[] = await Promise.all(
       (bundle.sourceReferences ?? []).map(async (ref) => {
-        let imageBlob: Blob | undefined;
-        if (ref.blobAssetKey) {
-          const entry = zip.file(ref.blobAssetKey);
-          if (entry) {
-            const ab = await entry.async('arraybuffer');
-            imageBlob = new Blob([ab], {
-              type: ref.imageMimeType || 'application/octet-stream',
-            });
-          } else {
-            parseWarnings.push(`Missing ZIP asset: ${ref.blobAssetKey}`);
-          }
-        }
+        const imageBlob = await readAssetBlobSafely(
+          ref.blobAssetKey,
+          ref.imageMimeType || 'application/octet-stream'
+        );
         const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = ref;
-        return { ...rest, imageBlob };
+        return sanitizeSourceReferenceForRestore(
+          { ...rest, imageBlob } as SourceReferenceRecord,
+          parseWarnings
+        );
       })
     );
 
     const researchRecords: ResearchRecord[] = await Promise.all(
       (bundle.researchRecords ?? []).map(async (rec) => {
-        let attachmentBlob: Blob | undefined;
-        if (rec.blobAssetKey) {
-          const entry = zip.file(rec.blobAssetKey);
-          if (entry) {
-            const ab = await entry.async('arraybuffer');
-            attachmentBlob = new Blob([ab], {
-              type: rec.attachmentMimeType || 'application/octet-stream',
-            });
-          } else {
-            parseWarnings.push(`Missing ZIP asset: ${rec.blobAssetKey}`);
-          }
-        }
+        const attachmentBlob = await readAssetBlobSafely(
+          rec.blobAssetKey,
+          rec.attachmentMimeType || 'application/octet-stream'
+        );
         const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = rec;
-        return { ...rest, attachmentBlob };
+        return sanitizeResearchRecordForRestore(
+          { ...rest, attachmentBlob } as ResearchRecord,
+          parseWarnings
+        );
       })
     );
 
     const referenceAssets: ReferenceAssetRecord[] = [];
     for (const asset of bundle.referenceAssets ?? []) {
-      let blob: Blob | undefined;
-      let thumbnailBlob: Blob | undefined;
-      if (asset.blobAssetKey) {
-        const entry = zip.file(asset.blobAssetKey);
-        if (entry) {
-          const ab = await entry.async('arraybuffer');
-          blob = new Blob([ab], {
-            type: asset.mimeType || 'application/octet-stream',
-          });
-        } else {
-          parseWarnings.push(`Missing ZIP asset: ${asset.blobAssetKey}`);
-        }
-      }
-      if (asset.thumbnailAssetKey) {
-        const entry = zip.file(asset.thumbnailAssetKey);
-        if (entry) {
-          const ab = await entry.async('arraybuffer');
-          thumbnailBlob = new Blob([ab], { type: 'image/webp' });
-        }
-      }
+      const blob = await readAssetBlobSafely(
+        asset.blobAssetKey,
+        asset.mimeType || 'application/octet-stream'
+      );
+      const thumbnailBlob = await readAssetBlobSafely(
+        asset.thumbnailAssetKey,
+        'image/webp'
+      );
       if (blob) {
         const {
           hasBinaryBlob: _h,
@@ -1608,6 +1671,11 @@ export async function parseBackupImportFile(
         referenceAssets.push({ ...rest, blob, thumbnailBlob });
       }
     }
+
+    const migrationBatches =
+      bundle.migrationBatches !== undefined
+        ? validateMigrationBatches(bundle.migrationBatches, parseWarnings)
+        : undefined;
 
     const creativePreviews: CreativePreviewData[] | undefined =
       Array.isArray(bundle.creativePreviews) && bundle.creativePreviews.length > 0
@@ -1656,6 +1724,7 @@ export async function parseBackupImportFile(
       syncConflicts: bundle.syncConflicts,
       syncQueue: bundle.syncQueue,
       workspaceMode: bundle.workspaceMode,
+      migrationBatches,
     };
 
     return {
@@ -1762,14 +1831,20 @@ export async function parseBackupImportFile(
   ).map((ref) => {
     const imageBlob = decodeBlobSafely(ref.blobAssetKey);
     const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = ref;
-    return { ...rest, imageBlob };
+    return sanitizeSourceReferenceForRestore(
+      { ...rest, imageBlob } as SourceReferenceRecord,
+      parseWarnings
+    );
   });
 
   const researchRecords: ResearchRecord[] = (bundle.researchRecords ?? []).map(
     (rec) => {
       const attachmentBlob = decodeBlobSafely(rec.blobAssetKey);
       const { hasBinaryBlob: _h, blobAssetKey: _k, ...rest } = rec;
-      return { ...rest, attachmentBlob };
+      return sanitizeResearchRecordForRestore(
+        { ...rest, attachmentBlob } as ResearchRecord,
+        parseWarnings
+      );
     }
   );
 
@@ -1788,6 +1863,11 @@ export async function parseBackupImportFile(
       referenceAssets.push({ ...rest, blob, thumbnailBlob });
     }
   }
+
+  const migrationBatches =
+    bundle.migrationBatches !== undefined
+      ? validateMigrationBatches(bundle.migrationBatches, parseWarnings)
+      : undefined;
 
   const creativePreviews: CreativePreviewData[] | undefined =
     Array.isArray(bundle.creativePreviews) && bundle.creativePreviews.length > 0
@@ -1836,6 +1916,7 @@ export async function parseBackupImportFile(
     syncConflicts: bundle.syncConflicts,
     syncQueue: bundle.syncQueue,
     workspaceMode: bundle.workspaceMode,
+    migrationBatches,
   };
 
   return {
@@ -2395,9 +2476,10 @@ export async function applyBackupImportPackage(
     const allowedIds = selection.selectedReferenceIds
       ? new Set(selection.selectedReferenceIds)
       : null;
-    for (const ref of pkg.sourceReferences) {
-      if (!hasValidId(ref)) continue;
-      if (allowedIds && !allowedIds.has(ref.id)) continue;
+    for (const rawRef of pkg.sourceReferences) {
+      if (!hasValidId(rawRef)) continue;
+      if (allowedIds && !allowedIds.has(rawRef.id)) continue;
+      const ref = sanitizeSourceReferenceForRestore(rawRef, report.warnings);
       const prev = existingRefMap.get(ref.id);
       if (!prev) {
         writes.push({ storeName: STORES.SOURCE_REFERENCES, record: ref });
@@ -2410,13 +2492,40 @@ export async function applyBackupImportPackage(
       } else if ((ref.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
         writes.push({
           storeName: STORES.SOURCE_REFERENCES,
-          record: {
-            ...prev,
-            ...ref,
-            imageBlob: ref.imageBlob ?? prev.imageBlob,
-            notes: prev.notes || ref.notes,
-            updatedAt: Math.max(prev.updatedAt, ref.updatedAt),
-          },
+          record: sanitizeSourceReferenceForRestore(
+            {
+              ...prev,
+              ...ref,
+              dateAdded: prev.dateAdded ?? ref.dateAdded,
+              imageBlob: ref.imageBlob ?? prev.imageBlob,
+              notes: prev.notes || ref.notes,
+              updatedAt: ref.updatedAt,
+            },
+            report.warnings
+          ),
+        });
+        report.updated++;
+      } else if (
+        (ref.updatedAt ?? 0) === (prev.updatedAt ?? 0) &&
+        ref.migrationProvenance &&
+        ref.migrationProvenance.migratedAt >
+          (prev.migrationProvenance?.migratedAt ?? -1)
+      ) {
+        // Newer migration provenance without altering original dateAdded/updatedAt (Q4)
+        writes.push({
+          storeName: STORES.SOURCE_REFERENCES,
+          record: sanitizeSourceReferenceForRestore(
+            {
+              ...prev,
+              linkedResearchRecordId:
+                ref.linkedResearchRecordId ?? prev.linkedResearchRecordId,
+              migrationProvenance: ref.migrationProvenance,
+              migratedExtras: ref.migratedExtras ?? prev.migratedExtras,
+              dateAdded: prev.dateAdded,
+              updatedAt: prev.updatedAt,
+            },
+            report.warnings
+          ),
         });
         report.updated++;
       } else {
@@ -2448,9 +2557,10 @@ export async function applyBackupImportPackage(
     const allowedIds = selection.selectedResearchIds
       ? new Set(selection.selectedResearchIds)
       : null;
-    for (const rec of pkg.researchRecords) {
-      if (!hasValidId(rec)) continue;
-      if (allowedIds && !allowedIds.has(rec.id)) continue;
+    for (const rawRec of pkg.researchRecords) {
+      if (!hasValidId(rawRec)) continue;
+      if (allowedIds && !allowedIds.has(rawRec.id)) continue;
+      const rec = sanitizeResearchRecordForRestore(rawRec, report.warnings);
       const prev = existingResearchMap.get(rec.id);
       if (!prev) {
         writes.push({ storeName: STORES.RESEARCH_RECORDS, record: rec });
@@ -2458,22 +2568,105 @@ export async function applyBackupImportPackage(
       } else if (selection.conflictStrategy === 'skip') {
         report.skipped++;
       } else if (selection.conflictStrategy === 'replace') {
-        writes.push({ storeName: STORES.RESEARCH_RECORDS, record: rec });
+        writes.push({
+          storeName: STORES.RESEARCH_RECORDS,
+          record: {
+            ...rec,
+            buddyAccess: mergeResearchBuddyAccessNonWidening(
+              prev.buddyAccess,
+              rec.buddyAccess,
+              report.warnings
+            ),
+          },
+        });
         report.updated++;
       } else if ((rec.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
         writes.push({
           storeName: STORES.RESEARCH_RECORDS,
-          record: {
-            ...prev,
-            ...rec,
-            attachmentBlob: rec.attachmentBlob ?? prev.attachmentBlob,
-            userNotes: prev.userNotes || rec.userNotes,
-            updatedAt: Math.max(prev.updatedAt, rec.updatedAt),
-          },
+          record: sanitizeResearchRecordForRestore(
+            {
+              ...prev,
+              ...rec,
+              dateAdded: prev.dateAdded ?? rec.dateAdded,
+              attachmentBlob: rec.attachmentBlob ?? prev.attachmentBlob,
+              userNotes: prev.userNotes || rec.userNotes,
+              // Never silently widen existing Research Library Buddy permissions on merge
+              buddyAccess: mergeResearchBuddyAccessNonWidening(
+                prev.buddyAccess,
+                rec.buddyAccess,
+                report.warnings
+              ),
+              updatedAt: rec.updatedAt,
+            },
+            report.warnings
+          ),
+        });
+        report.updated++;
+      } else if (
+        (rec.updatedAt ?? 0) === (prev.updatedAt ?? 0) &&
+        rec.migrationProvenance &&
+        rec.migrationProvenance.migratedAt >
+          (prev.migrationProvenance?.migratedAt ?? -1)
+      ) {
+        // Newer migration provenance without altering original dateAdded/updatedAt (Q4)
+        // and without widening Buddy permissions
+        writes.push({
+          storeName: STORES.RESEARCH_RECORDS,
+          record: sanitizeResearchRecordForRestore(
+            {
+              ...prev,
+              linkedSourceReferenceId:
+                rec.linkedSourceReferenceId ?? prev.linkedSourceReferenceId,
+              migrationProvenance: rec.migrationProvenance,
+              migratedExtras: rec.migratedExtras ?? prev.migratedExtras,
+              buddyAccess: mergeResearchBuddyAccessNonWidening(
+                prev.buddyAccess,
+                rec.buddyAccess,
+                report.warnings
+              ),
+              dateAdded: prev.dateAdded,
+              updatedAt: prev.updatedAt,
+            },
+            report.warnings
+          ),
         });
         report.updated++;
       } else {
         report.skipped++;
+      }
+    }
+  }
+
+  // 4c-4. Migration History Batches in appMeta (Q8: retained until user explicitly clears)
+  if (pkg.migrationBatches?.length) {
+    const existingBatches = validateMigrationBatches(
+      getMetaValue<unknown>(meta, MIGRATION_BATCHES_META_KEY)
+    );
+    const incomingBatches = validateMigrationBatches(
+      pkg.migrationBatches,
+      report.warnings
+    );
+    if (incomingBatches.length > 0) {
+      const mergedMap = new Map<string, MigrationBatchRecord>();
+      for (const b of existingBatches) mergedMap.set(b.id, b);
+      let changed = false;
+      for (const b of incomingBatches) {
+        if (!mergedMap.has(b.id)) {
+          mergedMap.set(b.id, b);
+          changed = true;
+        } else if (selection.conflictStrategy === 'replace') {
+          mergedMap.set(b.id, b);
+          changed = true;
+        }
+      }
+      if (changed) {
+        writes.push({
+          storeName: STORES.META,
+          record: {
+            key: MIGRATION_BATCHES_META_KEY,
+            value: Array.from(mergedMap.values()),
+          },
+        });
       }
     }
   }

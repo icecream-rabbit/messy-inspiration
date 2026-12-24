@@ -12,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
+import { getBulkAndMigrationCopy } from '../../i18n/bulkAndMigrationCopy';
 import {
   ArchiveRecord,
   CanvasItem,
@@ -115,6 +116,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
 }) => {
   const { language, t } = useI18n();
   const d = t.settings.data;
+  const migrationCopy = getBulkAndMigrationCopy(language).migration;
   const noticeBundle = getLegalNoticeBundle(language);
 
   // Cloud sync configuration state
@@ -159,6 +161,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const [selExportArchive, setSelExportArchive] = useState<string[]>([]);
   const [selExportVersions, setSelExportVersions] = useState<string[]>([]);
   const [selExportReferences, setSelExportReferences] = useState<string[]>([]);
+  const [selExportResearch, setSelExportResearch] = useState<string[]>([]);
   const [selExportJournal, setSelExportJournal] = useState<string[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
 
@@ -177,6 +180,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
   const [selImportArchive, setSelImportArchive] = useState<string[]>([]);
   const [selImportVersions, setSelImportVersions] = useState<string[]>([]);
   const [selImportReferences, setSelImportReferences] = useState<string[]>([]);
+  const [selImportResearch, setSelImportResearch] = useState<string[]>([]);
   const [selImportJournal, setSelImportJournal] = useState<string[]>([]);
   const [importIncludePreview, setImportIncludePreview] = useState(true);
   const [importIncludeAiSummaries, setImportIncludeAiSummaries] = useState(true);
@@ -223,6 +227,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     if (except !== 'archive') setSelExportArchive([]);
     if (except !== 'versions') setSelExportVersions([]);
     if (except !== 'references') setSelExportReferences([]);
+    if (except !== 'research_library') setSelExportResearch([]);
     if (except !== 'journal') setSelExportJournal([]);
   };
 
@@ -287,6 +292,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         selectedArchiveIds: selExportArchive,
         selectedVersionIds: selExportVersions,
         selectedReferenceIds: selExportReferences,
+        selectedResearchIds: selExportResearch,
         selectedJournalIds: selExportJournal,
         language,
       });
@@ -331,6 +337,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
       setSelImportArchive(pkg.archiveRecords.map((a) => a.id));
       setSelImportVersions((pkg.creativeVersions ?? []).map((v) => v.id));
       setSelImportReferences((pkg.sourceReferences ?? []).map((r) => r.id));
+      setSelImportResearch((pkg.researchRecords ?? []).map((r) => r.id));
       setSelImportJournal((pkg.journalEntries ?? []).map((j) => j.id));
       setImportIncludePreview(importPreviewList.length > 0);
       setImportIncludeAiSummaries(Boolean(pkg.aiSummaries?.length));
@@ -374,6 +381,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
         selectedArchiveIds: selImportArchive,
         selectedVersionIds: selImportVersions,
         selectedReferenceIds: selImportReferences,
+        selectedResearchIds: selImportResearch,
         selectedJournalIds: selImportJournal,
         includePreview: importIncludePreview,
         includeAiSummaries: importIncludeAiSummaries,
@@ -405,6 +413,7 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
     selExportArchive.length +
     selExportVersions.length +
     selExportReferences.length +
+    selExportResearch.length +
     selExportJournal.length;
 
   const usagePercent = Math.min(100, Math.round(storageHealth.usageRatio * 100));
@@ -1225,6 +1234,54 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                 </div>
               )}
 
+              {(parsedImport.researchRecords?.length ?? 0) > 0 && (
+                <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
+                      {t.nav.researchLibrary} ({parsedImport.researchRecords?.length ?? 0})
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelImportResearch((parsedImport.researchRecords ?? []).map((r) => r.id))
+                        }
+                        className="text-[#4C6473] dark:text-[#8EB6CC] hover:underline cursor-pointer"
+                      >
+                        {migrationCopy.selectAllResearch}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelImportResearch([])}
+                        className="text-[#6E6C66] dark:text-[#9D9A93] hover:underline cursor-pointer"
+                      >
+                        {migrationCopy.deselectAllResearch}
+                      </button>
+                    </div>
+                  </div>
+                  {(parsedImport.researchRecords ?? []).map((r) => (
+                    <label key={r.id} className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selImportResearch.includes(r.id)}
+                        onChange={() =>
+                          toggleIdInList(
+                            r.id,
+                            selImportResearch,
+                            setSelImportResearch,
+                            false
+                          )
+                        }
+                        className="accent-[#4C6473]"
+                      />
+                      <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                        {r.title || r.sourceUrl || r.id}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+
               {(parsedImport.journalEntries?.length ?? 0) > 0 && (
                 <div className="rounded-md bg-white dark:bg-[#232421] border border-[#1E1F1C]/8 dark:border-white/10 p-3 space-y-1.5 max-h-40 overflow-y-auto">
                   <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4] font-tabular">
@@ -1781,6 +1838,53 @@ export const DataManagementSection: React.FC<DataManagementSectionProps> = ({
                       );
                     }}
                     className="accent-[#2F5E4E]"
+                  />
+                  <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
+                    {r.title || r.sourceUrl || r.id}
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <div className="rounded-lg bg-[#FAF9F5] dark:bg-[#171816] border border-[#1E1F1C]/8 dark:border-white/10 p-3 max-h-40 overflow-y-auto space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-medium text-[#1E1F1C] dark:text-[#ECEAE4]">
+                  {t.nav.researchLibrary}
+                </div>
+                {exportScope !== 'single' && researchRecords.length > 0 && (
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setSelExportResearch(researchRecords.map((r) => r.id))}
+                      className="text-[#4C6473] dark:text-[#8EB6CC] hover:underline cursor-pointer"
+                    >
+                      {migrationCopy.selectAllResearch}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelExportResearch([])}
+                      className="text-[#6E6C66] dark:text-[#9D9A93] hover:underline cursor-pointer"
+                    >
+                      {migrationCopy.deselectAllResearch}
+                    </button>
+                  </div>
+                )}
+              </div>
+              {researchRecords.map((r) => (
+                <label key={r.id} className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selExportResearch.includes(r.id)}
+                    onChange={() => {
+                      if (exportScope === 'single') clearOtherExportSelections('research_library');
+                      toggleIdInList(
+                        r.id,
+                        selExportResearch,
+                        setSelExportResearch,
+                        exportScope === 'single'
+                      );
+                    }}
+                    className="accent-[#4C6473]"
                   />
                   <span className="truncate text-[#4F4D47] dark:text-[#C2BEB5]">
                     {r.title || r.sourceUrl || r.id}

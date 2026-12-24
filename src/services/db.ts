@@ -19,6 +19,7 @@ import {
   LegalNoticeState,
   MessageAnnotation,
   MessySpaceDoc,
+  MigrationBatchRecord,
   PersonalTemplateDoc,
   PreviewMediaDisplayMode,
   ReferenceAssetRecord,
@@ -38,6 +39,10 @@ import {
   localizeDemoConnectionProfiles,
   normalizeAiFeatureRouting,
 } from './aiConnectionManager';
+import {
+  MIGRATION_BATCHES_META_KEY,
+  validateMigrationBatches,
+} from './migrationMetadata';
 import {
   createDemoArchiveRecords,
   createDemoCanvasItems,
@@ -1735,9 +1740,22 @@ export async function deleteSourceReferencesBatch(
   }
 }
 
+export async function getAllSourceReferences(): Promise<SourceReferenceRecord[]> {
+  return getAllFromStore<SourceReferenceRecord>(STORES.SOURCE_REFERENCES);
+}
+
 // Content-Addressed Shared Reference Assets CRUD
 export async function saveReferenceAsset(asset: ReferenceAssetRecord): Promise<void> {
   await putInStore(STORES.REFERENCE_ASSETS, asset);
+}
+
+export async function saveReferenceAssetsBatch(
+  assets: ReferenceAssetRecord[]
+): Promise<void> {
+  if (assets.length === 0) return;
+  await applyRawStoreBatchAtomic(
+    assets.map((record) => ({ storeName: STORES.REFERENCE_ASSETS, record }))
+  );
 }
 
 export async function getReferenceAsset(id: string): Promise<ReferenceAssetRecord | undefined> {
@@ -1849,6 +1867,133 @@ export async function deleteJournalEntry(
 export async function saveLegalNoticeState(state: LegalNoticeState): Promise<void> {
   writeCachedLegalNoticeState(state);
   await putInStore(STORES.META, { key: 'legal_notice_state', value: state });
+}
+
+export async function getAllResearchRecords(): Promise<ResearchRecord[]> {
+  return getAllFromStore<ResearchRecord>(STORES.RESEARCH_RECORDS);
+}
+
+export async function getMigrationBatches(): Promise<MigrationBatchRecord[]> {
+  const meta = await getByKey<{ key: string; value: unknown }>(
+    STORES.META,
+    MIGRATION_BATCHES_META_KEY
+  );
+  return validateMigrationBatches(meta?.value);
+}
+
+export async function saveMigrationBatches(
+  batches: MigrationBatchRecord[]
+): Promise<void> {
+  const clean = validateMigrationBatches(batches);
+  await putInStore(STORES.META, {
+    key: MIGRATION_BATCHES_META_KEY,
+    value: clean,
+  });
+}
+
+export interface AtomicWorkspaceMigrationParams {
+  trackerRecords?: SourceReferenceRecord[];
+  researchRecords?: ResearchRecord[];
+  deletedTrackerIds?: string[];
+  deletedResearchIds?: string[];
+  migrationBatches: MigrationBatchRecord[];
+  skipQueue?: boolean;
+}
+
+/**
+ * Commits Tracker puts/deletes, Research puts/deletes, and `migration_batches`
+ * metadata inside a SINGLE IndexedDB multi-store readwrite transaction.
+ * If any operation fails (including QuotaExceededError), the entire
+ * transaction aborts so destination records and migration history never drift.
+ */
+export async function applyWorkspaceMigrationAtomic(
+  params: AtomicWorkspaceMigrationParams
+): Promise<void> {
+  const trackerRecords = params.trackerRecords ?? [];
+  const researchRecords = params.researchRecords ?? [];
+  const deletedTrackerIds = params.deletedTrackerIds ?? [];
+  const deletedResearchIds = params.deletedResearchIds ?? [];
+  const cleanBatches = validateMigrationBatches(params.migrationBatches);
+
+  const storeSet = new Set<string>([STORES.META]);
+  if (trackerRecords.length > 0 || deletedTrackerIds.length > 0) {
+    storeSet.add(STORES.SOURCE_REFERENCES);
+  }
+  if (researchRecords.length > 0 || deletedResearchIds.length > 0) {
+    storeSet.add(STORES.RESEARCH_RECORDS);
+  }
+  const storeNames = Array.from(storeSet);
+  const db = await openDatabase();
+
+  await new Promise<void>((resolve, reject) => {
+    let tx: IDBTransaction;
+    try {
+      tx = db.transaction(storeNames, 'readwrite');
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    let aborted = false;
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => {
+      const err = tx.error;
+      if (err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message))) {
+        window.dispatchEvent(new CustomEvent('messy-storage-quota-error'));
+        reject(new StorageQuotaError(err.message));
+        return;
+      }
+      reject(err ?? new Error('Atomic workspace migration transaction failed'));
+    };
+    tx.onabort = () => {
+      if (!aborted) {
+        aborted = true;
+        reject(tx.error ?? new Error('Atomic workspace migration transaction aborted'));
+      }
+    };
+
+    try {
+      if (trackerRecords.length > 0 || deletedTrackerIds.length > 0) {
+        const trackerStore = tx.objectStore(STORES.SOURCE_REFERENCES);
+        for (const id of deletedTrackerIds) trackerStore.delete(id);
+        for (const rec of trackerRecords) trackerStore.put(rec);
+      }
+      if (researchRecords.length > 0 || deletedResearchIds.length > 0) {
+        const researchStore = tx.objectStore(STORES.RESEARCH_RECORDS);
+        for (const id of deletedResearchIds) researchStore.delete(id);
+        for (const rec of researchRecords) researchStore.put(rec);
+      }
+      const metaStore = tx.objectStore(STORES.META);
+      metaStore.put({
+        key: MIGRATION_BATCHES_META_KEY,
+        value: cleanBatches,
+      });
+    } catch (err) {
+      aborted = true;
+      try {
+        tx.abort();
+      } catch {
+        // transaction may already be aborted
+      }
+      reject(err);
+    }
+  });
+
+  if (!params.skipQueue) {
+    for (const id of deletedTrackerIds) {
+      await enqueueSyncMutation('source_reference', id, 'delete');
+    }
+    for (const rec of trackerRecords) {
+      await enqueueSyncMutation('source_reference', rec.id, 'upsert', rec.updatedAt);
+    }
+    for (const id of deletedResearchIds) {
+      await enqueueSyncMutation('research_record', id, 'delete');
+    }
+    for (const rec of researchRecords) {
+      await enqueueSyncMutation('research_record', rec.id, 'upsert', rec.updatedAt);
+    }
+  }
 }
 
 // Message Annotations CRUD (stored separately, never mutates raw imported dialogues)

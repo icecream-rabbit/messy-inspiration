@@ -33,18 +33,59 @@ const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
  */
 export const UNTRUSTED_QUARANTINED_KEYS: ReadonlySet<string> = new Set([
   'id',
+  'assetId',
+  'isDeleted',
+  'deletedAt',
+  'createdInMode',
+  'migratedInMode',
+  'overwriteSnapshot',
+  'sourceOriginKind',
+  'linkedMessyItemIds',
+  'linkedCanvasIds',
+  'relatedRecordIds',
   'buddyAccess',
   'buddyOverrides',
   'buddyPermissions',
+  'buddy_access',
+  'buddy_overrides',
+  'buddy_permissions',
   'verificationStatus',
   'evidenceStrength',
   'aiEvaluation',
   'aiCopyrightAssessment',
+  'ai_evaluation',
+  'ai_copyright_assessment',
   'migrationProvenance',
   'migratedExtras',
   'linkedSourceReferenceId',
   'linkedResearchRecordId',
 ]);
+
+/**
+ * Normalizes a key (strips underscores/hyphens and lowercases) to catch
+ * casing or delimiter variations of forbidden AI, permission, and internal
+ * system fields inside untrusted JSON/Markdown inputs.
+ */
+const NORMALIZED_QUARANTINED_KEYS: ReadonlySet<string> = new Set(
+  Array.from(UNTRUSTED_QUARANTINED_KEYS).map((k) => k.toLowerCase().replace(/[-_]/g, ''))
+);
+
+export function isQuarantinedUntrustedKey(key: string): boolean {
+  if (DANGEROUS_KEYS.has(key) || UNTRUSTED_QUARANTINED_KEYS.has(key)) return true;
+  const normalized = key.toLowerCase().replace(/[-_]/g, '');
+  if (NORMALIZED_QUARANTINED_KEYS.has(normalized)) return true;
+  if (normalized.startsWith('aievaluation') || normalized.startsWith('aicopyright')) {
+    return true;
+  }
+  if (
+    normalized.startsWith('buddyaccess') ||
+    normalized.startsWith('buddyoverride') ||
+    normalized.startsWith('buddypermission')
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const IMAGE_EXTENSIONS = new Set([
   'jpg',
@@ -89,6 +130,41 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
 
 export function formatFolderHierarchyLabel(segments: string[]): string {
   return segments.filter(Boolean).join(' / ');
+}
+
+/**
+ * Unified folder hierarchy policy shared by both Bulk Import and Workspace Migration.
+ *
+ * Non-destructive flattening semantics (Batch B-Fix 1):
+ * - When `flattenFolders` is `false` (default, Q5/Q6): preserve the complete
+ *   relative hierarchy in `folderPath` and display the full path in `folderName`.
+ * - When `flattenFolders` is `true`: display only the leaf folder segment in
+ *   `folderName` for flat-folder UI compatibility, while ALWAYS preserving the
+ *   complete original hierarchy in `folderPath` so parent folder names are never
+ *   discarded and remain recoverable on re-migration or restore.
+ * - Root-level or empty folder lists return `{ folderPath: undefined,
+ *   folderName: undefined }`.
+ * - Legacy flat records (single segment, e.g. `Studies`) keep `Studies` in both
+ *   `folderPath: ['Studies']` and `folderName: 'Studies'`.
+ */
+export function applyFolderHierarchyPolicy(
+  segments: string[] | undefined,
+  flattenFolders: boolean
+): { folderPath?: string[]; folderName?: string } {
+  const clean = (segments ?? []).map((s) => s.trim()).filter(Boolean);
+  if (clean.length === 0) {
+    return { folderPath: undefined, folderName: undefined };
+  }
+  if (flattenFolders) {
+    return {
+      folderPath: clean,
+      folderName: clean[clean.length - 1],
+    };
+  }
+  return {
+    folderPath: clean,
+    folderName: formatFolderHierarchyLabel(clean),
+  };
 }
 
 export type ArchivePathValidationResult =
@@ -396,29 +472,136 @@ export type CsvMappableField =
   | 'licenseDetails'
   | 'attributionText';
 
-const CSV_HEADER_PATTERNS: ReadonlyArray<[CsvMappableField, string[]]> = [
-  ['sourceUrl', ['sourceurl', 'source_url', 'url', 'link', 'href']],
-  ['title', ['title', 'name', 'heading']],
-  ['creator', ['authororcreator', 'creator', 'author', 'artist']],
-  ['sourceName', ['publisherorplatform', 'sourcename', 'source_name', 'publisher', 'platform', 'website', 'source']],
-  ['publicationDate', ['publicationdate', 'publication_date', 'pubdate', 'date']],
+const CSV_HEADER_PATTERNS: ReadonlyArray<[CsvMappableField, readonly string[]]> = [
+  ['sourceUrl', ['sourceurl', 'source_url', 'url', 'link', 'href', 'web_url', 'page_url']],
+  ['title', ['title', 'name', 'heading', 'record_title', 'source_title']],
+  ['creator', ['authororcreator', 'author_or_creator', 'creator', 'author', 'artist']],
+  ['sourceName', ['publisherorplatform', 'publisher_or_platform', 'sourcename', 'source_name', 'publisher', 'platform', 'website', 'source']],
+  ['publicationDate', ['publicationdate', 'publication_date', 'pubdate', 'pub_date', 'date', 'published_date', 'published']],
   ['periodDescribed', ['perioddescribed', 'period_described', 'period', 'era']],
   ['regionContext', ['regioncontext', 'region_context', 'region', 'location']],
   ['subject', ['subject', 'topic']],
   ['category', ['category', 'group']],
-  ['folderName', ['foldername', 'folder_name', 'folder', 'collection', 'path']],
+  ['folderName', ['foldername', 'folder_name', 'folder', 'collection', 'path', 'folder_path']],
   ['referenceType', ['referencetype', 'reference_type', 'sourcetype', 'source_type', 'type']],
   ['tags', ['tags', 'tag', 'keywords']],
-  ['notes', ['usernotes', 'user_notes', 'notes', 'note', 'comment']],
+  ['notes', ['usernotes', 'user_notes', 'notes', 'note', 'comment', 'comments']],
   ['originalContent', ['originalcontent', 'original_content', 'content', 'excerpt', 'description', 'body']],
   ['copyrightStatus', ['copyrightstatus', 'copyright_status', 'copyright']],
   ['usagePermission', ['usagepermission', 'usage_permission', 'permission', 'usage']],
   ['commercialUse', ['commercialuse', 'commercial_use', 'commercial']],
-  ['attribution', ['attributionrequirement', 'attribution_required']],
+  ['attribution', ['attributionrequirement', 'attribution_requirement', 'attribution_required', 'attribution_req']],
   ['rightsNotes', ['rightsnotes', 'rights_notes']],
   ['licenseDetails', ['licensedetails', 'license_details', 'license', 'licence']],
   ['attributionText', ['attributiontext', 'attribution_text', 'attribution', 'credit']],
 ];
+
+function normalizeCsvHeaderToken(raw: string): { underscored: string; compact: string } {
+  const cleaned = raw
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-/.]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return {
+    underscored: cleaned,
+    compact: cleaned.replace(/_/g, ''),
+  };
+}
+
+const CSV_ALIAS_LOOKUP: ReadonlyMap<string, CsvMappableField> = (() => {
+  const map = new Map<string, CsvMappableField>();
+  for (const [field, aliases] of CSV_HEADER_PATTERNS) {
+    for (const alias of aliases) {
+      const { underscored, compact } = normalizeCsvHeaderToken(alias);
+      if (underscored) map.set(underscored, field);
+      if (compact) map.set(compact, field);
+    }
+  }
+  return map;
+})();
+
+export interface CsvAmbiguousColumn {
+  field: CsvMappableField;
+  headers: string[];
+  columnIndices: number[];
+  chosenIndex: number;
+  reason: string;
+}
+
+export interface CsvColumnMappingDiagnostics {
+  mapping: Partial<Record<CsvMappableField, number>>;
+  ambiguousColumns: CsvAmbiguousColumn[];
+  unmappedColumns: Array<{ index: number; header: string }>;
+  warnings: string[];
+}
+
+/**
+ * Matches CSV headers strictly via normalized exact alias equality (never broad
+ * substring matching) and reports ambiguous duplicate field matches plus any
+ * unmapped columns so unknown fields can be preserved safely as extraFields.
+ */
+export function detectCsvColumnMappingWithDiagnostics(
+  headers: string[]
+): CsvColumnMappingDiagnostics {
+  const mapping: Partial<Record<CsvMappableField, number>> = {};
+  const ambiguousColumns: CsvAmbiguousColumn[] = [];
+  const warnings: string[] = [];
+  const fieldMatches = new Map<CsvMappableField, number[]>();
+
+  for (let idx = 0; idx < headers.length; idx++) {
+    const { underscored, compact } = normalizeCsvHeaderToken(headers[idx]);
+    if (!underscored && !compact) continue;
+    const matchedField =
+      CSV_ALIAS_LOOKUP.get(underscored) ?? CSV_ALIAS_LOOKUP.get(compact);
+    if (!matchedField) continue;
+    const list = fieldMatches.get(matchedField);
+    if (list) {
+      list.push(idx);
+    } else {
+      fieldMatches.set(matchedField, [idx]);
+    }
+  }
+
+  const usedCols = new Set<number>();
+  for (const [field] of CSV_HEADER_PATTERNS) {
+    const indices = fieldMatches.get(field);
+    if (!indices || indices.length === 0) continue;
+    const chosen = indices[0];
+    mapping[field] = chosen;
+    usedCols.add(chosen);
+    if (indices.length > 1) {
+      const matchedHeaders = indices.map((i) => headers[i]);
+      const reason = `Multiple CSV columns (${matchedHeaders
+        .map((h) => `"${h}"`)
+        .join(', ')}) match field "${field}". Using "${headers[chosen]}" and preserving other column(s) as extra fields.`;
+      ambiguousColumns.push({
+        field,
+        headers: matchedHeaders,
+        columnIndices: indices,
+        chosenIndex: chosen,
+        reason,
+      });
+      warnings.push(reason);
+    }
+  }
+
+  const unmappedColumns: Array<{ index: number; header: string }> = [];
+  for (let idx = 0; idx < headers.length; idx++) {
+    if (usedCols.has(idx)) continue;
+    const rawHeader = headers[idx].replace(/^\uFEFF/, '').trim();
+    if (!rawHeader) continue;
+    unmappedColumns.push({ index: idx, header: rawHeader });
+  }
+
+  return {
+    mapping,
+    ambiguousColumns,
+    unmappedColumns,
+    warnings,
+  };
+}
 
 /**
  * Suggests a column-index mapping from CSV headers to supported record fields.
@@ -426,32 +609,13 @@ const CSV_HEADER_PATTERNS: ReadonlyArray<[CsvMappableField, string[]]> = [
 export function detectCsvColumnMapping(
   headers: string[]
 ): Partial<Record<CsvMappableField, number>> {
-  const normalized = headers.map((h) => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
-  const mapping: Partial<Record<CsvMappableField, number>> = {};
-  const usedCols = new Set<number>();
-
-  for (const [field, candidates] of CSV_HEADER_PATTERNS) {
-    // Exact match pass first
-    let found = normalized.findIndex(
-      (h, idx) => !usedCols.has(idx) && candidates.includes(h)
-    );
-    if (found < 0) {
-      found = normalized.findIndex(
-        (h, idx) => !usedCols.has(idx) && candidates.some((c) => h.includes(c))
-      );
-    }
-    if (found >= 0) {
-      mapping[field] = found;
-      usedCols.add(found);
-    }
-  }
-
-  return mapping;
+  return detectCsvColumnMappingWithDiagnostics(headers).mapping;
 }
 
 export interface ValidatedCsvRow {
   rowIndex: number; // 0-indexed data row
   mapped: Partial<Record<CsvMappableField, string>>;
+  extraFields?: Record<string, string>;
   rawCells: string[];
   errors: CsvParseError[];
   warnings: string[];
@@ -460,6 +624,8 @@ export interface ValidatedCsvRow {
 export interface CsvValidationReport {
   headers: string[];
   suggestedMapping: Partial<Record<CsvMappableField, number>>;
+  ambiguousColumns?: CsvAmbiguousColumn[];
+  unmappedHeaders?: string[];
   validRows: ValidatedCsvRow[];
   invalidRows: ValidatedCsvRow[];
   parseErrors: CsvParseError[];
@@ -467,19 +633,51 @@ export interface CsvValidationReport {
   totalDataRows: number;
 }
 
+const MAX_CSV_EXTRA_FIELD_LENGTH = 8_000;
+
 /**
  * Validates parsed CSV rows using either auto-detected or user-supplied column mapping.
- * Preserves valid rows so partial imports never discard good data.
+ * Preserves valid rows and safe unmapped columns (enforcing Q3 quarantine).
  */
 export function parseAndValidateCsv(
   rawText: string,
   customMapping?: Partial<Record<CsvMappableField, number>>
 ): CsvValidationReport {
   const parsed = parseCsvTable(rawText);
-  const suggestedMapping = customMapping ?? detectCsvColumnMapping(parsed.headers);
+  const diagnostics = customMapping
+    ? null
+    : detectCsvColumnMappingWithDiagnostics(parsed.headers);
+  const suggestedMapping = customMapping ?? diagnostics!.mapping;
   const validRows: ValidatedCsvRow[] = [];
   const invalidRows: ValidatedCsvRow[] = [];
-  const warnings = [...parsed.warnings];
+  const warnings = [...parsed.warnings, ...(diagnostics?.warnings ?? [])];
+
+  const mappedColIndices = new Set<number>();
+  for (const field of Object.keys(suggestedMapping) as CsvMappableField[]) {
+    const idx = suggestedMapping[field];
+    if (typeof idx === 'number' && idx >= 0) mappedColIndices.add(idx);
+  }
+
+  // Classify unmapped columns once (quarantine forbidden AI/permission/system keys per Q3)
+  const safeExtraCols: Array<{ index: number; header: string }> = [];
+  const unmappedHeaders: string[] = [];
+  for (let idx = 0; idx < parsed.headers.length; idx++) {
+    if (mappedColIndices.has(idx)) continue;
+    const header = parsed.headers[idx].replace(/^\uFEFF/, '').trim();
+    if (!header) continue;
+    unmappedHeaders.push(header);
+    const { underscored } = normalizeCsvHeaderToken(header);
+    if (
+      isQuarantinedUntrustedKey(header) ||
+      (underscored && isQuarantinedUntrustedKey(underscored))
+    ) {
+      warnings.push(
+        `Quarantined restricted CSV column "${header}" (excluded per Q3 privacy & permission rules).`
+      );
+      continue;
+    }
+    safeExtraCols.push({ index: idx, header });
+  }
 
   const getCell = (cells: string[], colIdx: number | undefined): string => {
     if (colIdx === undefined || colIdx < 0 || colIdx >= cells.length) return '';
@@ -490,12 +688,32 @@ export function parseAndValidateCsv(
     const rawCells = parsed.rows[i];
     const rowNumber = i + 2; // 1-indexed including header
     const mapped: Partial<Record<CsvMappableField, string>> = {};
+    const extraFields: Record<string, string> = {};
     const rowErrors: CsvParseError[] = [];
     const rowWarnings: string[] = [];
 
     for (const field of Object.keys(suggestedMapping) as CsvMappableField[]) {
       const value = getCell(rawCells, suggestedMapping[field]);
       if (value) mapped[field] = value;
+    }
+
+    for (const col of safeExtraCols) {
+      const value = getCell(rawCells, col.index);
+      if (!value) continue;
+      if (value.includes('\0')) {
+        rowWarnings.push(
+          `Row ${rowNumber}: ignored value containing null byte in column "${col.header}".`
+        );
+        continue;
+      }
+      if (value.length > MAX_CSV_EXTRA_FIELD_LENGTH) {
+        extraFields[col.header] = value.slice(0, MAX_CSV_EXTRA_FIELD_LENGTH);
+        rowWarnings.push(
+          `Row ${rowNumber}: truncated oversized value in column "${col.header}" to ${MAX_CSV_EXTRA_FIELD_LENGTH} characters.`
+        );
+      } else {
+        extraFields[col.header] = value;
+      }
     }
 
     if (rawCells.length !== parsed.headers.length) {
@@ -523,6 +741,7 @@ export function parseAndValidateCsv(
     const entry: ValidatedCsvRow = {
       rowIndex: i,
       mapped,
+      ...(Object.keys(extraFields).length > 0 ? { extraFields } : {}),
       rawCells,
       errors: rowErrors,
       warnings: rowWarnings,
@@ -538,6 +757,10 @@ export function parseAndValidateCsv(
   return {
     headers: parsed.headers,
     suggestedMapping,
+    ...(diagnostics && diagnostics.ambiguousColumns.length > 0
+      ? { ambiguousColumns: diagnostics.ambiguousColumns }
+      : {}),
+    ...(unmappedHeaders.length > 0 ? { unmappedHeaders } : {}),
     validRows,
     invalidRows,
     parseErrors: parsed.errors,
@@ -861,6 +1084,7 @@ const RECOGNIZED_RECORD_KEYS = new Set([
   'rightsNotes',
   'licenseDetails',
   'attributionText',
+  'contentHash',
   'dateAdded',
   'updatedAt',
 ]);
@@ -998,7 +1222,7 @@ export function classifyAndParseJsonDataset(rawText: string): JsonClassification
     const itemWarnings: string[] = [];
 
     for (const key of Object.keys(rawObj)) {
-      if (UNTRUSTED_QUARANTINED_KEYS.has(key)) {
+      if (isQuarantinedUntrustedKey(key)) {
         quarantinedKeys.push(key);
         itemWarnings.push(
           `Quarantined restricted field "${key}" from generic JSON import.`
@@ -1080,6 +1304,7 @@ export interface InspectedZipEntry {
   folderPath: string[];
   folderName: string;
   kind: BulkImportEntryKind;
+  method?: number;
   compressedSize: number;
   uncompressedSize: number;
   compressionRatio: number;
@@ -1104,12 +1329,93 @@ interface RawCentralDirSummary {
   ok: boolean;
   entries: Array<{
     name: string;
+    method: number;
     compressedSize: number;
     uncompressedSize: number;
     flags: number;
     isSymlink: boolean;
   }>;
   violations: ZipSecurityViolation[];
+}
+
+/**
+ * Shared Q7 size and compression-ratio validator used by BOTH the pre-JSZip
+ * Central Directory scan and the post-loadAsync JSZip inspection pass.
+ *
+ * Explicit handling for `compressedSize > 0 && uncompressedSize === 0`:
+ * - Standard empty DEFLATE stream (method 8) is strictly 2 bytes (`0x03 0x00`).
+ * - Any other non-empty compressed payload declaring 0 uncompressed bytes is
+ *   rejected as malformed/suspicious metadata (prevents ratio-check bypass).
+ */
+function validateZipEntrySizesAndRatio(params: {
+  name: string;
+  method?: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  runningUncompressed: number;
+  limits: ZipSafetyLimits;
+}): {
+  violations: ZipSecurityViolation[];
+  newRunningUncompressed: number;
+  fatalTotalExceeded: boolean;
+  ratio: number;
+} {
+  const { name, method, compressedSize, uncompressedSize, limits } = params;
+  const violations: ZipSecurityViolation[] = [];
+
+  if (uncompressedSize > limits.maxFileUncompressedBytes) {
+    violations.push({
+      code: 'file_size_exceeded',
+      entryPath: name,
+      message: `Archive entry "${name}" exceeds the max uncompressed file size (${Math.round(
+        limits.maxFileUncompressedBytes / (1024 * 1024)
+      )} MB).`,
+    });
+  }
+
+  const newRunningUncompressed = params.runningUncompressed + uncompressedSize;
+  let fatalTotalExceeded = false;
+  if (newRunningUncompressed > limits.maxTotalUncompressedBytes) {
+    violations.push({
+      code: 'total_size_exceeded',
+      entryPath: name,
+      message: `ZIP archive total uncompressed size exceeds the maximum allowed (${Math.round(
+        limits.maxTotalUncompressedBytes / (1024 * 1024 * 1024)
+      )} GB).`,
+    });
+    fatalTotalExceeded = true;
+  }
+
+  let ratio = 1;
+  if (compressedSize === 0 && uncompressedSize > 0) {
+    ratio = Infinity;
+    violations.push({
+      code: 'compression_ratio_exceeded',
+      entryPath: name,
+      message: `Archive entry "${name}" reports uncompressed data with zero compressed bytes (suspicious ratio).`,
+    });
+  } else if (compressedSize > 0 && uncompressedSize === 0) {
+    const isGenuineEmptyDeflate = method === 8 && compressedSize <= 2;
+    if (!isGenuineEmptyDeflate) {
+      violations.push({
+        code: 'malformed_archive',
+        entryPath: name,
+        message: `Archive entry "${name}" declares zero uncompressed bytes with ${compressedSize} compressed bytes (suspicious or spoofed size metadata).`,
+      });
+    }
+    ratio = 1;
+  } else if (compressedSize > 0) {
+    ratio = uncompressedSize / compressedSize;
+    if (ratio > limits.maxCompressionRatio) {
+      violations.push({
+        code: 'compression_ratio_exceeded',
+        entryPath: name,
+        message: `Archive entry "${name}" compression ratio (${ratio.toFixed(1)}:1) exceeds limit (${limits.maxCompressionRatio}:1).`,
+      });
+    }
+  }
+
+  return { violations, newRunningUncompressed, fatalTotalExceeded, ratio };
 }
 
 const EOCD_SIGNATURE = 0x06054b50;
@@ -1212,6 +1518,7 @@ function scanZipCentralDirectory(
 
     const versionMadeBy = view.getUint16(offset + 4, true);
     const flags = view.getUint16(offset + 8, true);
+    const method = view.getUint16(offset + 10, true);
     const compressedSize = view.getUint32(offset + 20, true);
     const uncompressedSize = view.getUint32(offset + 24, true);
     const fileNameLen = view.getUint16(offset + 28, true);
@@ -1263,47 +1570,23 @@ function scanZipCentralDirectory(
       });
     }
 
-    if (uncompressedSize > limits.maxFileUncompressedBytes) {
-      violations.push({
-        code: 'file_size_exceeded',
-        entryPath: name,
-        message: `Archive entry "${name}" exceeds the max uncompressed file size (${Math.round(
-          limits.maxFileUncompressedBytes / (1024 * 1024)
-        )} MB).`,
-      });
-    }
-
-    runningUncompressed += uncompressedSize;
-    if (runningUncompressed > limits.maxTotalUncompressedBytes) {
-      violations.push({
-        code: 'total_size_exceeded',
-        entryPath: name,
-        message: `ZIP archive total uncompressed size exceeds the maximum allowed (${Math.round(
-          limits.maxTotalUncompressedBytes / (1024 * 1024 * 1024)
-        )} GB).`,
-      });
+    const sizeCheck = validateZipEntrySizesAndRatio({
+      name,
+      method,
+      compressedSize,
+      uncompressedSize,
+      runningUncompressed,
+      limits,
+    });
+    violations.push(...sizeCheck.violations);
+    runningUncompressed = sizeCheck.newRunningUncompressed;
+    if (sizeCheck.fatalTotalExceeded) {
       return { ok: false, entries, violations };
-    }
-
-    if (compressedSize === 0 && uncompressedSize > 0) {
-      violations.push({
-        code: 'compression_ratio_exceeded',
-        entryPath: name,
-        message: `Archive entry "${name}" reports uncompressed data with zero compressed bytes (suspicious ratio).`,
-      });
-    } else if (compressedSize > 0) {
-      const ratio = uncompressedSize / compressedSize;
-      if (ratio > limits.maxCompressionRatio) {
-        violations.push({
-          code: 'compression_ratio_exceeded',
-          entryPath: name,
-          message: `Archive entry "${name}" compression ratio (${ratio.toFixed(1)}:1) exceeds limit (${limits.maxCompressionRatio}:1).`,
-        });
-      }
     }
 
     entries.push({
       name,
+      method,
       compressedSize,
       uncompressedSize,
       flags,
@@ -1323,12 +1606,21 @@ function scanZipCentralDirectory(
 function getInternalZipEntrySizes(entry: JSZip.JSZipObject): {
   compressedSize: number;
   uncompressedSize: number;
+  method?: number;
   unixPermissions?: number;
 } {
   const internal = entry as unknown as {
-    _data?: { compressedSize?: number; uncompressedSize?: number };
+    _data?: {
+      compressedSize?: number;
+      uncompressedSize?: number;
+      compression?: { magic?: string };
+    };
     unixPermissions?: number | null;
   };
+  let method: number | undefined;
+  const magic = internal._data?.compression?.magic;
+  if (magic === '\x00\x00') method = 0;
+  else if (magic === '\x08\x00') method = 8;
   return {
     compressedSize:
       typeof internal._data?.compressedSize === 'number'
@@ -1338,6 +1630,7 @@ function getInternalZipEntrySizes(entry: JSZip.JSZipObject): {
       typeof internal._data?.uncompressedSize === 'number'
         ? internal._data.uncompressedSize
         : 0,
+    method,
     unixPermissions:
       typeof internal.unixPermissions === 'number'
         ? internal.unixPermissions
@@ -1345,15 +1638,135 @@ function getInternalZipEntrySizes(entry: JSZip.JSZipObject): {
   };
 }
 
+export interface InspectedZipArchiveHandle {
+  report: ZipInspectionReport;
+  /** Validated JSZip instance reused by callers to avoid calling JSZip.loadAsync twice. */
+  zip?: JSZip;
+}
+
+export const MAX_BACKUP_JSON_INSPECTION_BYTES = 32 * 1024 * 1024;
+const BACKUP_PREFIX_PEEK_BYTES = 64 * 1024;
+
+const NATIVE_APP_NAME_PREFIX_RE = /"appName"\s*:\s*"Messy Inspiration"/;
+const NATIVE_SCHEMA_ID_PREFIX_RE = /"schemaId"\s*:\s*"messy-inspiration-backup"/;
+const NATIVE_EXPORT_VERSION_PREFIX_RE = /"exportVersion"\s*:\s*(\d+)/;
+
 /**
- * Inspects a ZIP archive BEFORE extracting any file payloads.
- * Enforces all Q7 safety limits, rejects path traversal/symlinks/null bytes,
- * and distinguishes native Messy Inspiration backups from generic archives.
+ * Inspects a bounded prefix string of a JSON file for native Messy Inspiration
+ * backup markers without parsing or inflating the full archive entry.
  */
-export async function inspectZipArchive(
+export function detectNativeBackupPrefix(prefix: string): {
+  isNative: boolean;
+  backupVersion?: number;
+} {
+  const cleaned = prefix.replace(/^\uFEFF/, '');
+  const trimmed = cleaned.trimStart();
+  if (!trimmed.startsWith('{')) {
+    return { isNative: false };
+  }
+  const hasMarker =
+    NATIVE_APP_NAME_PREFIX_RE.test(trimmed) ||
+    NATIVE_SCHEMA_ID_PREFIX_RE.test(trimmed);
+  if (!hasMarker) {
+    return { isNative: false };
+  }
+  const versionMatch = NATIVE_EXPORT_VERSION_PREFIX_RE.exec(trimmed);
+  let backupVersion: number | undefined;
+  if (versionMatch) {
+    const parsed = Number.parseInt(versionMatch[1], 10);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= MAX_SUPPORTED_BACKUP_VERSION) {
+      backupVersion = parsed;
+    }
+  }
+  return { isNative: true, backupVersion };
+}
+
+async function peekZipEntryPrefixText(
+  entry: JSZip.JSZipObject,
+  maxPrefixBytes: number = BACKUP_PREFIX_PEEK_BYTES
+): Promise<string> {
+  const internalStream = (
+    entry as unknown as {
+      internalStream?: (type: 'uint8array') => {
+        on: (event: string, cb: (arg?: unknown) => void) => unknown;
+        resume: () => void;
+        pause: () => void;
+      };
+    }
+  ).internalStream;
+
+  if (typeof internalStream !== 'function') {
+    throw new Error('Streaming prefix inspection is unavailable for this ZIP entry.');
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const chunks: Uint8Array[] = [];
+    let collected = 0;
+    let settled = false;
+    const stream = internalStream.call(entry, 'uint8array');
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        stream.pause();
+      } catch {
+        // ignore
+      }
+      const length = Math.min(collected, maxPrefixBytes);
+      const merged = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) {
+        if (offset >= length) break;
+        const take = Math.min(chunk.byteLength, length - offset);
+        merged.set(chunk.subarray(0, take), offset);
+        offset += take;
+      }
+      chunks.length = 0;
+      resolve(new TextDecoder('utf-8', { fatal: false }).decode(merged));
+    };
+
+    stream.on('data', (chunk?: unknown) => {
+      if (settled) return;
+      const arr = chunk instanceof Uint8Array ? chunk : new Uint8Array();
+      if (arr.byteLength > 0) {
+        const remaining = maxPrefixBytes - collected;
+        if (remaining > 0) {
+          chunks.push(arr.byteLength > remaining ? arr.subarray(0, remaining) : arr);
+          collected += Math.min(arr.byteLength, remaining);
+        }
+      }
+      if (collected >= maxPrefixBytes) {
+        finish();
+      }
+    });
+
+    stream.on('error', (err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+
+    stream.on('end', () => {
+      finish();
+    });
+
+    stream.resume();
+  });
+}
+
+/**
+ * Validates a ZIP archive (pre-JSZip Central Directory scan + post-loadAsync
+ * Q7 limit re-verification) and returns both the report and the validated JSZip
+ * handle so callers never need to call `JSZip.loadAsync` a second time.
+ *
+ * When validation fails, `zip` is omitted so allocated structures can be GC'd.
+ */
+export async function inspectAndOpenZipArchive(
   input: Blob | ArrayBuffer | Uint8Array,
   overrideLimits?: Partial<ZipSafetyLimits>
-): Promise<ZipInspectionReport> {
+): Promise<InspectedZipArchiveHandle> {
   const limits: ZipSafetyLimits = {
     ...ZIP_SAFETY_LIMITS,
     ...overrideLimits,
@@ -1370,22 +1783,24 @@ export async function inspectZipArchive(
     }
   } catch (err) {
     return {
-      ok: false,
-      archiveKind: 'invalid',
-      totalEntries: 0,
-      totalCompressedBytes: 0,
-      totalUncompressedBytes: 0,
-      entries: [],
-      directoryCount: 0,
-      unsupportedCount: 0,
-      securityViolations: [
-        {
-          code: 'malformed_archive',
-          message: `Could not read ZIP file: ${err instanceof Error ? err.message : String(err)}`,
-        },
-      ],
-      warnings: [],
-      limitsUsed: limits,
+      report: {
+        ok: false,
+        archiveKind: 'invalid',
+        totalEntries: 0,
+        totalCompressedBytes: 0,
+        totalUncompressedBytes: 0,
+        entries: [],
+        directoryCount: 0,
+        unsupportedCount: 0,
+        securityViolations: [
+          {
+            code: 'malformed_archive',
+            message: `Could not read ZIP file: ${err instanceof Error ? err.message : String(err)}`,
+          },
+        ],
+        warnings: [],
+        limitsUsed: limits,
+      },
     };
   }
 
@@ -1393,18 +1808,25 @@ export async function inspectZipArchive(
   const cdScan = scanZipCentralDirectory(bytes, limits);
   if (!cdScan.ok) {
     return {
-      ok: false,
-      archiveKind: 'invalid',
-      totalEntries: cdScan.entries.length,
-      totalCompressedBytes: cdScan.entries.reduce((s, e) => s + e.compressedSize, 0),
-      totalUncompressedBytes: cdScan.entries.reduce((s, e) => s + e.uncompressedSize, 0),
-      entries: [],
-      directoryCount: 0,
-      unsupportedCount: 0,
-      securityViolations: cdScan.violations,
-      warnings: [],
-      limitsUsed: limits,
+      report: {
+        ok: false,
+        archiveKind: 'invalid',
+        totalEntries: cdScan.entries.length,
+        totalCompressedBytes: cdScan.entries.reduce((s, e) => s + e.compressedSize, 0),
+        totalUncompressedBytes: cdScan.entries.reduce((s, e) => s + e.uncompressedSize, 0),
+        entries: [],
+        directoryCount: 0,
+        unsupportedCount: 0,
+        securityViolations: cdScan.violations,
+        warnings: [],
+        limitsUsed: limits,
+      },
     };
+  }
+
+  const cdMethodByName = new Map<string, number>();
+  for (const cdEntry of cdScan.entries) {
+    cdMethodByName.set(cdEntry.name, cdEntry.method);
   }
 
   // Step 2: Confirm archive via JSZip without inflating entry payloads
@@ -1413,22 +1835,24 @@ export async function inspectZipArchive(
     zip = await JSZip.loadAsync(bytes);
   } catch (err) {
     return {
-      ok: false,
-      archiveKind: 'invalid',
-      totalEntries: 0,
-      totalCompressedBytes: 0,
-      totalUncompressedBytes: 0,
-      entries: [],
-      directoryCount: 0,
-      unsupportedCount: 0,
-      securityViolations: [
-        {
-          code: 'malformed_archive',
-          message: `Archive failed ZIP integrity check: ${err instanceof Error ? err.message : String(err)}`,
-        },
-      ],
-      warnings: [],
-      limitsUsed: limits,
+      report: {
+        ok: false,
+        archiveKind: 'invalid',
+        totalEntries: 0,
+        totalCompressedBytes: 0,
+        totalUncompressedBytes: 0,
+        entries: [],
+        directoryCount: 0,
+        unsupportedCount: 0,
+        securityViolations: [
+          {
+            code: 'malformed_archive',
+            message: `Archive failed ZIP integrity check: ${err instanceof Error ? err.message : String(err)}`,
+          },
+        ],
+        warnings: [],
+        limitsUsed: limits,
+      },
     };
   }
 
@@ -1451,6 +1875,7 @@ export async function inspectZipArchive(
   for (const rawName of allKeys) {
     const entry = zip.files[rawName];
     const sizes = getInternalZipEntrySizes(entry);
+    const method = sizes.method ?? cdMethodByName.get(rawName);
 
     if (
       typeof sizes.unixPermissions === 'number' &&
@@ -1488,16 +1913,24 @@ export async function inspectZipArchive(
       continue;
     }
 
+    // Step 2 Q7 re-verification (never trust central-directory pre-scan alone)
+    const sizeCheck = validateZipEntrySizesAndRatio({
+      name: rawName,
+      method,
+      compressedSize: sizes.compressedSize,
+      uncompressedSize: sizes.uncompressedSize,
+      runningUncompressed: totalUncompressedBytes,
+      limits,
+    });
     totalCompressedBytes += sizes.compressedSize;
-    totalUncompressedBytes += sizes.uncompressedSize;
+    totalUncompressedBytes = sizeCheck.newRunningUncompressed;
+    if (sizeCheck.violations.length > 0) {
+      securityViolations.push(...sizeCheck.violations);
+      if (sizeCheck.fatalTotalExceeded) break;
+      continue;
+    }
 
-    const ratio =
-      sizes.compressedSize > 0
-        ? sizes.uncompressedSize / sizes.compressedSize
-        : sizes.uncompressedSize > 0
-          ? Infinity
-          : 1;
-
+    const ratio = sizeCheck.ratio;
     const kind = classifyImportFileKind(pathCheck.fileName);
     if (kind === 'unsupported') unsupportedCount += 1;
 
@@ -1508,6 +1941,7 @@ export async function inspectZipArchive(
       folderPath: pathCheck.folderPath,
       folderName: pathCheck.folderName,
       kind,
+      method,
       compressedSize: sizes.compressedSize,
       uncompressedSize: sizes.uncompressedSize,
       compressionRatio: Number.isFinite(ratio) ? Number(ratio.toFixed(2)) : Infinity,
@@ -1516,17 +1950,19 @@ export async function inspectZipArchive(
 
   if (securityViolations.length > 0) {
     return {
-      ok: false,
-      archiveKind: 'invalid',
-      totalEntries: allKeys.length,
-      totalCompressedBytes,
-      totalUncompressedBytes,
-      entries: [],
-      directoryCount,
-      unsupportedCount,
-      securityViolations,
-      warnings,
-      limitsUsed: limits,
+      report: {
+        ok: false,
+        archiveKind: 'invalid',
+        totalEntries: allKeys.length,
+        totalCompressedBytes,
+        totalUncompressedBytes,
+        entries: [],
+        directoryCount,
+        unsupportedCount,
+        securityViolations,
+        warnings,
+        limitsUsed: limits,
+      },
     };
   }
 
@@ -1537,11 +1973,17 @@ export async function inspectZipArchive(
 
   if (backupEntry) {
     const sizes = getInternalZipEntrySizes(backupEntry);
-    if (sizes.uncompressedSize <= 32 * 1024 * 1024) {
+    const maxBackupJsonBytes = Math.min(
+      limits.maxFileUncompressedBytes,
+      MAX_BACKUP_JSON_INSPECTION_BYTES
+    );
+    if (sizes.uncompressedSize <= maxBackupJsonBytes) {
       try {
         const text = await readZipEntryTextSafely(backupEntry, {
           ...limits,
-          maxFileUncompressedBytes: Math.min(limits.maxFileUncompressedBytes, 32 * 1024 * 1024),
+          maxFileUncompressedBytes: maxBackupJsonBytes,
+          expectedCompressedSize: sizes.compressedSize,
+          expectedMethod: sizes.method ?? cdMethodByName.get('backup.json'),
         });
         const classification = classifyAndParseJsonDataset(text);
         if (classification.kind === 'native_backup') {
@@ -1558,35 +2000,175 @@ export async function inspectZipArchive(
         );
       }
     } else {
-      warnings.push('"backup.json" is unusually large; treating archive carefully as generic.');
+      // C3: Never silently treat an oversized backup.json as a generic archive.
+      // Read ONLY a tiny bounded prefix (<= 64 KB) to detect native backup markers
+      // without inflating the full file, and reject safely.
+      let detectedFromPrefix: { isNative: boolean; backupVersion?: number } = {
+        isNative: false,
+      };
+      try {
+        const prefixText = await peekZipEntryPrefixText(
+          backupEntry,
+          BACKUP_PREFIX_PEEK_BYTES
+        );
+        detectedFromPrefix = detectNativeBackupPrefix(prefixText);
+      } catch {
+        // Leave isNative=false; still fail closed below without falling back to generic_archive
+      }
+
+      if (detectedFromPrefix.isNative) {
+        const msg = `Native Messy Inspiration backup "backup.json" exceeds the ${Math.round(
+          maxBackupJsonBytes / (1024 * 1024)
+        )} MB inspection limit and cannot be imported as a generic archive.`;
+        return {
+          report: {
+            ok: false,
+            archiveKind: 'native_backup',
+            backupVersion: detectedFromPrefix.backupVersion,
+            totalEntries: allKeys.length,
+            totalCompressedBytes,
+            totalUncompressedBytes,
+            entries: [],
+            directoryCount,
+            unsupportedCount,
+            securityViolations: [
+              {
+                code: 'file_size_exceeded',
+                entryPath: 'backup.json',
+                message: msg,
+              },
+            ],
+            warnings: [...warnings, msg],
+            limitsUsed: limits,
+          },
+        };
+      }
+
+      const msg = `"backup.json" exceeds the ${Math.round(
+        maxBackupJsonBytes / (1024 * 1024)
+      )} MB inspection limit and could not be verified safely; archive was rejected instead of treated as generic.`;
+      return {
+        report: {
+          ok: false,
+          archiveKind: 'invalid',
+          totalEntries: allKeys.length,
+          totalCompressedBytes,
+          totalUncompressedBytes,
+          entries: [],
+          directoryCount,
+          unsupportedCount,
+          securityViolations: [
+            {
+              code: 'file_size_exceeded',
+              entryPath: 'backup.json',
+              message: msg,
+            },
+          ],
+          warnings: [...warnings, msg],
+          limitsUsed: limits,
+        },
+      };
     }
   }
 
   return {
-    ok: true,
-    archiveKind,
-    backupVersion,
-    totalEntries: allKeys.length,
-    totalCompressedBytes,
-    totalUncompressedBytes,
-    entries: inspectedEntries,
-    directoryCount,
-    unsupportedCount,
-    securityViolations: [],
-    warnings,
-    limitsUsed: limits,
+    report: {
+      ok: true,
+      archiveKind,
+      backupVersion,
+      totalEntries: allKeys.length,
+      totalCompressedBytes,
+      totalUncompressedBytes,
+      entries: inspectedEntries,
+      directoryCount,
+      unsupportedCount,
+      securityViolations: [],
+      warnings,
+      limitsUsed: limits,
+    },
+    zip,
   };
 }
 
 /**
+ * Inspects a ZIP archive BEFORE extracting any file payloads.
+ * Enforces all Q7 safety limits, rejects path traversal/symlinks/null bytes,
+ * and distinguishes native Messy Inspiration backups from generic archives.
+ */
+export async function inspectZipArchive(
+  input: Blob | ArrayBuffer | Uint8Array,
+  overrideLimits?: Partial<ZipSafetyLimits>
+): Promise<ZipInspectionReport> {
+  const { report } = await inspectAndOpenZipArchive(input, overrideLimits);
+  return report;
+}
+
+export interface ReadZipEntryOptions extends Partial<ZipSafetyLimits> {
+  /** Declared compressed size from ZIP metadata; used to verify actual runtime compression ratio. */
+  expectedCompressedSize?: number;
+  /** Declared ZIP compression method (0 = STORE, 8 = DEFLATE). */
+  expectedMethod?: number;
+  /** Optional abort signal to stop streaming decompression and release chunk buffers promptly. */
+  signal?: AbortSignal;
+}
+
+function createAbortError(message = 'Operation aborted.'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+/**
  * Safely reads a single JSZip entry as a Uint8Array while enforcing a hard
- * runtime byte ceiling (protects against spoofed ZIP central directory sizes).
+ * runtime byte ceiling, actual compression-ratio ceiling (defends against
+ * spoofed central directory headers), and AbortSignal cancellation.
  */
 export async function readZipEntryBytesSafely(
   entry: JSZip.JSZipObject,
-  limits: Partial<ZipSafetyLimits> = {}
+  limits: ReadZipEntryOptions = {}
 ): Promise<Uint8Array> {
-  const maxBytes = limits.maxFileUncompressedBytes ?? ZIP_SAFETY_LIMITS.maxFileUncompressedBytes;
+  if (limits.signal?.aborted) {
+    throw createAbortError(`Aborted while reading archive entry "${entry.name}".`);
+  }
+
+  const maxBytes =
+    limits.maxFileUncompressedBytes ?? ZIP_SAFETY_LIMITS.maxFileUncompressedBytes;
+  const maxRatio =
+    limits.maxCompressionRatio ?? ZIP_SAFETY_LIMITS.maxCompressionRatio;
+  const expectedCompressedSize = limits.expectedCompressedSize;
+  const expectedMethod = limits.expectedMethod;
+
+  const checkActualSize = (actualBytes: number) => {
+    if (actualBytes > maxBytes) {
+      throw new Error(
+        `Entry "${entry.name}" inflated past the allowed limit (${Math.round(
+          maxBytes / (1024 * 1024)
+        )} MB).`
+      );
+    }
+    if (typeof expectedCompressedSize === 'number') {
+      if (expectedCompressedSize === 0 && actualBytes > 0) {
+        throw new Error(
+          `Entry "${entry.name}" inflated to ${actualBytes} bytes despite declaring zero compressed bytes.`
+        );
+      }
+      if (expectedCompressedSize > 0 && actualBytes === 0) {
+        const isGenuineEmptyDeflate = expectedMethod === 8 && expectedCompressedSize <= 2;
+        if (!isGenuineEmptyDeflate) {
+          throw new Error(
+            `Entry "${entry.name}" inflated to 0 bytes despite declaring ${expectedCompressedSize} compressed bytes (suspicious metadata).`
+          );
+        }
+      }
+      if (expectedCompressedSize > 0 && actualBytes / expectedCompressedSize > maxRatio) {
+        throw new Error(
+          `Entry "${entry.name}" actual compression ratio (${(
+            actualBytes / expectedCompressedSize
+          ).toFixed(1)}:1) exceeds limit (${maxRatio}:1).`
+        );
+      }
+    }
+  };
 
   // Prefer streaming byte-counter when supported so we abort BEFORE allocating huge buffers
   const internalStream = (
@@ -1606,20 +2188,79 @@ export async function readZipEntryBytesSafely(
       let settled = false;
       const stream = internalStream.call(entry, 'uint8array');
 
+      const cleanupAbort = () => {
+        limits.signal?.removeEventListener('abort', onAbort);
+      };
+      const releaseChunks = () => {
+        chunks.length = 0;
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanupAbort();
+        try {
+          stream.pause();
+        } catch {
+          // ignore
+        }
+        releaseChunks();
+        reject(createAbortError(`Aborted while reading archive entry "${entry.name}".`));
+      };
+
+      if (limits.signal) {
+        if (limits.signal.aborted) {
+          onAbort();
+          return;
+        }
+        limits.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
       stream.on('data', (chunk?: unknown) => {
         if (settled) return;
+        if (limits.signal?.aborted) {
+          onAbort();
+          return;
+        }
         const arr = chunk instanceof Uint8Array ? chunk : new Uint8Array();
         total += arr.byteLength;
-        if (total > maxBytes) {
-          settled = true;
-          stream.pause();
-          reject(
-            new Error(
+        try {
+          if (total > maxBytes) {
+            throw new Error(
               `Entry "${entry.name}" inflated past the allowed limit (${Math.round(
                 maxBytes / (1024 * 1024)
               )} MB).`
-            )
-          );
+            );
+          }
+          if (
+            typeof expectedCompressedSize === 'number' &&
+            expectedCompressedSize === 0 &&
+            total > 0
+          ) {
+            throw new Error(
+              `Entry "${entry.name}" inflated to ${total} bytes despite declaring zero compressed bytes.`
+            );
+          }
+          if (
+            typeof expectedCompressedSize === 'number' &&
+            expectedCompressedSize > 0 &&
+            total / expectedCompressedSize > maxRatio
+          ) {
+            throw new Error(
+              `Entry "${entry.name}" actual compression ratio (${(
+                total / expectedCompressedSize
+              ).toFixed(1)}:1) exceeds limit (${maxRatio}:1).`
+            );
+          }
+        } catch (err) {
+          settled = true;
+          cleanupAbort();
+          try {
+            stream.pause();
+          } catch {
+            // ignore
+          }
+          releaseChunks();
+          reject(err instanceof Error ? err : new Error(String(err)));
           return;
         }
         chunks.push(arr);
@@ -1628,18 +2269,29 @@ export async function readZipEntryBytesSafely(
       stream.on('error', (err?: unknown) => {
         if (settled) return;
         settled = true;
+        cleanupAbort();
+        releaseChunks();
         reject(err instanceof Error ? err : new Error(String(err)));
       });
 
       stream.on('end', () => {
         if (settled) return;
         settled = true;
+        cleanupAbort();
+        try {
+          checkActualSize(total);
+        } catch (err) {
+          releaseChunks();
+          reject(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
         const merged = new Uint8Array(total);
         let pos = 0;
         for (const c of chunks) {
           merged.set(c, pos);
           pos += c.byteLength;
         }
+        releaseChunks();
         resolve(merged);
       });
 
@@ -1648,19 +2300,16 @@ export async function readZipEntryBytesSafely(
   }
 
   const out = await entry.async('uint8array');
-  if (out.byteLength > maxBytes) {
-    throw new Error(
-      `Entry "${entry.name}" inflated past the allowed limit (${Math.round(
-        maxBytes / (1024 * 1024)
-      )} MB).`
-    );
+  if (limits.signal?.aborted) {
+    throw createAbortError(`Aborted while reading archive entry "${entry.name}".`);
   }
+  checkActualSize(out.byteLength);
   return out;
 }
 
 export async function readZipEntryTextSafely(
   entry: JSZip.JSZipObject,
-  limits: Partial<ZipSafetyLimits> = {}
+  limits: ReadZipEntryOptions = {}
 ): Promise<string> {
   const bytes = await readZipEntryBytesSafely(entry, limits);
   return new TextDecoder('utf-8', { fatal: false }).decode(bytes);

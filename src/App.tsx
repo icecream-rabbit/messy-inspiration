@@ -27,6 +27,7 @@ import {
   LegalNoticeState,
   MessageAnnotation,
   MessySpaceDoc,
+  MigrationBatchRecord,
   NavigationView,
   PersonalTemplateDoc,
   PreviewMediaDisplayMode,
@@ -68,7 +69,12 @@ import {
   deleteResearchRecordsBatch,
   deleteSourceReference,
   deleteSourceReferencesBatch,
+  applyWorkspaceMigrationAtomic,
   estimateLocalStorageHealth,
+  getAllReferenceAssets,
+  getAllResearchRecords,
+  getAllSourceReferences,
+  getMigrationBatches,
   hasReferenceAsset,
   getSyncServiceConfig,
   initializeWorkspaceStorage,
@@ -94,9 +100,11 @@ import {
   saveLegalNoticeState,
   saveMessageAnnotation,
   saveMessySpace,
+  saveMigrationBatches,
   savePersonalTemplate,
   savePreviewMediaMode,
   saveReferenceAsset,
+  saveReferenceAssetsBatch,
   saveResearchRecord,
   saveResearchRecordsBatch,
   saveSourceReference,
@@ -270,6 +278,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [sourceReferences, setSourceReferences] = useState<SourceReferenceRecord[]>([]);
   const [referenceAssets, setReferenceAssets] = useState<ReferenceAssetRecord[]>([]);
   const [researchRecords, setResearchRecords] = useState<ResearchRecord[]>([]);
+  const [migrationBatches, setMigrationBatches] = useState<MigrationBatchRecord[]>([]);
   const [journalEntries, setJournalEntries] = useState<CreativeJournalEntry[]>([]);
   const [defaultSettingsSection, setDefaultSettingsSection] =
     useState<SettingsSection>('appearance');
@@ -494,6 +503,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setSourceReferences(data.sourceReferences);
       setReferenceAssets(data.referenceAssets);
       setResearchRecords(data.researchRecords);
+      setMigrationBatches(await getMigrationBatches());
       setJournalEntries(data.journalEntries);
       setWorkspaceMode(data.workspaceMode);
       setRuntimeWorkspaceMode(data.workspaceMode);
@@ -2651,6 +2661,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const handleSaveSourceReferencesBatch = useCallback(
     async (records: SourceReferenceRecord[]) => {
       if (records.length === 0) return;
+      await saveSourceReferencesBatch(records);
       const incomingMap = new Map(records.map((r) => [r.id, r]));
       setSourceReferences((prev) => {
         const merged = prev.map((r) => incomingMap.get(r.id) ?? r);
@@ -2658,7 +2669,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         const additions = records.filter((r) => !existingIds.has(r.id));
         return [...additions, ...merged].sort((a, b) => b.dateAdded - a.dateAdded);
       });
-      await saveSourceReferencesBatch(records);
       await refreshStorageHealth();
     },
     [refreshStorageHealth]
@@ -2667,9 +2677,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const handleDeleteSourceReferencesBatch = useCallback(
     async (ids: string[]) => {
       if (ids.length === 0) return;
+      await deleteSourceReferencesBatch(ids);
       const idSet = new Set(ids);
       setSourceReferences((prev) => prev.filter((r) => !idSet.has(r.id)));
-      await deleteSourceReferencesBatch(ids);
       await refreshStorageHealth();
     },
     [refreshStorageHealth]
@@ -2677,15 +2687,31 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const handleSaveReferenceAsset = useCallback(
     async (asset: ReferenceAssetRecord) => {
+      await saveReferenceAsset(asset);
       setReferenceAssets((prev) => {
         const exists = prev.some((a) => a.id === asset.id);
         return exists
           ? prev.map((a) => (a.id === asset.id ? asset : a))
           : [asset, ...prev];
       });
-      await saveReferenceAsset(asset);
     },
     []
+  );
+
+  const handleSaveReferenceAssetsBatch = useCallback(
+    async (assets: ReferenceAssetRecord[]) => {
+      if (assets.length === 0) return;
+      await saveReferenceAssetsBatch(assets);
+      const incomingMap = new Map(assets.map((a) => [a.id, a]));
+      setReferenceAssets((prev) => {
+        const merged = prev.map((a) => incomingMap.get(a.id) ?? a);
+        const existingIds = new Set(prev.map((a) => a.id));
+        const additions = assets.filter((a) => !existingIds.has(a.id));
+        return [...additions, ...merged];
+      });
+      await refreshStorageHealth();
+    },
+    [refreshStorageHealth]
   );
 
   const handleHasReferenceAsset = useCallback(async (assetId: string) => {
@@ -2695,9 +2721,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const handleDeleteReferenceAssetsBatch = useCallback(
     async (assetIds: string[]) => {
       if (assetIds.length === 0) return;
+      await deleteReferenceAssetsBatch(assetIds);
       const idSet = new Set(assetIds);
       setReferenceAssets((prev) => prev.filter((a) => !idSet.has(a.id)));
-      await deleteReferenceAssetsBatch(assetIds);
       await refreshStorageHealth();
     },
     [refreshStorageHealth]
@@ -2705,6 +2731,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   // AI Mode: Dedicated Research Library Handlers
   const handleSaveResearchRecord = useCallback(async (record: ResearchRecord) => {
+    await saveResearchRecord(record);
     setResearchRecords((prev) => {
       const exists = prev.some((r) => r.id === record.id);
       const next = exists
@@ -2712,13 +2739,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         : [record, ...prev];
       return next.sort((a, b) => b.updatedAt - a.updatedAt);
     });
-    await saveResearchRecord(record);
     await refreshStorageHealth();
   }, [refreshStorageHealth]);
 
   const handleSaveResearchRecordsBatch = useCallback(
     async (records: ResearchRecord[]) => {
       if (records.length === 0) return;
+      await saveResearchRecordsBatch(records);
       const incomingMap = new Map(records.map((r) => [r.id, r]));
       setResearchRecords((prev) => {
         const merged = prev.map((r) => incomingMap.get(r.id) ?? r);
@@ -2726,7 +2753,51 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         const additions = records.filter((r) => !existingIds.has(r.id));
         return [...additions, ...merged].sort((a, b) => b.updatedAt - a.updatedAt);
       });
-      await saveResearchRecordsBatch(records);
+      await refreshStorageHealth();
+    },
+    [refreshStorageHealth]
+  );
+
+  const handleSaveMigrationBatches = useCallback(
+    async (batches: MigrationBatchRecord[]) => {
+      await saveMigrationBatches(batches);
+      setMigrationBatches(batches);
+    },
+    []
+  );
+
+  const handleReadPersistedMigrationState = useCallback(async () => {
+    const [refs, research, assets, batches] = await Promise.all([
+      getAllSourceReferences(),
+      getAllResearchRecords(),
+      getAllReferenceAssets(),
+      getMigrationBatches(),
+    ]);
+    return {
+      sourceReferences: refs,
+      researchRecords: research,
+      referenceAssets: assets,
+      migrationBatches: batches,
+    };
+  }, []);
+
+  const handleCommitMigrationAtomic = useCallback(
+    async (payload: {
+      trackerRecords?: SourceReferenceRecord[];
+      researchRecords?: ResearchRecord[];
+      deletedTrackerIds?: string[];
+      deletedResearchIds?: string[];
+      migrationBatches: MigrationBatchRecord[];
+    }) => {
+      await applyWorkspaceMigrationAtomic(payload);
+      const [refs, research, batches] = await Promise.all([
+        getAllSourceReferences(),
+        getAllResearchRecords(),
+        getMigrationBatches(),
+      ]);
+      setSourceReferences(refs.sort((a, b) => b.dateAdded - a.dateAdded));
+      setResearchRecords(research.sort((a, b) => b.updatedAt - a.updatedAt));
+      setMigrationBatches(batches);
       await refreshStorageHealth();
     },
     [refreshStorageHealth]
@@ -2735,9 +2806,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const handleDeleteResearchRecordsBatch = useCallback(
     async (ids: string[]) => {
       if (ids.length === 0) return;
+      await deleteResearchRecordsBatch(ids);
       const idSet = new Set(ids);
       setResearchRecords((prev) => prev.filter((r) => !idSet.has(r.id)));
-      await deleteResearchRecordsBatch(ids);
       await refreshStorageHealth();
     },
     [refreshStorageHealth]
@@ -3483,12 +3554,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               records={researchRecords}
               referenceAssets={referenceAssets}
               sourceReferences={sourceReferences}
+              workspaceMode={workspaceMode}
+              migrationBatches={migrationBatches}
               aiRouting={aiFeatureRouting}
               aiProfiles={aiConnections}
               onSaveRecord={handleSaveResearchRecord}
               onSaveRecordsBatch={handleSaveResearchRecordsBatch}
+              onSaveSourceReferencesBatch={handleSaveSourceReferencesBatch}
+              onDeleteSourceReferencesBatch={handleDeleteSourceReferencesBatch}
               onDeleteRecordsBatch={handleDeleteResearchRecordsBatch}
+              onSaveMigrationBatches={handleSaveMigrationBatches}
+              onCommitMigrationAtomic={handleCommitMigrationAtomic}
+              onReadPersistedMigrationState={handleReadPersistedMigrationState}
               onSaveReferenceAsset={handleSaveReferenceAsset}
+              onSaveReferenceAssetsBatch={handleSaveReferenceAssetsBatch}
               onHasReferenceAsset={handleHasReferenceAsset}
               onDeleteReferenceAssetsBatch={handleDeleteReferenceAssetsBatch}
             />
@@ -3499,15 +3578,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               references={sourceReferences}
               referenceAssets={referenceAssets}
               researchRecords={researchRecords}
+              workspaceMode={workspaceMode}
+              migrationBatches={migrationBatches}
               storageHealth={storageHealth}
               canvasItems={canvasItems}
               creativeCanvases={creativeCanvases}
               isOnline={isOnline}
               onSaveReference={handleSaveSourceReference}
               onSaveReferencesBatch={handleSaveSourceReferencesBatch}
+              onSaveResearchRecordsBatch={handleSaveResearchRecordsBatch}
+              onDeleteResearchRecordsBatch={handleDeleteResearchRecordsBatch}
+              onSaveMigrationBatches={handleSaveMigrationBatches}
+              onCommitMigrationAtomic={handleCommitMigrationAtomic}
+              onReadPersistedMigrationState={handleReadPersistedMigrationState}
               onDeleteReference={handleDeleteSourceReference}
               onDeleteReferencesBatch={handleDeleteSourceReferencesBatch}
               onSaveReferenceAsset={handleSaveReferenceAsset}
+              onSaveReferenceAssetsBatch={handleSaveReferenceAssetsBatch}
               onHasReferenceAsset={handleHasReferenceAsset}
               onDeleteReferenceAssetsBatch={handleDeleteReferenceAssetsBatch}
               onJumpToMessyItem={(itemId) => jumpToTarget('messy_space', itemId)}
